@@ -6,6 +6,11 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- A command an agent calls completed is sent as failed when it exited with
+  a code other than 0. Grok reports every command that ran as completed, so
+  its failed commands showed as successful and `bb.turn.tool_errors` stayed
+  at 0. Exit code 1 from a program that answers with it (`grep`, `rg`,
+  `diff`, `test`, `which` and the like) is still no failure.
 - `bb.turn.sender`, `bb.thread.source_id` and `bb.rate_limit.status` are sent
   only when they read as an id, and a sender is taken from the first line of
   a prompt only when it reads as a thread id. Before, text typed there could

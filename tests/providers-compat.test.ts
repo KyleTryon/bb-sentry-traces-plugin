@@ -328,6 +328,55 @@ describe("unwrapCommand", () => {
   });
 });
 
+describe("a command's failure by shape", () => {
+  // Grok over ACP reports every command that ran as completed, with its exit code.
+  const ran = (command: string, exitCode: number, status = "completed") => {
+    const row = { type: "commandExecution", id: "i1", command, cwd: "/example/dir", approvalStatus: null };
+    const rows = events([
+      ...opening("grok-4.7"),
+      [1_000, "item/started", { item: { ...row, status: "pending" } }, "t1"],
+      [1_100, "item/completed", { item: { ...row, status, aggregatedOutput: "OUTPUT", exitCode } }, "t1"],
+      [2_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+    return spanById(only(fold(rows), "turn"), "i1");
+  };
+
+  it("fails a command called completed that exited with another code than 0", () => {
+    expect(ran("./gradlew --version", 127)).toMatchObject({ status: "failed", errorType: "tool_error", exitCode: 127 });
+    expect(ran("ls /example/missing", 1)).toMatchObject({ status: "failed", errorType: "tool_error" });
+    expect(ran("grep -q x file", 2)).toMatchObject({ status: "failed", errorType: "tool_error" });
+    expect(ran("npm test", 0)).toMatchObject({ status: "completed", errorType: null });
+  });
+
+  it("does not fail a program that answers with exit code 1", () => {
+    for (const command of ["grep -q x file", "rg TODO src", "diff a b", "test -f x", "which nothing"]) {
+      expect(ran(command, 1), command).toMatchObject({ status: "completed", errorType: null, exitCode: 1 });
+    }
+  });
+
+  it("keeps the status of an agent that marks its own failures", () => {
+    expect(ran("grep -q x file", 1, "failed")).toMatchObject({ status: "failed", errorType: "tool_error" });
+    expect(ran("npm test", 1, "interrupted")).toMatchObject({ status: "interrupted", errorType: "interrupted" });
+  });
+
+  it("counts it as a tool error of the turn and sends no output without content capture", () => {
+    const row = { type: "commandExecution", id: "i1", command: "COMMAND", cwd: "/example/dir" };
+    const rows = events([
+      ...opening("grok-4.7"),
+      [1_000, "item/started", { item: { ...row, status: "pending" } }, "t1"],
+      [1_100, "item/completed", { item: { ...row, status: "completed", aggregatedOutput: "OUTPUT", exitCode: 127 } }, "t1"],
+      [2_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+    const spans = otlp(only(fold(rows), "turn"), "acp-grok");
+    const root = only(spans.filter((span) => span.name.startsWith("invoke_agent")), "root");
+    expect(root.attributes.find((attribute) => attribute.key === "bb.turn.tool_errors")?.value).toEqual({ intValue: "1" });
+    const tool = named(spans, "execute_tool shell");
+    expect(tool.status).toEqual({ code: 2, message: "tool_error" });
+    expect(JSON.stringify(spans)).not.toContain("OUTPUT");
+    expect(JSON.stringify(spans)).not.toContain("COMMAND");
+  });
+});
+
 describe("command programs by shape", () => {
   it("takes OpenCode's command line from the event after its placeholder", () => {
     // OpenCode over ACP starts a command as `shell` and sends its line in a second `item/started`.

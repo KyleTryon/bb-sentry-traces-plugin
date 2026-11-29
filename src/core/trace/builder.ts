@@ -112,6 +112,25 @@ function itemStatus(value: unknown): Status {
   return "completed";
 }
 
+/**
+ * Programs whose exit code 1 is an answer, not a failure: nothing matched,
+ * the files differ, the condition is false.
+ */
+const ANSWERS_WITH_ONE = new Set([
+  "grep", "egrep", "fgrep", "rg", "ag", "ack", "ugrep", "pgrep", "diff", "colordiff", "cmp", "test", "which",
+]);
+
+/**
+ * Whether a command an agent called completed did fail: it exited with a
+ * code other than 0. Some agents (Grok over ACP) report every command that
+ * ran as completed, whatever it exited with; others mark it failed
+ * themselves. Exit code 1 from a program that answers with it is no failure.
+ */
+function exitedWithFailure(span: Span): boolean {
+  if (span.kind !== "command" || span.exitCode === null || span.exitCode === 0) return false;
+  return !(span.exitCode === 1 && ANSWERS_WITH_ONE.has(span.program?.name ?? ""));
+}
+
 /** Why a call with this status failed, or its earlier reason when it did not. */
 function errorTypeFor(status: Status, earlier: Span["errorType"]): Span["errorType"] {
   if (status === "failed") return "tool_error";
@@ -716,6 +735,7 @@ export class TraceBuilder {
     span.endSeq = event.seq;
     span.status = itemStatus(item['status']);
     if (typeof item['exitCode'] === "number") span.exitCode = item['exitCode'];
+    if (span.status === "completed" && exitedWithFailure(span)) span.status = "failed";
     span.errorType = errorTypeFor(span.status, span.errorType);
     if (!this.content) return;
     // A tool's error text and output are tool output.
