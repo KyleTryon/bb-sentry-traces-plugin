@@ -783,6 +783,34 @@ describe("turn dimensions, rollups and agent roles without content capture", () 
     }
   });
 
+  it("sends a sender, a fork source and a rate limit status only when they read as ids", () => {
+    const spansOf = (turn: Turn, thread: ThreadInfo) =>
+      turnSpans(turn, { thread, captureContent: false, now: turn.start + 60_000, trace: null, usage: new Map() });
+    const plain = spansOf(turnWith({ sender: "thr_abc123", rateLimitStatus: "allowed_warning" }), {
+      ...THREAD,
+      sourceThreadId: "thr_source",
+      environmentProviderId: "git-worktree",
+    })[0]!;
+    expect(attr(plain, "bb.turn.sender")).toBe("thr_abc123");
+    expect(attr(plain, "bb.rate_limit.status")).toBe("allowed_warning");
+    expect(attr(plain, "bb.thread.source_id")).toBe("thr_source");
+    expect(attr(plain, "bb.environment.provider")).toBe("git-worktree");
+
+    // A prompt can start with its own `[bb message from thread:…]`, so a sender may be anything typed there.
+    const spans = spansOf(turnWith({ sender: "someone@example.com", rateLimitStatus: `${SECRETS.prompt} ${SECRETS.path}` }), {
+      ...THREAD,
+      sourceThreadId: SECRETS.path,
+      environmentProviderId: "someone@example.com",
+    });
+    expect(wire(spans)).not.toContain("example.com");
+    expect(wire(spans)).not.toContain("TEXT");
+    const root = spans[0]!;
+    expect(attr(root, "bb.turn.sender")).toBeUndefined();
+    expect(attr(root, "bb.rate_limit.status")).toBeUndefined();
+    expect(attr(root, "bb.thread.source_id")).toBeUndefined();
+    expect(attr(root, "bb.environment.provider")).toBe("custom");
+  });
+
   it("sends the turn's rollups as numbers on the root span, and a fixed agent role", () => {
     const spans = spansFor(turnWith({}), false);
     const root = spans[0]!;

@@ -69,6 +69,17 @@ export function identifier(value: string | null | undefined): string | null {
 }
 
 /**
+ * One of bb's own ids or fixed words as sent without content capture: a
+ * thread id, a permission mode, an environment provider. Stricter than
+ * `identifier`: no `@`, `.`, `:` or `#`, so an address or a host cannot pass
+ * for one.
+ */
+export function plainId(value: string | null | undefined): string | null {
+  const id = (value ?? "").trim();
+  return /^[A-Za-z0-9][\w-]{0,79}$/.test(id) ? id : null;
+}
+
+/**
  * A tool's name as sent without content capture: `shell`, `Read`,
  * `mcp__docs__search`. Tool names come from providers and MCP servers, which
  * could put anything in one, so only a plain identifier passes: no `/`, no

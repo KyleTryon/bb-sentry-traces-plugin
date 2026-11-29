@@ -21,7 +21,7 @@ import {
 import { sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, identifier, oneLine } from "../core/text.js";
+import { errorCode, identifier, oneLine, plainId } from "../core/text.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
   MAX_ARGS,
@@ -308,20 +308,20 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     // What the turn was, on every span of it: Sentry's widgets read one span
     // at a time, so cost on a chat span can only be split by what that span
     // itself carries. bb writes these as fixed words; anything that is not a
-    // plain identifier is dropped rather than sent.
+    // plain word is dropped rather than sent.
     "bb.turn.status": turn.status,
-    "bb.turn.initiator": identifier(turn.initiator),
-    "bb.turn.source": identifier(turn.source),
-    "bb.permission_mode": identifier(turn.permissionMode),
-    "bb.service_tier": identifier(turn.serviceTier),
-    "bb.thread.origin": identifier(thread.originKind),
+    "bb.turn.initiator": plainId(turn.initiator),
+    "bb.turn.source": plainId(turn.source),
+    "bb.permission_mode": plainId(turn.permissionMode),
+    "bb.service_tier": plainId(turn.serviceTier),
+    "bb.thread.origin": plainId(thread.originKind),
     "bb.thread.hidden": thread.visibility === "hidden" ? true : undefined,
     // Ids and enums only: a provider id or workspace kind that is not a
     // plain identifier could be anything, so it is not sent as written.
     "bb.environment.provider": thread.environmentProviderId
-      ? (identifier(thread.environmentProviderId) ?? "custom")
+      ? (plainId(thread.environmentProviderId) ?? "custom")
       : undefined,
-    "bb.environment.workspace_kind": identifier(thread.workspaceKind) ?? undefined,
+    "bb.environment.workspace_kind": plainId(thread.workspaceKind) ?? undefined,
   };
   // The model the provider switched to mid-turn is the one that answered from
   // then on. bb records no other answering model, so until then it is the one
@@ -374,13 +374,15 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
             ? scrubLine(turn.fallback.reason, 200)
             : errorCode(turn.fallback.reason)
           : undefined,
-        "bb.rate_limit.status": turn.rateLimitStatus,
+        // A provider's word for it, and a sender read from the prompt's own
+        // first line: neither is sent unless it reads as an id.
+        "bb.rate_limit.status": plainId(turn.rateLimitStatus),
         ...context,
-        "bb.turn.sender": turn.sender,
+        "bb.turn.sender": plainId(turn.sender),
         "bb.turn.running": turn.end === null ? true : undefined,
         "bb.thread.parent_id": thread.parentThreadId,
         "bb.thread.owner_id": thread.lifecycleOwnerThreadId,
-        "bb.thread.source_id": thread.sourceThreadId,
+        "bb.thread.source_id": plainId(thread.sourceThreadId),
         "bb.thread.origin_plugin": thread.originPluginId,
         "bb.environment.id": thread.environmentId,
         "bb.environment.worktree": thread.isWorktree ?? undefined,

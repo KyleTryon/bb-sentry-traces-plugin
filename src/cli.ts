@@ -228,6 +228,12 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
                     (preview.workflow ? `, workflow run ${preview.workflow.runId}` : "") +
                     (preview.trace ? `, ${preview.trace.provider} trace ${preview.trace.traceKey}` : ""),
                   ...preview.spans.map(describeSpan),
+                  ...(preview.usageIsTotal
+                    ? [
+                        "Token usage here is the thread's whole total, on the last turn. " +
+                          "What was sent has each turn's own usage, known only when it is sent.",
+                      ]
+                    : []),
                 ].join("\n"),
               };
             }

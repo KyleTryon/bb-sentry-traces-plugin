@@ -1186,6 +1186,12 @@ describe("bb sentry-traces", () => {
         span.attributes.some((attribute) => attribute.key === "gen_ai.usage.input_tokens"),
       ),
     ).toHaveLength(1);
+
+    // The summary says that usage is the thread's total, not what each turn sent.
+    const summary = await harness.behavior.runCli(["export", THREAD, "--all", "--running", "--summary"]);
+    expect(summary.stdout).toContain("thread's whole total");
+    const one = await harness.behavior.runCli(["export", THREAD, "--summary"]);
+    expect(one.stdout).not.toContain("thread's whole total");
   });
 
   it("export explains a missing thread", async () => {

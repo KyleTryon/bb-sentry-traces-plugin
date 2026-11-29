@@ -6,6 +6,13 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- `bb.turn.sender`, `bb.thread.source_id` and `bb.rate_limit.status` are sent
+  only when they read as an id. A sender is read from the first line of a
+  prompt, so text typed there could be sent with `captureContent` off.
+- The turn's dimensions and `bb.environment.provider` no longer accept a
+  value with `@`, `.`, `:` or `#` in it, such as an address.
+- `bb sentry-traces export --summary` says when the token usage it shows is
+  the thread's whole total rather than what each turn sent.
 - `bb.command.program` no longer names a wrapper's option value as the
   program: `timeout -s KILL 30 npm test` is `npm`, `sudo -u git ls` is `ls`,
   `npx -p typescript tsc` is `tsc`, and `python3 train.py -m git` is
