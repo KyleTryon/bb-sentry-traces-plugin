@@ -25,9 +25,10 @@ All notable changes to this plugin are listed here. Versions follow
   line in a later event, are now named after that command line.
 - Every span of a turn now carries the turn's dimensions: `bb.turn.status`,
   `bb.turn.initiator`, `bb.turn.source`, `bb.permission_mode`,
-  `bb.thread.origin`, `bb.thread.hidden`, `gen_ai.request.reasoning.level`,
-  `bb.service_tier`, `bb.environment.provider` and
-  `bb.environment.workspace_kind`. Sentry's widgets read one span at a time, so cost on a
+  `bb.thread.origin`, `bb.thread.hidden`, `bb.service_tier`,
+  `bb.environment.provider` and `bb.environment.workspace_kind`.
+  `gen_ai.request.reasoning.level` is now on the turn's `chat` spans too, and
+  never on a subagent's run. Sentry's widgets read one span at a time, so cost on a
   `chat` span can now be split by them. Values that are not a plain word are
   left out.
 - The turn's `invoke_agent` span sums the turn up: `bb.turn.tool_calls`,

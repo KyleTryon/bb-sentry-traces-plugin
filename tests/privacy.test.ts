@@ -697,7 +697,8 @@ describe("turn dimensions, rollups and agent roles without content capture", () 
       expect(attr(span, "bb.turn.initiator")).toBe("user");
       expect(attr(span, "bb.turn.source")).toBe("spawn");
       expect(attr(span, "bb.permission_mode")).toBe("auto");
-      expect(attr(span, "gen_ai.request.reasoning.level")).toBe("high");
+      const kind = span.name.split(" ")[0];
+      expect(attr(span, "gen_ai.request.reasoning.level")).toBe(kind === "invoke_agent" || kind === "chat" ? "high" : undefined);
       expect(attr(span, "bb.service_tier")).toBe("default");
       // THREAD has no origin and is not hidden.
       expect(attr(span, "bb.thread.origin")).toBeUndefined();
@@ -781,6 +782,9 @@ describe("turn dimensions, rollups and agent roles without content capture", () 
     const spans = spansFor(oneTurn(history, false), false);
     const roles = spans.filter((s) => s.name.startsWith("invoke_agent")).map((s) => attr(s, "bb.agent.role"));
     expect(roles).toEqual(["turn", "subagent"]);
+    // The subagent may run at a level of its own, so the turn's is not claimed for it.
+    const levels = spans.filter((s) => s.name.startsWith("invoke_agent")).map((s) => attr(s, "gen_ai.request.reasoning.level"));
+    expect(levels).toEqual(["high", undefined]);
     expect(wire(spans)).not.toContain("TEXT");
   });
 });

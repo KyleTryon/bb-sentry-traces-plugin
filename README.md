@@ -84,9 +84,14 @@ calls by any of these without joining spans:
 | `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
 | `bb.turn.initiator`, `bb.turn.source` | Who started the turn (`user`, `agent`, `system`) and how the prompt arrived (such as `spawn`). |
 | `bb.permission_mode` | The permission mode the turn ran with. |
-| `gen_ai.request.reasoning.level`, `bb.service_tier` | The reasoning level and service tier the turn was requested with. |
+| `bb.service_tier` | The service tier the turn was requested with. |
 | `bb.thread.origin`, `bb.thread.hidden` | How the thread came to be, and whether it is hidden. |
 | `bb.environment.provider`, `bb.environment.workspace_kind` | The environment provider's id (a local checkout, a container, a cloud or custom provider; `custom` when the id is not a plain identifier), and the workspace kind: `managed-worktree`, `unmanaged-worktree` or `other`. |
+
+`gen_ai.request.reasoning.level`, the level the turn was requested with, is
+on the turn's `invoke_agent` span and its `chat` spans, where the cost is,
+but not on tool calls or a subagent's run, which may reason at a level of its
+own.
 
 These are sent only when bb records them as a plain word; anything else is
 left out, except an environment provider id, which is sent as `custom`.

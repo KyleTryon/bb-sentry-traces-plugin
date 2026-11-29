@@ -845,11 +845,40 @@ describe("turn dimensions and rollups", () => {
       expect(attr(s, "bb.turn.initiator"), s.name).toBe("user");
       expect(attr(s, "bb.turn.source"), s.name).toBe("spawn");
       expect(attr(s, "bb.permission_mode"), s.name).toBe("auto");
-      expect(attr(s, "gen_ai.request.reasoning.level"), s.name).toBe("high");
       expect(attr(s, "bb.service_tier"), s.name).toBe("default");
       expect(attr(s, "bb.thread.origin"), s.name).toBe("plugin");
       expect(attr(s, "bb.thread.hidden"), s.name).toBe(true);
     }
+  });
+
+  it("claims the turn's reasoning level for its own agent and chat spans only", () => {
+    for (const s of spans) {
+      const kind = s.name.split(" ")[0];
+      const turnOwn = s === root || kind === "chat";
+      expect(attr(s, "gen_ai.request.reasoning.level"), s.name).toBe(turnOwn ? "high" : undefined);
+    }
+    const sub = spans.find((s) => s.name === "invoke_agent Explore")!;
+    expect(attr(sub, "gen_ai.request.reasoning.level")).toBeUndefined();
+    expect(attr(root, "gen_ai.request.reasoning.level")).toBe("high");
+    expect(spans.filter((s) => s.name.startsWith("chat")).length).toBeGreaterThan(0);
+  });
+
+  it("does not let a trace provider's shared reasoning level reach a subagent's run", () => {
+    const trace = {
+      provider: "example-provider",
+      traceKey: "run_1",
+      endedAt: null,
+      parentKey: "root",
+      agentId: null,
+      agentName: null,
+      model: null,
+      pipeline: null,
+      traceAttributes: {},
+      attributes: { "gen_ai.request.reasoning.level": "low" },
+    };
+    const all = turnSpans(turn, { thread, captureContent: false, now: T + 20_000, trace, usage });
+    expect(attr(all.find((s) => s.name === "invoke_agent Explore")!, "gen_ai.request.reasoning.level")).toBeUndefined();
+    expect(attr(all[0]!, "gen_ai.request.reasoning.level")).toBe("high");
   });
 
   it("sums the turn up on its root span only", () => {

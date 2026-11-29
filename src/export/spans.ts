@@ -313,7 +313,6 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     "bb.turn.initiator": identifier(turn.initiator),
     "bb.turn.source": identifier(turn.source),
     "bb.permission_mode": identifier(turn.permissionMode),
-    "gen_ai.request.reasoning.level": identifier(turn.reasoningLevel),
     "bb.service_tier": identifier(turn.serviceTier),
     "bb.thread.origin": identifier(thread.originKind),
     "bb.thread.hidden": thread.visibility === "hidden" ? true : undefined,
@@ -332,6 +331,10 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const input = captureContent && turn.input ? rescrub(turn.input, MAX_INPUT) : null;
   const inputMessages = input ? messages("user", [input]) : undefined;
   const outputMessages = captureContent ? messages("assistant", fitReplies(turn.replies)) : undefined;
+  // The level the turn's own agent was asked to reason at: on its span and its
+  // chat spans, where the cost is. A subagent may run at a level of its own,
+  // and a tool call has none, so neither claims it.
+  const reasoningLevel = identifier(turn.reasoningLevel);
 
   // The model's own time. bb cannot see individual model requests, so each
   // stretch between tool calls stands in for one.
@@ -359,6 +362,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "gen_ai.agent.name": agentName,
         "bb.agent.role": "turn",
         ...rollups,
+        "gen_ai.request.reasoning.level": reasoningLevel,
         "gen_ai.request.model": model,
         "gen_ai.provider.name": provider,
         "gen_ai.response.model": answeredBy(turnEnd),
@@ -412,6 +416,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         ...shared,
         "sentry.op": "gen_ai.chat",
         "gen_ai.operation.name": "chat",
+        "gen_ai.request.reasoning.level": reasoningLevel,
         "gen_ai.agent.name": agentName,
         "gen_ai.request.model": model,
         "gen_ai.response.model": answeredBy(stretch.end),
@@ -504,6 +509,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           "gen_ai.operation.name": "invoke_agent",
           "gen_ai.agent.name": span.agent ?? SUBAGENT,
           "bb.agent.role": "subagent",
+          // Its own level is not recorded, and may not be the turn's: none is
+          // claimed, not even one a trace provider shares across its spans.
+          "gen_ai.request.reasoning.level": undefined,
           "bb.subagent.tokens": span.tokens ?? undefined,
         },
         error,
