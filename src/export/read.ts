@@ -6,8 +6,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../core/text.js";
 import { TraceBuilder } from "../core/trace/builder.js";
 import { programTable } from "../core/trace/programs.js";
-import { TRACE_EVENT_TYPES } from "../core/trace/types.js";
-import type { Turn } from "../core/trace/types.js";
+import { TRACE_EVENT_TYPES, type Turn } from "../core/trace/types.js";
 import { type RawUsage, readContextWindow, readCost, readTotal } from "../core/usage.js";
 import {
   LATE_CONTEXT_FRESH_MS,
