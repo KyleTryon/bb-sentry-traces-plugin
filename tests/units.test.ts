@@ -773,6 +773,7 @@ describe("turn dimensions and rollups", () => {
     agent: kind === "subagent" ? "Explore" : null,
     callEnd: null,
     exitCode: null,
+    program: null,
     errorType: null,
     error: null,
     args: null,
