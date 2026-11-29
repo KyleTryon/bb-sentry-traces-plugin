@@ -341,11 +341,29 @@ A thread no provider claimed exports as one trace per turn, at once.
   exported turn, and neither does the first turn after export is turned back
   on, unless that turn started after it was. A turn that is stopped before it
   ends may get none: Claude Code, for one, reports usage only when a turn
-  finishes.
-- **Agents that report no tokens.** ACP agents such as OpenCode, Antigravity
-  and Grok report no token usage to bb. Where an agent reports its own cost in
-  USD, that is sent as `gen_ai.cost.total_tokens`, which Sentry keeps as the
-  cost; otherwise those threads show no tokens and no cost.
+  finishes. bb keeps Claude Code's total in memory, so it starts again at 0
+  when bb or the agent's session restarts; the turn after a restart is
+  charged with what was counted since, and what was used between the last
+  export and the restart is lost.
+- **Claude Code subagents are not in the usage.** bb's total for a Claude Code
+  thread counts the main agent's model calls only. The tokens of subagents it
+  starts (Task or Agent) are left out, and for a background agent bb records
+  only one token count with no input, output or cache split
+  (`bb.subagent.tokens`), which no cost can be worked out from. A thread that
+  delegates a lot shows less usage and cost in Sentry than it ran up.
+- **Agents that report no tokens.** ACP agents report no token usage to bb.
+  OpenCode reports its own running cost in USD, which is sent as
+  `gen_ai.cost.total_tokens`, and Sentry keeps it as the cost. Grok and
+  Antigravity report only how full the context window is, which is not what
+  was used, so their threads show no tokens and no cost.
+- **Sentry prices the tokens.** With token counts, Sentry looks the model id
+  (`gen_ai.request.model`, sent without a suffix such as `[1m]`) up on
+  [models.dev](https://models.dev) and OpenRouter at its list prices, with no
+  long-context tiers. The plugin sends a provider's own cost only where there
+  are no tokens, so every agent's cost is worked out the same way. A turn bb
+  starts without a prompt, such as Claude Code woken by its background agent
+  finishing, takes the model Claude Code reports for it, or else the model the
+  thread last ran.
 - **Handoffs follow OpenTelemetry's "agent as a tool" form.** There is no
   separate handoff span. Sentry stores `gen_ai.transfer.*` but, as of this
   writing, has no convention for them and may not show them anywhere yet.

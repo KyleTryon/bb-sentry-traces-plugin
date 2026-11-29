@@ -22,6 +22,7 @@ export const SECRETS = {
 /** Builds a thread's event history with increasing sequence numbers and times. */
 export class History {
   readonly events: TraceEvent[] = [];
+  private lastTotal: Record<string, number> | null = null;
   private seq = 0;
   private at: number;
   private turns = 0;
@@ -146,11 +147,23 @@ export class History {
     for (const write of this.pending.splice(0)) write();
   }
 
-  usage(total: Record<string, number>): this {
+  /**
+   * A running token total. `last` is the latest report, which the total
+   * counts: by default what the total grew by, or all of it when it started over.
+   */
+  usage(total: Record<string, number>, last?: Record<string, number>): this {
     // bb keeps only the latest usage event per thread.
     const index = this.events.findIndex((event) => event.type === "thread/tokenUsage/updated");
     if (index !== -1) this.events.splice(index, 1);
-    this.push("thread/tokenUsage/updated", { tokenUsage: { total, last: total } });
+    const previous = this.lastTotal;
+    const grew = previous && Object.keys(total).every((key) => (total[key] ?? 0) >= (previous[key] ?? 0));
+    const report =
+      last ??
+      (previous && grew
+        ? Object.fromEntries(Object.entries(total).map(([key, value]) => [key, value - (previous[key] ?? 0)]))
+        : total);
+    this.lastTotal = total;
+    this.push("thread/tokenUsage/updated", { tokenUsage: { total, last: report } });
     return this;
   }
 

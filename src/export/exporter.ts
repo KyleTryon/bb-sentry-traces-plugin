@@ -155,6 +155,7 @@ export class Exporter {
           sentTurn: null,
           resumeSeq: state?.resumeSeq ?? 0,
           turnsBefore: state?.turnsBefore ?? 0,
+          model: state?.model ?? null,
           usage: await readUsage(this.ctx, threadId),
           cost: await readCostTotal(this.ctx, threadId),
           usageKnown: true,

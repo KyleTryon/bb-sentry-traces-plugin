@@ -6,8 +6,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../core/text.js";
 import { TraceBuilder } from "../core/trace/builder.js";
 import { programTable } from "../core/trace/programs.js";
-import { TRACE_EVENT_TYPES, type Turn } from "../core/trace/types.js";
-import { type RawUsage, readContextWindow, readCost, readTotal } from "../core/usage.js";
+import { reportModel, TRACE_EVENT_TYPES, type Turn } from "../core/trace/types.js";
+import { type RawUsage, readContextModel, readContextWindow, readCost, readTotal } from "../core/usage.js";
 import {
   LATE_CONTEXT_FRESH_MS,
   LATE_CONTEXT_WAIT_MS,
@@ -52,6 +52,7 @@ export async function fold(ctx: ExportContext, threadId: string, state: ThreadSt
     content,
     indexOffset: state?.turnsBefore ?? 0,
     programs: programTable(commandPrograms),
+    model: state?.model ?? null,
   });
   const truncated = await readEvents(ctx, threadId, state?.resumeSeq ?? 0, builder);
   return { turns: builder.snapshot(ctx.now()), builder, truncated } satisfies Folded;
@@ -99,7 +100,11 @@ export async function awaitLateContext(ctx: ExportContext, threadId: string, tur
       afterSeq: String(afterSeq),
       waitMs: String(LATE_CONTEXT_WAIT_MS),
     });
-    if (row?.scope.kind === "turn" && row.scope.turnId === turn.id) turn.context = readContextWindow(row.data);
+    if (row?.scope.kind === "turn" && row.scope.turnId === turn.id) {
+      turn.context = readContextWindow(row.data);
+      // The model it names prices a turn that had none of its own.
+      reportModel(turn, readContextModel(row.data));
+    }
   } catch (cause) {
     // An older bb without the wait, or a wait cut short: the turn goes without.
     ctx.bb.log.debug(`Could not wait for the context window of ${threadId}: ${errorMessage(cause)}`);
@@ -128,9 +133,11 @@ export function resumePoint(
   const unanswered = folded.builder.earliestUnmatchedRequest(ctx.now() - REQUEST_WINDOW_MS);
   if (unanswered !== null) candidates.push(unanswered - 1);
   const resumeSeq = Math.max(previous, Math.min(...candidates));
-  const turnsBefore =
-    (state?.turnsBefore ?? 0) + folded.turns.filter((turn) => turn.firstSeq <= resumeSeq).length;
-  return { resumeSeq, turnsBefore };
+  const before = folded.turns.filter((turn) => turn.firstSeq <= resumeSeq);
+  const turnsBefore = (state?.turnsBefore ?? 0) + before.length;
+  // The model the next read starts with, for a turn there without a prompt of its own.
+  const model = before.filter((turn) => turn.model !== null).at(-1)?.model ?? state?.model ?? null;
+  return { resumeSeq, turnsBefore, model };
 }
 
 /**
