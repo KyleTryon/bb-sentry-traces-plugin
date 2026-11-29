@@ -811,6 +811,17 @@ describe("turn dimensions, rollups and agent roles without content capture", () 
     expect(attr(root, "bb.environment.provider")).toBe("custom");
   });
 
+  it("takes a sender from a prompt's first line only when it reads as a thread id", () => {
+    const senderOf = (first: string) => {
+      const history = new History();
+      history.request("req-1", `${first} ${SECRETS.prompt}`).start("turn-1", "req-1").complete("turn-1");
+      return oneTurn(history, false).sender;
+    };
+    expect(senderOf("[bb message from thread:thr_abc123]")).toBe("thr_abc123");
+    expect(senderOf("[bb message from thread:ProjectApollo]")).toBeNull();
+    expect(senderOf("[bb message from thread:thr_abc/../secret]")).toBeNull();
+  });
+
   it("sends the turn's rollups as numbers on the root span, and a fixed agent role", () => {
     const spans = spansFor(turnWith({}), false);
     const root = spans[0]!;

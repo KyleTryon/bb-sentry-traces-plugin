@@ -170,6 +170,7 @@ export function programTable(setting: unknown): ProgramTable {
   if (extra.length === 0) return DEFAULTS;
   const table = new Map(DEFAULTS);
   for (const { name, category } of extra) table.set(name, category);
+  ADDED.set(table, new Set(extra.map((entry) => entry.name)));
   return table;
 }
 
@@ -181,36 +182,54 @@ export interface CommandProgram {
 
 const UNKNOWN: CommandProgram = { name: OTHER, category: OTHER };
 
-/** Directories that hold installed programs: `/usr/bin`, `node_modules/.bin`, `.venv/bin`, `venv\\Scripts`. */
-const PROGRAM_DIRECTORIES = new Set(["bin", "sbin", ".bin", "scripts"]);
+/**
+ * Names on the list that are also what a project calls its own scripts:
+ * `./scripts/test`, `bin/start`, `tools/install`. Given with a path, one of
+ * these is only the listed program where programs are installed.
+ */
+const COMMON_SCRIPT_NAMES = new Set([
+  "test", "start", "install", "file", "task", "log", "service", "host", "http", "time", "kill", "open",
+  "read", "set", "type", "command", "wait", "watch", "sort", "split", "join", "find", "convert", "code",
+  "coverage", "standard", "render", "exit", "exec", "env", "source", "export", "echo", "true", "false",
+  "date", "id", "reset", "clear", "history", "alias", "at", "patch", "diff", "stat", "tree", "touch",
+  "next", "just", "make", "stack", "mix", "repo", "sdk", "parallel", "screen", "say", "yes", "seq",
+]);
 
 /**
- * Whether a word with a path names an installed program rather than a file
- * of the project: `/usr/bin/git` and `node_modules/.bin/jest` do,
- * `./scripts/test` and `bin/start` do not, whatever their basename.
+ * Whether a word with a path points at an installed program: `/usr/bin/test`,
+ * `C:\\Windows\\System32\\find.exe`, `node_modules/.bin/next`. A path into the
+ * project (`./scripts/test`, `bin/start`, `/home/me/app/tools/install`) does
+ * not.
  */
 function isInstalledPath(word: string): boolean {
   const parts = word.split(/[\\/]/);
-  if (parts.length === 1) return true;
-  const absolute = parts[0] === "" || /^[A-Za-z]:$/.test(parts[0] ?? "");
+  const first = parts[0] ?? "";
   const directories = parts.slice(0, -1).filter((part) => part !== "" && part !== ".");
   const last = directories.at(-1)?.toLowerCase() ?? "";
-  return PROGRAM_DIRECTORIES.has(last) && (absolute || directories.length > 1);
+  if (last === ".bin") return true;
+  const rooted = first === "" || first === "~" || /^[A-Za-z]:$/.test(first);
+  return rooted && ["bin", "sbin", "system32", "shims"].includes(last);
 }
+
+/** The names a user added, by the table that holds them. */
+const ADDED = new WeakMap<ProgramTable, ReadonlySet<string>>();
 
 /**
  * A word's program name as looked up: its basename, without a Windows
  * extension, lowercased. A versioned name such as `python3.12` or
- * `clang-17` falls back to its unversioned one. A file of the project is
- * never taken for the built-in program it shares a name with.
+ * `clang-17` falls back to its unversioned one. A script of the project is
+ * not taken for the built-in program it shares a common name with; a name
+ * the user added is theirs wherever it lives.
  */
 function lookup(word: string, table: ProgramTable): CommandProgram | null {
-  const installed = isInstalledPath(word);
   const name = basename(word).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+  const hasPath = /[\\/]/.test(word);
   for (const candidate of [name, name.replace(/-?\d+(?:\.\d+)*$/, "")]) {
     const category = table.get(candidate);
-    // A name the user listed is theirs wherever it lives: `./bin/deploy-tool`.
-    if (category && (installed || DEFAULTS.get(candidate) !== category)) return { name: candidate, category };
+    if (!category) continue;
+    const projectScript =
+      hasPath && COMMON_SCRIPT_NAMES.has(candidate) && !ADDED.get(table)?.has(candidate) && !isInstalledPath(word);
+    if (!projectScript) return { name: candidate, category };
   }
   return null;
 }
@@ -256,20 +275,20 @@ const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   gtimeout: ["-s", "--signal", "-k", "--kill-after"],
   nice: ["-n", "--adjustment"],
   exec: ["-a"],
-  xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--replace"],
+  xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-J", "-R", "--max-args", "--max-procs", "--delimiter", "--arg-file"],
   npx: ["-p", "--package", "-w", "--workspace"],
   bunx: ["-p", "--package"],
   pnpx: ["-p", "--package"],
-  uvx: ["--from", "--with", "-p", "--python", "--index", "--with-requirements"],
+  uvx: ["--from", "--with", "-w", "--with-editable", "-p", "--python", "--index", "--default-index", "--with-requirements"],
   caffeinate: ["-t", "-w"],
   stdbuf: ["-i", "-o", "-e"],
   watch: ["-n", "--interval"],
   parallel: ["-j", "--jobs"],
-  dotenv: ["-e", "-f", "--file"],
+  dotenv: ["-e", "-f", "--file", "-c", "--cascade"],
   npm: ["-p", "--package", "-w", "--workspace", "--prefix"],
-  pnpm: ["-C", "--dir", "--filter", "-F", "--package"],
+  pnpm: ["-C", "--dir", "--filter", "-F", "--package", "--workspace-concurrency"],
   yarn: ["--cwd", "-p", "--package"],
-  uv: ["--with", "--from", "-p", "--python", "--group", "--extra", "--project", "--directory", "--env-file", "--with-requirements", "--package"],
+  uv: ["--with", "-w", "--with-editable", "--index", "--default-index", "--from", "-p", "--python", "--group", "--extra", "--project", "--directory", "--env-file", "--with-requirements", "--package"],
   poetry: ["-C", "--directory", "-P", "--project"],
   conda: ["-n", "--name", "-p", "--prefix", "--cwd"],
   op: ["--env-file", "--account"],

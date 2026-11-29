@@ -14,18 +14,37 @@ const SHELL_KEYWORDS = new Set(["for", "while", "until", "if", "case", "do", "th
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // A heredoc's body is data, not commands to name the span after. The rest of
 // its first line stays (`cat <<EOF > file`, `cat <<EOF | kubectl apply -f -`),
-// and the marker becomes a `<<…` word that no heredoc pattern matches again.
-const HEREDOC =
-  /<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
-// A heredoc whose terminator was cut off, as in a clipped command, runs to the end.
-const UNTERMINATED_HEREDOC = /<<-?[ \t]*(['"]?)[A-Za-z_][A-Za-z0-9_]*\1([^\n]*)\n[\s\S]*$/;
+// and the marker becomes a `<<…` word.
+const HEREDOC_START = /<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/;
 const HEREDOC_WORD = "<<…";
+/** A command line longer than this is read up to here: no real one comes near it. */
+const MAX_PARSED_LENGTH = 1_048_576;
+
 /**
- * How much of a command line is read for its program. The program is at the
- * start, and the heredoc patterns take time that grows with the square of
- * the length on a line made to defeat them, in bb's own process.
+ * A command line without its heredoc bodies. A heredoc whose terminator was
+ * cut off, as in a clipped command, runs to the end. One pass over the
+ * lines, so a line made of thousands of unfinished heredocs costs no more
+ * than its length: this runs in bb's own process.
  */
-const MAX_PARSED_LENGTH = 16_384;
+function withoutHeredocs(command: string): string {
+  if (!command.includes("<<")) return command;
+  const lines = command.split("\n");
+  const kept: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    const start = HEREDOC_START.exec(line);
+    // The body starts on the next line; a marker on the last line has none.
+    if (!start || index === lines.length - 1) {
+      kept.push(line);
+      continue;
+    }
+    kept.push(line.slice(0, start.index) + HEREDOC_WORD + line.slice(start.index + start[0].length));
+    const end = lines.findIndex((body, at) => at > index && body.trim() === start[2]);
+    if (end === -1) break;
+    index = end;
+  }
+  return kept.join("\n");
+}
 
 /**
  * `cat > file`, `echo … > file`, and `tee` only write a file for the next
@@ -103,6 +122,11 @@ function shellCommands(command: string): string[][] {
       if ((char === "&" || char === "|") && next === char) index++;
     } else if (/\s/.test(char)) {
       endWord();
+    } else if (char === "{" && next === "}" && !inWord) {
+      // `xargs -I {} cp {} out/`: a placeholder, not a group.
+      word += "{}";
+      inWord = true;
+      index++;
     } else if ((char === "(" || char === ")" || char === "{" || char === "}") && !inWord) {
       endCommand();
     } else {
@@ -119,12 +143,7 @@ function shellCommands(command: string): string[][] {
  * prefixes. A heredoc's body is left out: it is data, not commands.
  */
 export function simpleCommands(command: string): string[][] {
-  return shellCommands(
-    command
-      .slice(0, MAX_PARSED_LENGTH)
-      .replace(HEREDOC, `${HEREDOC_WORD}$3`)
-      .replace(UNTERMINATED_HEREDOC, `${HEREDOC_WORD}$2`),
-  )
+  return shellCommands(withoutHeredocs(command.slice(0, MAX_PARSED_LENGTH)))
     .map((words) => words.filter((word) => !ASSIGNMENT.test(word)))
     .filter((words) => words.length > 0);
 }

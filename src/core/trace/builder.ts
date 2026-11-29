@@ -119,7 +119,8 @@ function errorTypeFor(status: Status, earlier: Span["errorType"]): Span["errorTy
   return earlier;
 }
 
-const THREAD_MESSAGE_PREFIX = /^\s*\[bb message from thread:([^\]\s]+)\]\s*/;
+// Anyone can type this line, so only what reads as a thread id is taken for the sender.
+const THREAD_MESSAGE_PREFIX = /^\s*\[bb message from thread:(thr_[A-Za-z0-9]{1,40})\]\s*/;
 // bb's own notices, such as a spawned thread finishing, arrive as prompts too.
 const SYSTEM_MESSAGE_PREFIX = /^\s*\[bb system\]\s*/;
 /** The sender of a prompt that bb itself sent. */
