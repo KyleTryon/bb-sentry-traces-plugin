@@ -104,6 +104,99 @@ describe("the program of a command", () => {
   });
 });
 
+describe("a wrapper's options and a project's own files", () => {
+  it.each([
+    ["timeout -s KILL 30 npm test", "npm", "package"],
+    ["timeout --signal=KILL 30 npm test", "npm", "package"],
+    ["sudo -u git ls /srv", "ls", "file"],
+    ["sudo -n true", "true", "system"],
+    ["env -u CI FOO=1 pytest -q", "pytest", "test"],
+    ["nice -n 10 make", "make", "build"],
+    ["xargs -n 1 -I {} rm {}", "rm", "file"],
+    ["xargs -I % git add %", "git", "vcs"],
+    ["xargs --replace rm", "rm", "file"],
+    ["uv run -w rich pytest", "pytest", "test"],
+    ["dotenv -c dev -- npm start", "npm", "package"],
+    ["timeout 300 ./gradlew test", "gradlew", "package"],
+    ["bin/bundle exec rspec", "rspec", "test"],
+    ["xargs -n 1 rm", "rm", "file"],
+    ["npx -p eslint prettier .", "prettier", "lint"],
+    ["npx --yes -p typescript tsc --version", "tsc", "build"],
+    ["npx --package=typescript -- tsc -v", "tsc", "build"],
+    ["uvx --from ruff black .", "black", "lint"],
+    ["uv run --with rich pytest", "pytest", "test"],
+    ["conda run -n jest pytest", "pytest", "test"],
+    ["pnpm --filter eslint exec vitest", "vitest", "test"],
+    ["python3 -m pytest -q", "pytest", "test"],
+    ["python3 -W ignore -m pytest", "pytest", "test"],
+    ["python3 train.py -m git", "python3", "runtime"],
+    ["python3 -c 'import git' -m git", "python3", "runtime"],
+  ])("names %s after %s (%s)", (command, name, category) => {
+    expect(program(command)).toEqual({ name, category });
+  });
+
+  it("keeps a wrapper's own name when what it runs is not on the list", () => {
+    expect(program("sudo -u git ./deploy.sh")).toEqual({ name: "sudo", category: "system" });
+    expect(program("timeout -s KILL 30 ./run-all")).toEqual({ name: "timeout", category: "system" });
+  });
+
+  it.each([
+    "./scripts/test --all",
+    "bin/start",
+    "./test2",
+    "scripts/install.sh && true",
+    "tools/scripts/test",
+    "../bin/start",
+    "/Users/me/repo/scripts/test",
+    "$ROOT/scripts/install",
+  ])("does not take the project's own %s for a built-in program", (command) => {
+    expect(program(command)).toEqual({ name: "other", category: "other" });
+  });
+
+  it.each([
+    ["/usr/bin/git status", "git", "vcs"],
+    ["/usr/bin/test -f x", "test", "system"],
+    ["/opt/homebrew/bin/rg -n x", "rg", "search"],
+    ["node_modules/.bin/jest --ci", "jest", "test"],
+    ["./node_modules/.bin/next build", "next", "build"],
+    [".venv/bin/python3 -m pytest", "pytest", "test"],
+    ["./vendor/bin/phpunit", "phpunit", "test"],
+    ["./gradlew build", "gradlew", "package"],
+    ["./mvnw -q test", "mvnw", "package"],
+    ["./configure --prefix=/usr", "configure", "build"],
+    ["bin/rails test", "rails", "runtime"],
+    ["tools/git status", "git", "vcs"],
+    ["~/.pyenv/shims/python -m pytest", "pytest", "test"],
+    ["/usr/libexec/git-core/git status", "git", "vcs"],
+    ['"C:\\Program Files\\Git\\cmd\\git.exe" status', "git", "vcs"],
+    ['"C:\\Windows\\System32\\find.exe" /c x', "find", "search"],
+  ])("names the program given by path in %s", (command, name, category) => {
+    expect(program(command)).toEqual({ name, category });
+  });
+
+  it("keeps a common name the user added, wherever it lives", () => {
+    const table = programTable("test:system start");
+    expect(program("./scripts/test --all", false, table)).toEqual({ name: "test", category: "system" });
+    expect(program("bin/start", false, table)).toEqual({ name: "start", category: "custom" });
+  });
+
+  it("reads past a long heredoc or quoted text to the command that matters", () => {
+    const long = "x".repeat(26_000);
+    expect(program(`cat > f.txt <<'EOF'\n${long}\nEOF\nnpm test`)).toEqual({ name: "npm", category: "package" });
+    expect(program(`echo '${long}' > f; pytest`)).toEqual({ name: "pytest", category: "test" });
+    expect(program(`FOO=$(${long}) npm test`)).toEqual({ name: "npm", category: "package" });
+    // A heredoc cut off before its end runs to the end.
+    expect(program("cat <<EOF | kubectl apply -f -\nkind: Pod\nnpm test")).toEqual({ name: "kubectl", category: "cloud" });
+  });
+
+  it("reads a very long command line without stalling", () => {
+    const started = Date.now();
+    expect(program("npm test\n" + "cat <<A x\n".repeat(40_000))).toEqual({ name: "npm", category: "package" });
+    expect(program("cat <<A x\n".repeat(40_000))).toBeDefined();
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
 describe("the programs setting", () => {
   it("adds plain names as custom, or in the category given", () => {
     const table = programTable("deploy-acme, release.sh  ship:deploy\nGit:mine");

@@ -104,8 +104,9 @@ export function usageDelta(current: RawUsage, previous: RawUsage | null): RawUsa
   // that grew by less than its latest report started over. A provider whose
   // "latest report" is the whole total cannot tell that apart, and must never
   // be charged the whole total again: an earlier total that was all one
-  // report does not count as evidence.
-  const earlierSummed = previous.latest === undefined || previous.latest < sizeOf(previous);
+  // report does not count as evidence, and neither does one stored without
+  // its latest report (by a version of this plugin that did not keep it).
+  const earlierSummed = previous.latest !== undefined && previous.latest < sizeOf(previous);
   const grewTooLittle =
     changed && earlierSummed && current.latest !== undefined && sizeOf(delta) < current.latest;
   return wentBack || grewTooLittle ? now : delta;

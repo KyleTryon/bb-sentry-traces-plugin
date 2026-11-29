@@ -170,6 +170,7 @@ export function programTable(setting: unknown): ProgramTable {
   if (extra.length === 0) return DEFAULTS;
   const table = new Map(DEFAULTS);
   for (const { name, category } of extra) table.set(name, category);
+  ADDED.set(table, new Set(extra.map((entry) => entry.name)));
   return table;
 }
 
@@ -182,15 +183,53 @@ export interface CommandProgram {
 const UNKNOWN: CommandProgram = { name: OTHER, category: OTHER };
 
 /**
+ * Names on the list that are also what a project calls its own scripts:
+ * `./scripts/test`, `bin/start`, `tools/install`. Given with a path, one of
+ * these is only the listed program where programs are installed.
+ */
+const COMMON_SCRIPT_NAMES = new Set([
+  "test", "start", "install", "file", "task", "log", "service", "host", "http", "time", "kill", "open",
+  "read", "set", "type", "command", "wait", "watch", "sort", "split", "join", "find", "convert", "code",
+  "coverage", "standard", "render", "exit", "exec", "env", "source", "export", "echo", "true", "false",
+  "date", "id", "reset", "clear", "history", "alias", "at", "patch", "diff", "stat", "tree", "touch",
+  "next", "just", "make", "stack", "mix", "repo", "sdk", "parallel", "screen", "say", "yes", "seq",
+]);
+
+/**
+ * Whether a word with a path points at an installed program: `/usr/bin/test`,
+ * `C:\\Windows\\System32\\find.exe`, `node_modules/.bin/next`. A path into the
+ * project (`./scripts/test`, `bin/start`, `/home/me/app/tools/install`) does
+ * not.
+ */
+function isInstalledPath(word: string): boolean {
+  const parts = word.split(/[\\/]/);
+  const first = parts[0] ?? "";
+  const directories = parts.slice(0, -1).filter((part) => part !== "" && part !== ".");
+  const last = directories.at(-1)?.toLowerCase() ?? "";
+  if (last === ".bin") return true;
+  const rooted = first === "" || first === "~" || /^[A-Za-z]:$/.test(first);
+  return rooted && ["bin", "sbin", "system32", "shims"].includes(last);
+}
+
+/** The names a user added, by the table that holds them. */
+const ADDED = new WeakMap<ProgramTable, ReadonlySet<string>>();
+
+/**
  * A word's program name as looked up: its basename, without a Windows
  * extension, lowercased. A versioned name such as `python3.12` or
- * `clang-17` falls back to its unversioned one.
+ * `clang-17` falls back to its unversioned one. A script of the project is
+ * not taken for the built-in program it shares a common name with; a name
+ * the user added is theirs wherever it lives.
  */
 function lookup(word: string, table: ProgramTable): CommandProgram | null {
   const name = basename(word).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+  const hasPath = /[\\/]/.test(word);
   for (const candidate of [name, name.replace(/-?\d+(?:\.\d+)*$/, "")]) {
     const category = table.get(candidate);
-    if (category) return { name: candidate, category };
+    if (!category) continue;
+    const projectScript =
+      hasPath && COMMON_SCRIPT_NAMES.has(candidate) && !ADDED.get(table)?.has(candidate) && !isInstalledPath(word);
+    if (!projectScript) return { name: candidate, category };
   }
   return null;
 }
@@ -222,24 +261,81 @@ const SUBCOMMAND_WRAPPERS: Readonly<Record<string, readonly string[]>> = {
 };
 const SKIPPED_WORD = /^(?:-|[A-Za-z_][A-Za-z0-9_]*=|\d+(?:\.\d+)?[smhd]?$)/;
 
+/**
+ * Options of a wrapper that take their value as the next word, so the value
+ * is not read as the program: `sudo -u git ls`, `timeout -s KILL 30 npm test`,
+ * `npx -p typescript tsc`, `uv run --with rich pytest`.
+ */
+const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  sudo: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-D", "--chdir", "-R", "-T", "-U", "-r", "-t"],
+  doas: ["-u", "-C"],
+  env: ["-u", "--unset", "-C", "--chdir"],
+  time: ["-o", "--output", "-f", "--format"],
+  timeout: ["-s", "--signal", "-k", "--kill-after"],
+  gtimeout: ["-s", "--signal", "-k", "--kill-after"],
+  nice: ["-n", "--adjustment"],
+  exec: ["-a"],
+  xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-J", "-R", "--max-args", "--max-procs", "--delimiter", "--arg-file"],
+  npx: ["-p", "--package", "-w", "--workspace"],
+  bunx: ["-p", "--package"],
+  pnpx: ["-p", "--package"],
+  uvx: ["--from", "--with", "-w", "--with-editable", "-p", "--python", "--index", "--default-index", "--with-requirements"],
+  caffeinate: ["-t", "-w"],
+  stdbuf: ["-i", "-o", "-e"],
+  watch: ["-n", "--interval"],
+  parallel: ["-j", "--jobs"],
+  dotenv: ["-e", "-f", "--file", "-c", "--cascade"],
+  npm: ["-p", "--package", "-w", "--workspace", "--prefix"],
+  pnpm: ["-C", "--dir", "--filter", "-F", "--package", "--workspace-concurrency"],
+  yarn: ["--cwd", "-p", "--package"],
+  uv: ["--with", "-w", "--with-editable", "--index", "--default-index", "--from", "-p", "--python", "--group", "--extra", "--project", "--directory", "--env-file", "--with-requirements", "--package"],
+  poetry: ["-C", "--directory", "-P", "--project"],
+  conda: ["-n", "--name", "-p", "--prefix", "--cwd"],
+  op: ["--env-file", "--account"],
+  python: ["-W", "-X"],
+  python3: ["-W", "-X"],
+  py: ["-W", "-X"],
+};
+
+/**
+ * The first word at or after `from` that is not an option, an option's
+ * value, an assignment or a plain number (when `skipped` says so), or the
+ * end of the words. A `--` ends the options.
+ */
+function pastOptions(words: readonly string[], from: number, program: string, skipped: RegExp): number {
+  const valued = VALUE_OPTIONS[program] ?? [];
+  let at = from;
+  while (at < words.length) {
+    const word = words[at] ?? "";
+    if (word === "--") return at + 1;
+    if (!skipped.test(word)) return at;
+    at += valued.includes(word) ? 2 : 1;
+  }
+  return at;
+}
+
+const OPTION = /^-/;
+
 /** The program a wrapper runs, when it is on the list. */
 function innerProgram(words: readonly string[], at: number, table: ProgramTable): number | null {
   const program = lookup(words[at] ?? "", table)?.name;
   if (!program) return null;
   let next = -1;
-  if (PREFIX_WRAPPERS.has(program)) {
-    next = at + 1;
-    while (next < words.length && SKIPPED_WORD.test(words[next] ?? "")) next++;
-  }
+  if (PREFIX_WRAPPERS.has(program)) next = pastOptions(words, at + 1, program, SKIPPED_WORD);
   const subcommands = SUBCOMMAND_WRAPPERS[program];
   if (next === -1 && subcommands) {
-    const sub = words.findIndex((word, index) => index > at && !word.startsWith("-"));
-    // `python -m pytest` reads its module after a flag; the others after a word.
-    const flag = words.indexOf("-m", at + 1);
-    if (flag !== -1 && subcommands.includes("-m")) next = flag + 1;
-    else if (sub !== -1 && subcommands.includes(words[sub] ?? "")) {
-      next = sub + 1;
-      while (next < words.length && words[next]?.startsWith("-")) next++;
+    if (subcommands.includes("-m")) {
+      // `python -m pytest` names its module after `-m`, which only counts
+      // among python's own options: after the script it is the script's.
+      for (let index = at + 1; index < words.length && OPTION.test(words[index] ?? ""); index++) {
+        const word = words[index] ?? "";
+        if (word === "-m") next = index + 1;
+        if (word === "-m" || word === "-c" || word === "-" || word === "--") break;
+        if ((VALUE_OPTIONS[program] ?? []).includes(word)) index++;
+      }
+    } else {
+      const sub = pastOptions(words, at + 1, program, OPTION);
+      if (subcommands.includes(words[sub] ?? "")) next = pastOptions(words, sub + 1, program, OPTION);
     }
   }
   if (next === -1 || next >= words.length) return null;

@@ -6,6 +6,31 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- `bb.turn.sender`, `bb.thread.source_id` and `bb.rate_limit.status` are sent
+  only when they read as an id, and a sender is taken from the first line of
+  a prompt only when it reads as a thread id. Before, text typed there could
+  be sent with `captureContent` off.
+- The turn's dimensions and `bb.environment.provider` no longer accept a
+  value with `@`, `.`, `:` or `#` in it, such as an address.
+- `bb sentry-traces export --summary` says when the token usage it shows is
+  the thread's whole total rather than what each turn sent.
+- `bb.command.program` no longer names a wrapper's option value as the
+  program: `timeout -s KILL 30 npm test` is `npm`, `sudo -u git ls` is `ls`,
+  `npx -p typescript tsc` is `tsc`, and `python3 train.py -m git` is
+  `python3`. `xargs -I {} rm {}` is `rm`.
+- A script of the project is no longer taken for the built-in program it
+  shares a common name with: `./scripts/test`, `bin/start` and
+  `tools/install` are `other`. This applies to a short list of such names
+  (`test`, `start`, `install`, `make`, and so on); where programs are
+  installed (`/usr/bin/test`, `node_modules/.bin/next`) they are still
+  named, as is every other program given by path (`./gradlew`, `bin/rails`)
+  and any name added in `commandPrograms`.
+- A command line's heredocs are now read in one pass, so a very long line
+  made of unfinished ones cannot stall bb.
+- A token total stored without its latest report, as an earlier version of
+  this plugin stored it, is no longer read as started over, which could
+  charge a turn with the thread's whole total once after an update.
+
 - A turn bb starts without a prompt, such as Claude Code woken by its
   background agent finishing, is sent with the model Claude Code names in its
   context snapshot (also when that reading comes in after the turn ended), or

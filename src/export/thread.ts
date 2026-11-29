@@ -56,6 +56,8 @@ export async function previewThread(
   turns: number;
   trace: TraceContext | null;
   workflow: WorkflowContext | null;
+  /** The usage shown is the thread's total on the last turn, not what each turn sent. */
+  usageIsTotal: boolean;
 }> {
   const folded = await fold(ctx, thread.id, undefined, options.captureContent);
   const eligible = options.includeRunning
@@ -88,7 +90,7 @@ export async function previewThread(
       usage,
     }),
   );
-  return { spans, turns: picked.length, trace, workflow };
+  return { spans, turns: picked.length, trace, workflow, usageIsTotal: usage.size > 0 && picked.length > 1 };
 }
 
 /** The read a thread's export starts from, once its first reads are done. */
