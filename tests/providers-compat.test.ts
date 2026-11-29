@@ -48,6 +48,7 @@ function thread(providerId: string): ThreadInfo {
     projectId: "proj_example",
     providerId,
     parentThreadId: null,
+    sourceThreadId: null,
     lifecycleOwnerThreadId: null,
     originKind: null,
     originPluginId: null,
@@ -55,6 +56,8 @@ function thread(providerId: string): ThreadInfo {
     environmentId: null,
     hostId: null,
     isWorktree: null,
+    environmentProviderId: null,
+    workspaceKind: null,
     branch: null,
   };
 }

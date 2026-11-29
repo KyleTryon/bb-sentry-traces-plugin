@@ -850,8 +850,11 @@ describe("bb details", () => {
     environmentId: "env_1",
     environmentHostId: "host_1",
     environmentIsWorktree: true,
+    environmentProviderId: "git-worktree",
+    environmentWorkspaceDisplayKind: "managed-worktree",
     environmentBranchName: SECRETS.branch,
     parentThreadId: "thr_parent",
+    sourceThreadId: "thr_source",
     originKind: "plugin",
     originPluginId: "automations",
     visibility: "hidden",
@@ -864,6 +867,9 @@ describe("bb details", () => {
     const agent = must(spans()[0], "agent span");
     expect(attr(agent, "bb.environment.id")).toBe("env_1");
     expect(attr(agent, "bb.environment.worktree")).toBe(true);
+    expect(attr(agent, "bb.environment.provider")).toBe("git-worktree");
+    expect(attr(agent, "bb.environment.workspace_kind")).toBe("managed-worktree");
+    expect(attr(agent, "bb.thread.source_id")).toBe("thr_source");
     expect(attr(agent, "bb.host.id")).toBe("host_1");
     expect(attr(agent, "bb.thread.parent_id")).toBe("thr_parent");
     expect(attr(agent, "bb.thread.origin")).toBe("plugin");

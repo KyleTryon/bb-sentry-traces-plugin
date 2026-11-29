@@ -26,6 +26,7 @@ const THREAD: ThreadInfo = {
   projectId: "proj_1",
   providerId: "claude-code",
   parentThreadId: null,
+  sourceThreadId: null,
   lifecycleOwnerThreadId: null,
   originKind: null,
   originPluginId: null,
@@ -33,6 +34,8 @@ const THREAD: ThreadInfo = {
   environmentId: "env_1",
   hostId: "host_1",
   isWorktree: null,
+  environmentProviderId: null,
+  workspaceKind: null,
   branch: "kyle/secret-branch",
 };
 
@@ -60,8 +63,8 @@ function oneTurn(history: History, content: boolean, now = history.now + 1_000):
   return turn;
 }
 
-function spansFor(turn: Turn, captureContent: boolean, trace: TraceContext | null = null) {
-  return turnSpans(turn, { thread: THREAD, captureContent, now: turn.start + 60_000, trace, usage: new Map() });
+function spansFor(turn: Turn, captureContent: boolean, trace: TraceContext | null = null, thread = THREAD) {
+  return turnSpans(turn, { thread, captureContent, now: turn.start + 60_000, trace, usage: new Map() });
 }
 
 /** Everything a list of spans would send, as one string. */
@@ -306,6 +309,48 @@ describe("free-text names", () => {
     const spans = spansFor(oneTurn(history, false), false, context({ agentName: `Senior Dev ${"z".repeat(500)}` }));
     expect(spans[0]!.name.startsWith("invoke_agent Senior Dev")).toBe(true);
     expect(String(attr(spans[0]!, "gen_ai.agent.name")).length).toBeLessThanOrEqual(80);
+  });
+});
+
+describe("thread details", () => {
+  const agentSpan = (thread: ThreadInfo, content: boolean) => {
+    const history = new History();
+    history.turn();
+    return spansFor(oneTurn(history, content), content, null, thread)[0]!;
+  };
+
+  it("sends the fork source, environment provider and workspace kind as ids, with content off", () => {
+    const span = agentSpan(
+      { ...THREAD, sourceThreadId: "thr_source", environmentProviderId: "git-worktree", workspaceKind: "managed-worktree" },
+      false,
+    );
+    expect(attr(span, "bb.thread.source_id")).toBe("thr_source");
+    expect(attr(span, "bb.environment.provider")).toBe("git-worktree");
+    expect(attr(span, "bb.environment.workspace_kind")).toBe("managed-worktree");
+  });
+
+  it("sends a fixed provider name and no workspace kind for values that are not identifiers", () => {
+    for (const content of [false, true]) {
+      const span = agentSpan(
+        {
+          ...THREAD,
+          environmentProviderId: "/Users/x/secret/provider",
+          workspaceKind: "Kyle's secret workspace",
+        },
+        content,
+      );
+      expect(attr(span, "bb.environment.provider")).toBe("custom");
+      expect(attr(span, "bb.environment.workspace_kind")).toBeUndefined();
+      expect(wire([span])).not.toContain("secret/provider");
+      expect(wire([span])).not.toContain("secret workspace");
+    }
+  });
+
+  it("leaves them out when bb does not say", () => {
+    const span = agentSpan(THREAD, false);
+    expect(attr(span, "bb.thread.source_id")).toBeUndefined();
+    expect(attr(span, "bb.environment.provider")).toBeUndefined();
+    expect(attr(span, "bb.environment.workspace_kind")).toBeUndefined();
   });
 });
 
