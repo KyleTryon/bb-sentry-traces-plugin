@@ -236,7 +236,8 @@ function sentryOp(span: Span): string {
  *   spent in tool calls, and waiting on the user. Parallel calls count once,
  *   and time already counted as waiting is not counted as tools. Background
  *   work and a subagent's own calls run alongside the agent and count for
- *   neither; time spent on a subagent is in none of the three.
+ *   neither; time spent on a subagent is in none of the three, a question a
+ *   subagent asks the user included.
  *
  * None of them uses a `gen_ai.usage.*` or `gen_ai.cost.*` name: Sentry adds
  * those up across a trace, which would count the turn's usage twice.

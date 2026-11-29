@@ -124,7 +124,8 @@ The three times never overlap and never add up to more than the turn: where
 two things happen at once, waiting counts before tools, and tools before the
 model. Background work and a subagent's own calls run alongside the agent, so
 they count in `bb.turn.tool_calls` but not in `bb.turn.tool_ms`; the time the
-agent spends waiting on a subagent is in none of the three.
+agent spends waiting on a subagent is in none of the three, including a
+question or permission prompt the subagent itself waits on.
 
 Every request also names the bb it came from: `service.version` is bb's
 version and `bb.install_kind` how it was installed (`desktop`, `npm` or
