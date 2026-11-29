@@ -203,7 +203,8 @@ describe("token usage", () => {
 
   it("knows a total that grew by less than its own latest report started over", () => {
     const base = { cacheReadInputTokens: null, cacheWriteInputTokens: null, reasoningOutputTokens: 0 };
-    const earlier = { ...base, totalTokens: 1_000_000, inputTokens: 100, cachedInputTokens: 990_000, outputTokens: 9_900 };
+    const stored = { ...base, totalTokens: 1_000_000, inputTokens: 100, cachedInputTokens: 990_000, outputTokens: 9_900 };
+    const earlier = { ...stored, latest: 100_000 };
     // Restarted, then one report of 1.2M: every field is larger than before, but by too little.
     const now = { ...base, totalTokens: 1_200_000, inputTokens: 200, cachedInputTokens: 1_188_000, outputTokens: 11_800, latest: 1_200_000 };
     expect(usageDelta(now, earlier)).toMatchObject({ totalTokens: 1_200_000, outputTokens: 11_800 });
@@ -213,6 +214,16 @@ describe("token usage", () => {
     expect(usageDelta(grown, earlier)).toMatchObject({ totalTokens: 200_000, outputTokens: 1_900 });
     // Nothing new since: no usage, not a restart.
     expect(isEmptyUsage(usageDelta({ ...earlier, latest: 50_000 }, earlier))).toBe(true);
+  });
+
+  it("does not read a total stored without its latest report as started over", () => {
+    const base = { cacheReadInputTokens: null, cacheWriteInputTokens: null, reasoningOutputTokens: 0 };
+    // Stored by a version that kept no latest report, for a provider whose report is its whole total.
+    const stored = { ...base, totalTokens: 1_200, inputTokens: 1_000, cachedInputTokens: 0, outputTokens: 200 };
+    const now = { ...base, totalTokens: 1_320, inputTokens: 1_100, cachedInputTokens: 0, outputTokens: 220, latest: 1_320 };
+    expect(usageDelta(now, stored)).toMatchObject({ totalTokens: 120, inputTokens: 100, outputTokens: 20 });
+    // A total that went backwards still started over.
+    expect(usageDelta({ ...now, totalTokens: 300, inputTokens: 250, outputTokens: 50, latest: 300 }, stored)).toMatchObject({ totalTokens: 300 });
   });
 
   it("never charges the whole total to a provider whose latest report is its whole total", () => {

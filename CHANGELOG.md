@@ -6,6 +6,20 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- `bb.command.program` no longer names a wrapper's option value as the
+  program: `timeout -s KILL 30 npm test` is `npm`, `sudo -u git ls` is `ls`,
+  `npx -p typescript tsc` is `tsc`, and `python3 train.py -m git` is
+  `python3`.
+- A file of the project is no longer taken for the built-in program it shares
+  a name with: `./scripts/test` and `bin/start` are `other`. Installed
+  programs given by path (`/usr/bin/git`, `node_modules/.bin/jest`,
+  `.venv/bin/pytest`) and names added in `commandPrograms` are still named.
+- Only the first 16,384 characters of a command line are read for its
+  program, so a very long one cannot stall bb.
+- A token total stored without its latest report, as an earlier version of
+  this plugin stored it, is no longer read as started over, which could
+  charge a turn with the thread's whole total once after an update.
+
 - A turn bb starts without a prompt, such as Claude Code woken by its
   background agent finishing, is sent with the model Claude Code names in its
   context snapshot (also when that reading comes in after the turn ended), or

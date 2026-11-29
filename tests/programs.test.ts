@@ -104,6 +104,63 @@ describe("the program of a command", () => {
   });
 });
 
+describe("a wrapper's options and a project's own files", () => {
+  it.each([
+    ["timeout -s KILL 30 npm test", "npm", "package"],
+    ["timeout --signal=KILL 30 npm test", "npm", "package"],
+    ["sudo -u git ls /srv", "ls", "file"],
+    ["sudo -n true", "true", "system"],
+    ["env -u CI FOO=1 pytest -q", "pytest", "test"],
+    ["nice -n 10 make", "make", "build"],
+    ["xargs -n 1 -I {} rm {}", "xargs", "system"],
+    ["xargs -n 1 rm", "rm", "file"],
+    ["npx -p eslint prettier .", "prettier", "lint"],
+    ["npx --yes -p typescript tsc --version", "tsc", "build"],
+    ["npx --package=typescript -- tsc -v", "tsc", "build"],
+    ["uvx --from ruff black .", "black", "lint"],
+    ["uv run --with rich pytest", "pytest", "test"],
+    ["conda run -n jest pytest", "pytest", "test"],
+    ["pnpm --filter eslint exec vitest", "vitest", "test"],
+    ["python3 -m pytest -q", "pytest", "test"],
+    ["python3 -W ignore -m pytest", "pytest", "test"],
+    ["python3 train.py -m git", "python3", "runtime"],
+    ["python3 -c 'import git' -m git", "python3", "runtime"],
+  ])("names %s after %s (%s)", (command, name, category) => {
+    expect(program(command)).toEqual({ name, category });
+  });
+
+  it("keeps a wrapper's own name when what it runs is not on the list", () => {
+    expect(program("sudo -u git ./deploy.sh")).toEqual({ name: "sudo", category: "system" });
+    expect(program("timeout -s KILL 30 ./run-all")).toEqual({ name: "timeout", category: "system" });
+  });
+
+  it.each(["./scripts/test --all", "bin/start", "./test2", "scripts/install.sh && true", "tools/git status", "./bin/rails s"])(
+    "does not take %s for a built-in program",
+    (command) => {
+      expect(program(command)).toEqual({ name: "other", category: "other" });
+    },
+  );
+
+  it.each([
+    ["/usr/bin/git status", "git", "vcs"],
+    ["/opt/homebrew/bin/rg -n x", "rg", "search"],
+    ["node_modules/.bin/jest --ci", "jest", "test"],
+    ["./node_modules/.bin/eslint .", "eslint", "lint"],
+    [".venv/bin/python3 -m pytest", "pytest", "test"],
+    ["./vendor/bin/phpunit", "phpunit", "test"],
+    ['"C:\\Tools\\bin\\git.exe" status', "git", "vcs"],
+  ])("names the installed program in %s", (command, name, category) => {
+    expect(program(command)).toEqual({ name, category });
+  });
+
+  it("reads a very long command line without stalling", () => {
+    const started = Date.now();
+    expect(program("npm test\n" + "cat <<A x\n".repeat(40_000))).toEqual({ name: "npm", category: "package" });
+    expect(program("cat <<A x\n".repeat(40_000))).toBeDefined();
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
 describe("the programs setting", () => {
   it("adds plain names as custom, or in the category given", () => {
     const table = programTable("deploy-acme, release.sh  ship:deploy\nGit:mine");

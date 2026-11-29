@@ -181,16 +181,36 @@ export interface CommandProgram {
 
 const UNKNOWN: CommandProgram = { name: OTHER, category: OTHER };
 
+/** Directories that hold installed programs: `/usr/bin`, `node_modules/.bin`, `.venv/bin`, `venv\\Scripts`. */
+const PROGRAM_DIRECTORIES = new Set(["bin", "sbin", ".bin", "scripts"]);
+
+/**
+ * Whether a word with a path names an installed program rather than a file
+ * of the project: `/usr/bin/git` and `node_modules/.bin/jest` do,
+ * `./scripts/test` and `bin/start` do not, whatever their basename.
+ */
+function isInstalledPath(word: string): boolean {
+  const parts = word.split(/[\\/]/);
+  if (parts.length === 1) return true;
+  const absolute = parts[0] === "" || /^[A-Za-z]:$/.test(parts[0] ?? "");
+  const directories = parts.slice(0, -1).filter((part) => part !== "" && part !== ".");
+  const last = directories.at(-1)?.toLowerCase() ?? "";
+  return PROGRAM_DIRECTORIES.has(last) && (absolute || directories.length > 1);
+}
+
 /**
  * A word's program name as looked up: its basename, without a Windows
  * extension, lowercased. A versioned name such as `python3.12` or
- * `clang-17` falls back to its unversioned one.
+ * `clang-17` falls back to its unversioned one. A file of the project is
+ * never taken for the built-in program it shares a name with.
  */
 function lookup(word: string, table: ProgramTable): CommandProgram | null {
+  const installed = isInstalledPath(word);
   const name = basename(word).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
   for (const candidate of [name, name.replace(/-?\d+(?:\.\d+)*$/, "")]) {
     const category = table.get(candidate);
-    if (category) return { name: candidate, category };
+    // A name the user listed is theirs wherever it lives: `./bin/deploy-tool`.
+    if (category && (installed || DEFAULTS.get(candidate) !== category)) return { name: candidate, category };
   }
   return null;
 }
@@ -222,24 +242,81 @@ const SUBCOMMAND_WRAPPERS: Readonly<Record<string, readonly string[]>> = {
 };
 const SKIPPED_WORD = /^(?:-|[A-Za-z_][A-Za-z0-9_]*=|\d+(?:\.\d+)?[smhd]?$)/;
 
+/**
+ * Options of a wrapper that take their value as the next word, so the value
+ * is not read as the program: `sudo -u git ls`, `timeout -s KILL 30 npm test`,
+ * `npx -p typescript tsc`, `uv run --with rich pytest`.
+ */
+const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  sudo: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-D", "--chdir", "-R", "-T", "-U", "-r", "-t"],
+  doas: ["-u", "-C"],
+  env: ["-u", "--unset", "-C", "--chdir"],
+  time: ["-o", "--output", "-f", "--format"],
+  timeout: ["-s", "--signal", "-k", "--kill-after"],
+  gtimeout: ["-s", "--signal", "-k", "--kill-after"],
+  nice: ["-n", "--adjustment"],
+  exec: ["-a"],
+  xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--replace"],
+  npx: ["-p", "--package", "-w", "--workspace"],
+  bunx: ["-p", "--package"],
+  pnpx: ["-p", "--package"],
+  uvx: ["--from", "--with", "-p", "--python", "--index", "--with-requirements"],
+  caffeinate: ["-t", "-w"],
+  stdbuf: ["-i", "-o", "-e"],
+  watch: ["-n", "--interval"],
+  parallel: ["-j", "--jobs"],
+  dotenv: ["-e", "-f", "--file"],
+  npm: ["-p", "--package", "-w", "--workspace", "--prefix"],
+  pnpm: ["-C", "--dir", "--filter", "-F", "--package"],
+  yarn: ["--cwd", "-p", "--package"],
+  uv: ["--with", "--from", "-p", "--python", "--group", "--extra", "--project", "--directory", "--env-file", "--with-requirements", "--package"],
+  poetry: ["-C", "--directory", "-P", "--project"],
+  conda: ["-n", "--name", "-p", "--prefix", "--cwd"],
+  op: ["--env-file", "--account"],
+  python: ["-W", "-X"],
+  python3: ["-W", "-X"],
+  py: ["-W", "-X"],
+};
+
+/**
+ * The first word at or after `from` that is not an option, an option's
+ * value, an assignment or a plain number (when `skipped` says so), or the
+ * end of the words. A `--` ends the options.
+ */
+function pastOptions(words: readonly string[], from: number, program: string, skipped: RegExp): number {
+  const valued = VALUE_OPTIONS[program] ?? [];
+  let at = from;
+  while (at < words.length) {
+    const word = words[at] ?? "";
+    if (word === "--") return at + 1;
+    if (!skipped.test(word)) return at;
+    at += valued.includes(word) ? 2 : 1;
+  }
+  return at;
+}
+
+const OPTION = /^-/;
+
 /** The program a wrapper runs, when it is on the list. */
 function innerProgram(words: readonly string[], at: number, table: ProgramTable): number | null {
   const program = lookup(words[at] ?? "", table)?.name;
   if (!program) return null;
   let next = -1;
-  if (PREFIX_WRAPPERS.has(program)) {
-    next = at + 1;
-    while (next < words.length && SKIPPED_WORD.test(words[next] ?? "")) next++;
-  }
+  if (PREFIX_WRAPPERS.has(program)) next = pastOptions(words, at + 1, program, SKIPPED_WORD);
   const subcommands = SUBCOMMAND_WRAPPERS[program];
   if (next === -1 && subcommands) {
-    const sub = words.findIndex((word, index) => index > at && !word.startsWith("-"));
-    // `python -m pytest` reads its module after a flag; the others after a word.
-    const flag = words.indexOf("-m", at + 1);
-    if (flag !== -1 && subcommands.includes("-m")) next = flag + 1;
-    else if (sub !== -1 && subcommands.includes(words[sub] ?? "")) {
-      next = sub + 1;
-      while (next < words.length && words[next]?.startsWith("-")) next++;
+    if (subcommands.includes("-m")) {
+      // `python -m pytest` names its module after `-m`, which only counts
+      // among python's own options: after the script it is the script's.
+      for (let index = at + 1; index < words.length && OPTION.test(words[index] ?? ""); index++) {
+        const word = words[index] ?? "";
+        if (word === "-m") next = index + 1;
+        if (word === "-m" || word === "-c" || word === "-" || word === "--") break;
+        if ((VALUE_OPTIONS[program] ?? []).includes(word)) index++;
+      }
+    } else {
+      const sub = pastOptions(words, at + 1, program, OPTION);
+      if (subcommands.includes(words[sub] ?? "")) next = pastOptions(words, sub + 1, program, OPTION);
     }
   }
   if (next === -1 || next >= words.length) return null;

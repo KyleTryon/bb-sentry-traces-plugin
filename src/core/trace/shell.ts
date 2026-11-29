@@ -20,6 +20,12 @@ const HEREDOC =
 // A heredoc whose terminator was cut off, as in a clipped command, runs to the end.
 const UNTERMINATED_HEREDOC = /<<-?[ \t]*(['"]?)[A-Za-z_][A-Za-z0-9_]*\1([^\n]*)\n[\s\S]*$/;
 const HEREDOC_WORD = "<<…";
+/**
+ * How much of a command line is read for its program. The program is at the
+ * start, and the heredoc patterns take time that grows with the square of
+ * the length on a line made to defeat them, in bb's own process.
+ */
+const MAX_PARSED_LENGTH = 16_384;
 
 /**
  * `cat > file`, `echo … > file`, and `tee` only write a file for the next
@@ -115,6 +121,7 @@ function shellCommands(command: string): string[][] {
 export function simpleCommands(command: string): string[][] {
   return shellCommands(
     command
+      .slice(0, MAX_PARSED_LENGTH)
       .replace(HEREDOC, `${HEREDOC_WORD}$3`)
       .replace(UNTERMINATED_HEREDOC, `${HEREDOC_WORD}$2`),
   )
