@@ -4,6 +4,7 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { TraceBuilder } from "../core/trace/builder.js";
+import { programTable } from "../core/trace/programs.js";
 import { TRACE_EVENT_TYPES } from "../core/trace/types.js";
 import { type RawUsage, readCost, readTotal } from "../core/usage.js";
 import { MAX_PAGES, MAX_PAGES_LONG_TURN, PAGE_SIZE, REQUEST_WINDOW_MS } from "./constants.js";
@@ -38,7 +39,12 @@ async function readEvents(ctx: ExportContext, threadId: string, afterSeq: number
 }
 
 export async function fold(ctx: ExportContext, threadId: string, state: ThreadState | undefined, content: boolean) {
-  const builder = new TraceBuilder({ content, indexOffset: state?.turnsBefore ?? 0 });
+  const { commandPrograms } = await ctx.settings();
+  const builder = new TraceBuilder({
+    content,
+    indexOffset: state?.turnsBefore ?? 0,
+    programs: programTable(commandPrograms),
+  });
   const truncated = await readEvents(ctx, threadId, state?.resumeSeq ?? 0, builder);
   return { turns: builder.snapshot(ctx.now()), builder, truncated } satisfies Folded;
 }

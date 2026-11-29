@@ -1,0 +1,140 @@
+/**
+ * Which program a shell command ran: the list of known programs, the
+ * setting that adds to it, and how a command line is read for its program.
+ */
+import { describe, expect, it } from "vitest";
+import { commandProgram, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
+import { unwrapCommand } from "../src/core/trace/shell.js";
+
+const DEFAULTS = programTable(null);
+const program = (command: string, content = false, table = DEFAULTS) =>
+  commandProgram(unwrapCommand(command), content, table);
+
+describe("the program of a command", () => {
+  it.each([
+    ["git status", "git", "vcs"],
+    ["npm test", "npm", "package"],
+    ["pnpm install --frozen-lockfile", "pnpm", "package"],
+    ["python3 script.py", "python3", "runtime"],
+    ["make -j8", "make", "build"],
+    ["vitest run", "vitest", "test"],
+    ["eslint .", "eslint", "lint"],
+    ["rg -n TODO src", "rg", "search"],
+    ["ls -la", "ls", "file"],
+    ["curl -s https://example.com", "curl", "network"],
+    ["kubectl get pods", "kubectl", "cloud"],
+    ["sleep 5", "sleep", "system"],
+    ["bash scripts/build.sh", "bash", "shell"],
+    ["bb thread list", "bb", "agent"],
+  ])("names %s after %s (%s)", (command, name, category) => {
+    expect(program(command)).toEqual({ name, category });
+  });
+
+  it("takes the first command that matters, past setup and assignments", () => {
+    expect(program("cd app && npm test")).toEqual({ name: "npm", category: "package" });
+    expect(program("export CI=1; FOO=bar cargo test")).toEqual({ name: "cargo", category: "package" });
+    expect(program("mkdir -p out && cp a out/")).toEqual({ name: "cp", category: "file" });
+    expect(program("git diff | head -50")).toEqual({ name: "git", category: "vcs" });
+    expect(program('echo "== tests =="; npm test')).toEqual({ name: "npm", category: "package" });
+    expect(program('echo "$PATH"')).toEqual({ name: "echo", category: "system" });
+  });
+
+  it("falls back to a setup command when that is all there is", () => {
+    expect(program("cd /tmp")).toEqual({ name: "cd", category: "system" });
+    expect(program("mkdir -p build")).toEqual({ name: "mkdir", category: "file" });
+    expect(program("cat > notes.txt <<EOF\nsome text\nEOF")).toEqual({ name: "cat", category: "file" });
+  });
+
+  it("looks past a path and a Windows extension, and through a version suffix", () => {
+    expect(program("/usr/bin/git log")).toEqual({ name: "git", category: "vcs" });
+    expect(program("node_modules/.bin/jest --ci")).toEqual({ name: "jest", category: "test" });
+    expect(program("Git.exe status")).toEqual({ name: "git", category: "vcs" });
+    expect(program("python3.12 -V")).toEqual({ name: "python", category: "runtime" });
+    expect(program("clang-17 -c a.c")).toEqual({ name: "clang", category: "build" });
+  });
+
+  it("looks through wrappers to a known program they run", () => {
+    expect(program("npx --yes vitest run")).toEqual({ name: "vitest", category: "test" });
+    expect(program("bunx tsc --noEmit")).toEqual({ name: "tsc", category: "build" });
+    expect(program("pnpm exec playwright test")).toEqual({ name: "playwright", category: "test" });
+    expect(program("uv run pytest -q")).toEqual({ name: "pytest", category: "test" });
+    expect(program("uvx ruff check")).toEqual({ name: "ruff", category: "lint" });
+    expect(program("sudo -E apt-get install -y jq")).toEqual({ name: "apt-get", category: "package" });
+    expect(program("env -i PATH=/bin node x.js")).toEqual({ name: "node", category: "runtime" });
+    expect(program("time timeout 30s nice -n 10 cargo build")).toEqual({ name: "cargo", category: "package" });
+    expect(program("python -m pytest tests")).toEqual({ name: "pytest", category: "test" });
+    expect(program("bundle exec rspec")).toEqual({ name: "rspec", category: "test" });
+  });
+
+  it("keeps the wrapper when what it runs is not on the list", () => {
+    expect(program("npx create-something my-app")).toEqual({ name: "npx", category: "package" });
+    expect(program("sudo ./install.sh")).toEqual({ name: "sudo", category: "system" });
+    expect(program("python manage.py migrate")).toEqual({ name: "python", category: "runtime" });
+    // A package script's name is not a program, even when it reads like one.
+    expect(program("npm run test")).toEqual({ name: "npm", category: "package" });
+  });
+
+  it("reads the script of a shell a provider wrapped it in", () => {
+    expect(program("/bin/bash -lc 'cd repo && git status'")).toEqual({ name: "git", category: "vcs" });
+    expect(commandProgram(unwrapCommand(["zsh", "-c", "rg foo"]), false, DEFAULTS)).toEqual({
+      name: "rg",
+      category: "search",
+    });
+  });
+
+  it("is other for shell code and an empty line", () => {
+    expect(program("for f in *.ts; do eslint $f; done")).toEqual({ name: "other", category: "other" });
+    expect(program("if true; then git pull; fi")).toEqual({ name: "other", category: "other" });
+    expect(program("")).toEqual({ name: "other", category: "other" });
+  });
+
+  it("is other without content for any program not on the list", () => {
+    for (const command of ["./scripts/release.sh", "/Users/me/bin/tool --x", "my-secret-tool", "$(which foo) bar"]) {
+      expect(program(command)).toEqual({ name: "other", category: "other" });
+    }
+  });
+
+  it("with content, keeps a plain basename not on the list, and nothing else", () => {
+    expect(program("./scripts/release.sh --dry-run", true)).toEqual({ name: "release.sh", category: "other" });
+    expect(program("/Users/me/bin/tool", true)).toEqual({ name: "tool", category: "other" });
+    expect(program("$(which foo) bar", true)).toEqual({ name: "other", category: "other" });
+    expect(program("'my tool' --x", true)).toEqual({ name: "other", category: "other" });
+    expect(program("git status", true)).toEqual({ name: "git", category: "vcs" });
+    expect(program("ghp_abcdefghijklmnopqrstuvwxyz0123456789 --x", true)).toEqual({ name: "other", category: "other" });
+  });
+});
+
+describe("the programs setting", () => {
+  it("adds plain names as custom, or in the category given", () => {
+    const table = programTable("deploy-acme, release.sh  ship:deploy\nGit:mine");
+    expect(program("./bin/deploy-acme --prod", false, table)).toEqual({ name: "deploy-acme", category: "custom" });
+    expect(program("./scripts/release.sh", false, table)).toEqual({ name: "release.sh", category: "custom" });
+    expect(program("ship it", false, table)).toEqual({ name: "ship", category: "deploy" });
+    // A user's category replaces the default one; names are matched in any case.
+    expect(program("git status", false, table)).toEqual({ name: "git", category: "mine" });
+  });
+
+  it("looks through a wrapper to a program the user added", () => {
+    const table = programTable("my-runner");
+    expect(program("npx my-runner --all", false, table)).toEqual({ name: "my-runner", category: "custom" });
+  });
+
+  it("ignores entries that are not plain names", () => {
+    const table = programTable("./x.sh /usr/bin/tool a:1x c:: ok-tool");
+    expect(table.has("./x.sh")).toBe(false);
+    expect(table.has("x.sh")).toBe(false);
+    expect(table.has("a")).toBe(false);
+    expect(table.get("ok-tool")).toBe("custom");
+    expect(programTable("")).toBe(DEFAULTS);
+    expect(programTable(undefined)).toBe(DEFAULTS);
+    expect(programTable(42)).toBe(DEFAULTS);
+  });
+
+  it("names the entries it refuses", () => {
+    expect(invalidPrograms("git, my-tool:deploy, tool_2")).toEqual([]);
+    expect(invalidPrograms("./x.sh, ok, -flag, a:1x, ünï")).toEqual(["./x.sh", "-flag", "a:1x", "ünï"]);
+    const message = programsMessage(invalidPrograms("./x.sh"));
+    expect(message).toContain('"./x.sh"');
+    expect(message).toContain("my-tool:deploy");
+  });
+});

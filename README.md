@@ -53,6 +53,7 @@ unless the host is `localhost`: traces and the key would travel unencrypted.
 | `enabled` | `false` | Send traces. |
 | `captureContent` | `false` | Also send prompts, replies, tool arguments and tool outputs. |
 | `environment` | none | A label for Sentry's environment filter, such as `laptop`. |
+| `commandPrograms` | none | More program names to report on command spans, comma or space separated, such as `deploy-tool, ship:deploy`. A name is a plain identifier without a path or spaces; `:category` sets its category, otherwise it is `custom`. See [Command programs](#command-programs). |
 
 Turning `enabled` on sends turns that finish from then on. It does not send a
 thread's earlier history, and the same goes for turning it back on after a
@@ -89,6 +90,43 @@ Each turn's `invoke_agent` span also says where and how it ran:
 | `bb.rate_limit.status` | The provider's rate limit status during the turn. |
 | `bb.context.used_tokens`, `bb.context.window_tokens` | How full the context window got. |
 
+### Command programs
+
+Every command span is `execute_tool shell`. To tell which programs are slow
+or failing, command spans also carry `bb.command.program` and
+`bb.command.category`:
+
+| Category | Programs, for example |
+| --- | --- |
+| `vcs` | `git`, `gh`, `glab`, `jj`, `hg`, `svn` |
+| `package` | `npm`, `pnpm`, `yarn`, `bun`, `npx`, `pip`, `uv`, `poetry`, `cargo`, `go`, `gem`, `brew`, `apt-get`, `mvn`, `gradle`, `dotnet` |
+| `runtime` | `node`, `python3`, `ruby`, `php`, `perl`, `java`, `deno`, `tsx` |
+| `build` | `make`, `cmake`, `bazel`, `tsc`, `vite`, `webpack`, `esbuild`, `turbo`, `xcodebuild`, `gcc`, `clang`, `rustc` |
+| `test` | `jest`, `vitest`, `pytest`, `mocha`, `playwright`, `cypress`, `rspec`, `phpunit` |
+| `lint` | `eslint`, `prettier`, `biome`, `ruff`, `black`, `mypy`, `pyright`, `shellcheck`, `knip` |
+| `search` | `rg`, `grep`, `find`, `fd`, `ag`, `fzf` |
+| `file` | `ls`, `cat`, `head`, `sed`, `awk`, `cp`, `mv`, `rm`, `mkdir`, `diff`, `tar`, `jq` |
+| `network` | `curl`, `wget`, `ssh`, `rsync`, `dig`, `psql` |
+| `cloud` | `docker`, `podman`, `kubectl`, `helm`, `terraform`, `aws`, `gcloud`, `az`, `vercel`, `wrangler` |
+| `system` | `ps`, `kill`, `env`, `which`, `echo`, `sleep`, `open`, `osascript`, `launchctl`, `sudo` |
+| `shell` | `bash`, `sh`, `zsh`, `fish` |
+| `agent` | `bb`, `sentry`, `claude`, `codex` |
+
+The full list is in
+[src/core/trace/programs.ts](src/core/trace/programs.ts). The program is
+the first command that matters on the line, past `cd dir &&`, `VAR=value`,
+a printed label and the shell a provider wrapped it in. A wrapper such as
+`npx`, `pnpm exec`, `uv run`, `python -m`, `sudo`, `env` or `timeout` is
+looked through to the program it runs when that one is on the list. Paths
+and Windows extensions are dropped, and a versioned name such as
+`python3.12` reports as `python`.
+
+With `captureContent` off, only a name on the list (or in the
+`commandPrograms` setting) is sent; any other program, a script path such as
+`./deploy.sh`, and a shell loop are `other`. Nothing else of the command line
+is kept. With `captureContent` on, a program not on the list is sent by its
+file name when that is a plain identifier, with category `other`.
+
 A subagent is named by its kind (`Explore`, `general-purpose`,
 `code-review`) when bb records one, and `subagent` when it does not.
 
@@ -104,6 +142,8 @@ With `captureContent` off (the default), a span carries only:
 - the tool's own name (`shell`, `Read`, `mcp__docs__search`), never the command
   line, file name, query or arguments. A tool or subagent name that is not a
   plain identifier is sent as `tool` or `subagent`.
+- for a command, the program it ran when that program is on the list of
+  [command programs](#command-programs), and `other` when it is not
 - start and end times, status, exit code, and a fixed error type
 - error messages only when they are a short code (`overloaded_error`,
   `ENOENT`). Free-text error messages are content.

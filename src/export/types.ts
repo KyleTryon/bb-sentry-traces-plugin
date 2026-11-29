@@ -16,6 +16,8 @@ export interface ExportSettings {
   enabled: boolean;
   captureContent: boolean;
   environment: string;
+  /** Program names added to the known ones for command spans, as the setting holds them. */
+  commandPrograms?: string;
 }
 
 /** What is remembered about a thread between exports. */

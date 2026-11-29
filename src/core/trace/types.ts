@@ -2,6 +2,7 @@
  * The shapes a trace is built from: its turns, their spans and activity, and
  * the event rows the builder reads. The folding logic is in `builder.ts`.
  */
+import type { CommandProgram, ProgramTable } from "./programs.js";
 
 /** The only event types the trace reads, so history can be filtered. */
 export const TRACE_EVENT_TYPES = [
@@ -87,6 +88,12 @@ export interface Span {
   callEnd: number | null;
   /** The command's exit code, when it reported one. */
   exitCode: number | null;
+  /**
+   * For a command: the program it ran and its category. Without content
+   * capture, a name from the list of known programs or `other`; nothing else
+   * of the command line. Null for everything else.
+   */
+  program: CommandProgram | null;
   errorType: ErrorType | null;
   /**
    * What went wrong. A tool's own error text is tool output, so it is kept
@@ -168,6 +175,8 @@ export interface TraceBuilderOptions {
   content: boolean;
   /** How many top-level turns came before the first event this builder will see. */
   indexOffset?: number;
+  /** Programs a command may be named after without content. The defaults when absent. */
+  programs?: ProgramTable;
 }
 
 /** Per-field caps for captured content, in characters. */

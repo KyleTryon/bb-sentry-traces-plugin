@@ -10,6 +10,7 @@ import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { oneLine } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
+import { programTable } from "../src/core/trace/programs.js";
 import type { Turn } from "../src/core/trace/types.js";
 import { turnSpans } from "../src/export/spans.js";
 import { sanitizeAttributes, sanitizeContent, traceSchema } from "../src/integrations/providers/schema.js";
@@ -351,6 +352,114 @@ describe("thread details", () => {
     expect(attr(span, "bb.thread.source_id")).toBeUndefined();
     expect(attr(span, "bb.environment.provider")).toBeUndefined();
     expect(attr(span, "bb.environment.workspace_kind")).toBeUndefined();
+  });
+});
+
+describe("command programs", () => {
+  /** Each command's `bb.command.program` and `bb.command.category`, and everything sent. */
+  const commands = (lines: unknown[], content: boolean, programs?: string) => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    lines.forEach((command, index) => {
+      history.item("turn-1", { type: "commandExecution", id: `c${index}`, command }, 100, { exitCode: 1 });
+    });
+    history.complete("turn-1");
+    const builder = new TraceBuilder({ content, programs: programTable(programs) });
+    builder.apply(history.events);
+    const turn = builder.snapshot(history.now + 1_000)[0];
+    if (!turn) throw new Error("no turn");
+    const spans = spansFor(turn, content).filter((span) => attr(span, "bb.span.kind") === "command");
+    return {
+      programs: spans.map((span) => [attr(span, "bb.command.program"), attr(span, "bb.command.category")]),
+      sent: wire(spans),
+    };
+  };
+
+  const SECRET_LINES = [
+    "./scripts/secret-deploy.sh --token hunter2",
+    "/Users/secret-user/bin/secret-tool --x",
+    "secret-tool arg",
+    "SECRET_KEY=hunter2 secret-tool",
+    "cat <<'EOF' | secret-tool\nsecret body\nEOF",
+    "/bin/bash -lc 'cd /secret/dir && secret-tool --flag'",
+    ["/bin/zsh", "-c", "secret-tool --flag"],
+    "sudo secret-tool",
+    "npx secret-tool",
+    "for f in secret*; do secret-tool $f; done",
+    "$(secret-tool) arg",
+  ];
+
+  it("sends other, and nothing of the command line, for a program not on the list", () => {
+    const { programs, sent } = commands(SECRET_LINES, false);
+    expect(programs).toEqual([
+      ["other", "other"],
+      ["other", "other"],
+      ["other", "other"],
+      ["other", "other"],
+      ["other", "other"],
+      ["other", "other"],
+      ["other", "other"],
+      // A wrapper on the list is sent, never what it runs.
+      ["sudo", "system"],
+      ["npx", "package"],
+      ["other", "other"],
+      ["other", "other"],
+    ]);
+    expect(sent).not.toContain("secret");
+    expect(sent).not.toContain("hunter2");
+    expect(sent).not.toContain("EOF");
+  });
+
+  it("sends a known program's name and category, and nothing else of the line", () => {
+    const { programs, sent } = commands(
+      [
+        "cd /Users/secret-user/app && SECRET_KEY=hunter2 npm test -- --grep secret",
+        "cat <<EOF > /tmp/secret.txt\nsecret body\nEOF",
+        "/bin/bash -lc 'git commit -m \"secret message\"'",
+        "npx --yes vitest run secret.test.ts",
+      ],
+      false,
+    );
+    expect(programs).toEqual([
+      ["npm", "package"],
+      ["cat", "file"],
+      ["git", "vcs"],
+      ["vitest", "test"],
+    ]);
+    expect(sent).not.toContain("secret");
+    expect(sent).not.toContain("hunter2");
+  });
+
+  it("sends a program the user added, but no other name of the line", () => {
+    const { programs, sent } = commands(
+      ["./bin/acme-deploy --env secret", "acme-ship --secret", "other-secret-tool"],
+      false,
+      "acme-deploy, acme-ship:deploy, ./secret-path.sh",
+    );
+    expect(programs).toEqual([
+      ["acme-deploy", "custom"],
+      ["acme-ship", "deploy"],
+      ["other", "other"],
+    ]);
+    expect(sent).not.toContain("secret");
+  });
+
+  it("with content capture, sends a plain basename even when it is not on the list", () => {
+    const { programs } = commands(["./scripts/secret-deploy.sh --x", "$(which x) y"], true);
+    expect(programs).toEqual([
+      ["secret-deploy.sh", "other"],
+      ["other", "other"],
+    ]);
+  });
+
+  it("is only on command spans", () => {
+    const history = new History();
+    history.turn();
+    const spans = spansFor(oneTurn(history, false), false);
+    for (const span of spans) {
+      const command = attr(span, "bb.span.kind") === "command";
+      expect(attr(span, "bb.command.program") !== undefined).toBe(command);
+    }
   });
 });
 

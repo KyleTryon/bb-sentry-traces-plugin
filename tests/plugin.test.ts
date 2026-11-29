@@ -35,6 +35,21 @@ describe("configuration", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("names command spans after programs from the setting, and refuses names that are not plain", async () => {
+    const { harness, history, emit, spans } = await setup({ settings: { commandPrograms: "deploy-acme-prod.sh" } });
+    await expect(harness.behavior.setSettings({ commandPrograms: "ok-tool, ./bin/x.sh" })).rejects.toThrow(
+      /Not a plain program name: "\.\/bin\/x\.sh"/,
+    );
+    history.turn();
+    await emit("thread.idle");
+    const command = must(
+      spans().find((span) => attr(span, "bb.span.kind") === "command"),
+      "command span",
+    );
+    expect(attr(command, "bb.command.program")).toBe("deploy-acme-prod.sh");
+    expect(attr(command, "bb.command.category")).toBe("custom");
+  });
+
   it("sends nothing while disabled, and reads no thread", async () => {
     const { harness, history, emit, sent } = await setup({ settings: { enabled: false } });
     history.turn();

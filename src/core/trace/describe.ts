@@ -9,6 +9,7 @@
  * Charpentier. See THIRD_PARTY_NOTICES.md; the changes are listed in
  * `builder.ts`.
  */
+import { commandProgram, type CommandProgram, type ProgramTable } from "./programs.js";
 import { basename, programOf, unwrapCommand } from "./shell.js";
 import { MAX_ARGS, MAX_ERROR, type Span, type SpanKind } from "./types.js";
 import { scrub, scrubLine } from "../scrub/cut.js";
@@ -57,6 +58,7 @@ interface Description {
   background: boolean;
   args: string | null;
   agent: string | null;
+  program: CommandProgram | null;
 }
 
 /** The fallback name of a subagent whose kind is unknown. */
@@ -119,7 +121,7 @@ function nameOfTool(value: string, content: boolean, fallback: string): string {
  * Names a call. With `content` off, every field is fixed text or the tool's
  * own name: nothing the user or the model wrote.
  */
-export function describe(item: Json, content: boolean): Description {
+export function describe(item: Json, content: boolean, programs: ProgramTable): Description {
   const title = content ? text(record(item['presentation'])['title']) : "";
   const plain = (kind: SpanKind, toolName: string): Description => ({
     kind,
@@ -129,12 +131,14 @@ export function describe(item: Json, content: boolean): Description {
     background: false,
     args: null,
     agent: null,
+    program: null,
   });
   switch (item['type']) {
     case "commandExecution": {
-      const base = plain("command", "shell");
-      if (!content) return base;
       const command = unwrapCommand(item['command']);
+      // Only the vetted program name is kept of the command without content.
+      const base = { ...plain("command", "shell"), program: commandProgram(command, content, programs) };
+      if (!content) return base;
       return {
         ...base,
         name: programOf(command),
