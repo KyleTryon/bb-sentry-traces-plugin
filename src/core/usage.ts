@@ -188,6 +188,59 @@ export function readCost(data: unknown): number | null {
   return count(cost['amount']);
 }
 
+/** How full the model's context window is, in tokens. */
+export interface ContextWindow {
+  usedTokens: number | null;
+  windowTokens: number | null;
+}
+
+/**
+ * The context window reading of a `thread/contextWindowUsage/updated` event's
+ * data. ACP agents put it at the top (`usedTokens`, `modelContextWindow`),
+ * Claude Code in a `snapshot` (`usedTokens`, `contextWindowTokens`). Null when
+ * it has neither number.
+ */
+export function readContextWindow(data: unknown): ContextWindow | null {
+  const usage = record(record(data)['contextWindowUsage']);
+  const snapshot = record(usage['snapshot']);
+  const usedTokens = count(usage['usedTokens']) ?? count(snapshot['usedTokens']);
+  const windowTokens = positive(usage['modelContextWindow']) ?? positive(snapshot['contextWindowTokens']);
+  return usedTokens === null && windowTokens === null ? null : { usedTokens, windowTokens };
+}
+
+/** A newer reading over an older one; a number the newer one lacks stays. */
+export function mergeContext(previous: ContextWindow | null, next: ContextWindow | null): ContextWindow | null {
+  if (!next) return previous;
+  return {
+    usedTokens: next.usedTokens ?? previous?.usedTokens ?? null,
+    windowTokens: next.windowTokens ?? previous?.windowTokens ?? null,
+  };
+}
+
+function positive(value: unknown): number | null {
+  const n = count(value);
+  return n !== null && n > 0 ? n : null;
+}
+
+/**
+ * A context window reading in Sentry's names, which its default data
+ * scrubbing leaves alone. A key with `token` in it that is not one of
+ * Sentry's own is dropped by it, so the tokens in use go as `bb.context.used`.
+ * The utilization is a fraction, 1 when the window is full.
+ */
+export function contextAttributes(context: ContextWindow | null): Record<string, number | undefined> {
+  if (!context) return {};
+  const { usedTokens, windowTokens } = context;
+  return {
+    "bb.context.used": usedTokens ?? undefined,
+    "gen_ai.context.window_size": windowTokens ?? undefined,
+    "gen_ai.context.utilization":
+      usedTokens !== null && windowTokens !== null
+        ? Math.round((usedTokens / windowTokens) * 10_000) / 10_000
+        : undefined,
+  };
+}
+
 /**
  * The cost between two running costs. Null when it went backwards (the agent
  * started a new session), since then the difference means nothing.

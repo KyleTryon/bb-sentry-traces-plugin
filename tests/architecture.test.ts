@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, posix, relative } from "node:path";
 import { describe, expect, it } from "vitest";
+import { scrubbedBySentry } from "./helpers.js";
 
 /**
  * The layering the source is organized by. `core/` is pure event-to-trace
@@ -106,5 +107,15 @@ describe("architecture", () => {
     const ids = [...client.matchAll(/pluginId:\s*([^,}\s]+)/g)].map((match) => match[1]);
     expect(new Set(ids)).toEqual(new Set(["WORKFLOWS_PLUGIN_ID"]));
     expect(client).toContain('const WORKFLOWS_PLUGIN_ID = "workflows";');
+  });
+
+  it("names no attribute that Sentry's default data scrubbing would drop", () => {
+    // A key such as `bb.context.used_tokens` never reached a project with default settings.
+    const keys = [...graph.keys()].flatMap((file) => [
+      ...readFileSync(join(ROOT, file), "utf8").matchAll(/"((?:bb|gen_ai|sentry)\.[A-Za-z0-9_.]+)"/g),
+    ]);
+    const dropped = keys.map((match) => match[1]!).filter(scrubbedBySentry);
+    expect(keys.length).toBeGreaterThan(50);
+    expect(dropped).toEqual([]);
   });
 });

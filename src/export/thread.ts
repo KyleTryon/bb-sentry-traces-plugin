@@ -17,7 +17,7 @@ import {
   WAIT_CHECK_MIN_MS,
 } from "./constants.js";
 import { placeNow, placeThread } from "./location.js";
-import { fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
+import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
 import { clearRetry, scheduleCheck, scheduleRetry } from "./retries.js";
 import { noteTrace, noteWorkflow } from "./runs.js";
 import { resourceOf, stillSending, targetOf } from "./settings.js";
@@ -440,6 +440,9 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     }
     ({ workflow, trace } = placed);
   }
+
+  const newest = pending.at(-1);
+  if (newest) await awaitLateContext(ctx, thread.id, newest, folded.builder.lastSeq);
 
   const usageTurns = state?.usageTurns ?? 0;
   const { usage, current, currentCost, usageWaitsForTurn } = await usageToSend(ctx, {

@@ -421,7 +421,7 @@ describe("exporting a thread", () => {
       expect(agent).toBeDefined();
       expect(attr(agent, "bb.span.running")).toBeUndefined();
       expect(attr(agent, "bb.span.status")).toBe("completed");
-      expect(attr(agent, "bb.subagent.tokens")).toBe(1_234);
+      expect(attr(agent, "bb.subagent.usage.total")).toBe(1_234);
       expect(Number(agent.endTimeUnixNano)).toBe(done.createdAt * 1_000_000);
       expect(spans().some((span) => span.name === "execute_tool Background")).toBe(false);
       expect(await bb.storage.kv.list("retry:")).toEqual([]);
@@ -957,9 +957,12 @@ describe("bb details", () => {
     ]);
   });
 
-  it("reports the rate limit status and context window of a turn", async () => {
-    const { history, emit, spans } = await setup();
+  it("reports the rate limit status and context window of a turn as Sentry keeps them", async () => {
+    // Sentry's default data scrubbing drops a key with `token` in it, as it did `bb.context.used_tokens`.
+    const { history, emit, stored: spans } = await setup();
     history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "commandExecution", id: "c1", command: "ls" });
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
     history.push("provider/rateLimits/updated", { rateLimits: { status: "warning" } });
     history.push("thread/contextWindowUsage/updated", {
       contextWindowUsage: { usedTokens: null, modelContextWindow: null },
@@ -971,8 +974,54 @@ describe("bb details", () => {
     await emit("thread.idle");
     const agent = must(spans()[0], "agent span");
     expect(attr(agent, "bb.rate_limit.status")).toBe("warning");
-    expect(attr(agent, "bb.context.used_tokens")).toBe(287_498);
-    expect(attr(agent, "bb.context.window_tokens")).toBe(1_000_000);
+    const chats = spans().filter((span) => span.name.startsWith("chat"));
+    // On the agent's run and on its last model request, where Sentry looks for it.
+    for (const span of [agent, must(chats.at(-1), "last chat span")]) {
+      expect(attr(span, "bb.context.used")).toBe(287_498);
+      expect(attr(span, "gen_ai.context.window_size")).toBe(1_000_000);
+      expect(attr(span, "gen_ai.context.utilization")).toBe(0.2875);
+    }
+    for (const span of chats.slice(0, -1)) expect(attr(span, "gen_ai.context.window_size")).toBeUndefined();
+  });
+
+  it("waits for a context window reading that comes in just after the turn ends", async () => {
+    const { history, clock, emit, stored } = await setup();
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
+    history.complete("turn-1");
+    // Claude Code's reading: written after the turn's end, which started the export.
+    history.later(() =>
+      history.push(
+        "thread/contextWindowUsage/updated",
+        { contextWindowUsage: { snapshot: { usedTokens: 50_000, contextWindowTokens: 200_000 } } },
+        "turn-1",
+      ),
+    );
+    clock.now = history.now;
+    await emit("thread.idle");
+    const agent = must(stored()[0], "agent span");
+    expect(attr(agent, "bb.context.used")).toBe(50_000);
+    expect(attr(agent, "gen_ai.context.utilization")).toBe(0.25);
+  });
+
+  it("takes no late reading of another turn, nor waits for a turn long over", async () => {
+    const { history, clock, emit, spans, harness } = await setup();
+    history.request("req-1").start("turn-1", "req-1");
+    history.complete("turn-1");
+    history.later(() =>
+      history.push("thread/contextWindowUsage/updated", { contextWindowUsage: { usedTokens: 9 } }, "turn-2"),
+    );
+    clock.now = history.now;
+    await emit("thread.idle");
+    expect(attr(must(spans()[0], "agent span"), "bb.context.used")).toBeUndefined();
+
+    const waits = () => harness.inspection.sdk.calls.filter((call) => JSON.stringify(call).includes("wait")).length;
+    const before = waits();
+    history.request("req-3").start("turn-3", "req-3");
+    history.complete("turn-3");
+    clock.now = history.now + 10 * 60_000;
+    await emit("thread.idle");
+    expect(waits()).toBe(before);
   });
 });
 

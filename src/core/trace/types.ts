@@ -2,6 +2,7 @@
  * The shapes a trace is built from: its turns, their spans and activity, and
  * the event rows the builder reads. The folding logic is in `builder.ts`.
  */
+import type { ContextWindow } from "../usage.js";
 import type { CommandProgram, ProgramTable } from "./programs.js";
 
 /** The only event types the trace reads, so history can be filtered. */
@@ -141,7 +142,7 @@ export interface Turn {
   /** The provider's latest rate limit status during the turn, such as `allowed` or `warning`. */
   rateLimitStatus: string | null;
   /** The latest context window reading during the turn. */
-  context: { usedTokens: number | null; windowTokens: number | null } | null;
+  context: ContextWindow | null;
   /** The prompt. Null unless content capture is on. */
   input: string | null;
   /** The turn's own agent's replies, oldest first. Empty unless content capture is on. */

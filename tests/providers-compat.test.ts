@@ -8,7 +8,15 @@ import type { OtlpSpan } from "../src/core/otlp.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { unwrapCommand } from "../src/core/trace/shell.js";
 import { TRACE_EVENT_TYPES, type Span, type TraceEvent, type Turn } from "../src/core/trace/types.js";
-import { costDelta, parseRawUsage, readCost, toSentryUsage, type RawUsage } from "../src/core/usage.js";
+import {
+  contextAttributes,
+  costDelta,
+  parseRawUsage,
+  readContextWindow,
+  readCost,
+  toSentryUsage,
+  type RawUsage,
+} from "../src/core/usage.js";
 import { genAiProvider, modelName, turnSpans, type TurnUsage } from "../src/export/spans.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr } from "./helpers.js";
@@ -426,6 +434,48 @@ describe("ACP cost", () => {
     const priced = named(otlp(turn, "acp-opencode", both), "chat opencode/glm-5.3-flash");
     expect(attr(priced, "gen_ai.cost.total_tokens")).toBeUndefined();
     expect(attr(priced, "gen_ai.usage.input_tokens")).toBe(10);
+  });
+});
+
+describe("context window", () => {
+  it("reads every provider's shape", () => {
+    // ACP agents and Codex, at the top; OpenCode adds its running cost.
+    const acp = { contextWindowUsage: { usedTokens: 81_146, modelContextWindow: 1_048_576, estimated: false } };
+    const opencode = {
+      contextWindowUsage: { ...acp.contextWindowUsage, cost: { amount: 0.42, currency: "USD" } },
+    };
+    // Claude Code, in a snapshot with a breakdown by category.
+    const claude = {
+      contextWindowUsage: {
+        snapshot: {
+          usedTokens: 144_390,
+          contextWindowTokens: 1_000_000,
+          autoCompactAtTokens: 967_000,
+          estimated: true,
+          categories: [{ id: "x", label: "System prompt", kind: "used", tokens: 3_930, entries: [] }],
+        },
+      },
+    };
+    expect(readContextWindow(acp)).toEqual({ usedTokens: 81_146, windowTokens: 1_048_576 });
+    expect(readContextWindow(opencode)).toEqual({ usedTokens: 81_146, windowTokens: 1_048_576 });
+    expect(readCost(opencode)).toBe(0.42);
+    expect(readContextWindow(claude)).toEqual({ usedTokens: 144_390, windowTokens: 1_000_000 });
+    // An estimate with no window yet, and one with nothing to say.
+    expect(readContextWindow({ contextWindowUsage: { usedTokens: 12, modelContextWindow: null } })).toEqual({
+      usedTokens: 12,
+      windowTokens: null,
+    });
+    expect(readContextWindow({ contextWindowUsage: { usedTokens: null, modelContextWindow: 0 } })).toBeNull();
+  });
+
+  it("sends the utilization only with both numbers", () => {
+    expect(contextAttributes({ usedTokens: 81_146, windowTokens: 1_048_576 })).toEqual({
+      "bb.context.used": 81_146,
+      "gen_ai.context.window_size": 1_048_576,
+      "gen_ai.context.utilization": 0.0774,
+    });
+    expect(contextAttributes({ usedTokens: 12, windowTokens: null })["gen_ai.context.utilization"]).toBeUndefined();
+    expect(contextAttributes(null)).toEqual({});
   });
 });
 

@@ -25,6 +25,7 @@ export class History {
   private seq = 0;
   private at: number;
   private turns = 0;
+  private readonly pending: Array<() => void> = [];
 
   constructor(start = 1_800_000_000_000) {
     this.at = start;
@@ -131,6 +132,20 @@ export class History {
     return turnId;
   }
 
+  /**
+   * Writes events only when an export waits for one, as bb writes Claude
+   * Code's context window reading just after the turn's end.
+   */
+  later(write: () => void): this {
+    this.pending.push(write);
+    return this;
+  }
+
+  /** Writes what `later` held back. */
+  flushLater(): void {
+    for (const write of this.pending.splice(0)) write();
+  }
+
   usage(total: Record<string, number>): this {
     // bb keeps only the latest usage event per thread.
     const index = this.events.findIndex((event) => event.type === "thread/tokenUsage/updated");
@@ -168,6 +183,52 @@ export function eventsList(histories: Record<string, History>) {
   };
 }
 
+/**
+ * `bb.sdk.threads.events.wait`: the first event of the type after `afterSeq`,
+ * or null as when the wait runs out. What `later` held back is written first.
+ */
+export function eventsWait(histories: Record<string, History>) {
+  return async ({ threadId, afterSeq, type }: { threadId: string; afterSeq?: string; type: string }) => {
+    const history = histories[threadId];
+    history?.flushLater();
+    const after = Number(afterSeq ?? 0);
+    const event = history?.events.find((row) => row.seq > after && row.type === type);
+    return event ? { ...event, id: `evt-${event.seq}`, threadId } : null;
+  };
+}
+
+/**
+ * The words that Sentry's default server-side data scrubbing looks for in a
+ * key: an attribute whose key holds one is dropped, unless it is one of
+ * Sentry's own conventions that it leaves alone, such as the token counts.
+ * https://docs.sentry.io/security-legal-pii/scrubbing/server-side-scrubbing/
+ */
+const SCRUBBED_WORDS = [
+  "password",
+  "secret",
+  "passwd",
+  "api_key",
+  "apikey",
+  "auth",
+  "credentials",
+  "mysql_pwd",
+  "privatekey",
+  "private_key",
+  "token",
+  "bearer",
+];
+const SCRUBBING_EXEMPT = /^gen_ai\.(usage|cost)\./;
+
+export function scrubbedBySentry(key: string): boolean {
+  const lower = key.toLowerCase();
+  return !SCRUBBING_EXEMPT.test(key) && SCRUBBED_WORDS.some((word) => lower.includes(word));
+}
+
+/** A span as a Sentry project with default data scrubbing keeps it. */
+function storedBySentry(span: OtlpSpan): OtlpSpan {
+  return { ...span, attributes: span.attributes.filter((attribute) => !scrubbedBySentry(attribute.key)) };
+}
+
 export function attr(span: OtlpSpan, key: string): string | number | boolean | undefined {
   const value = span.attributes.find((attribute) => attribute.key === key)?.value;
   if (!value) return undefined;
@@ -201,7 +262,8 @@ export function fakeFetch(respond: () => number | Error = () => 200) {
     }
     return new Response(answer === 200 ? "{}" : "nope", { status: answer });
   }) as typeof fetch;
-  return { fetchImpl, sent, spans: () => sent.flatMap((request) => request.spans) };
+  const spans = () => sent.flatMap((request) => request.spans);
+  return { fetchImpl, sent, spans, stored: () => spans().map(storedBySentry) };
 }
 
 export const DSN = "https://0123456789abcdef0123456789abcdef@o42.ingest.us.sentry.io/4500000000000001";

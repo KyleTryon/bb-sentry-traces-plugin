@@ -108,7 +108,7 @@ Each turn's `invoke_agent` span also says where and how it ran:
 | `bb.thread.source_id` | The thread a fork came from. |
 | `gen_ai.response.model`, `bb.model_fallback.reason` | The model that answered: the requested one, or the one the provider fell back to mid-turn. |
 | `bb.rate_limit.status` | The provider's rate limit status during the turn. |
-| `bb.context.used_tokens`, `bb.context.window_tokens` | How full the context window got. |
+| `bb.context.used`, `gen_ai.context.window_size`, `gen_ai.context.utilization` | How full the context window got by the turn's end: the tokens in it, the model's window in tokens, and the fraction used (1 is full). Also on the turn's last `chat` span. |
 
 The turn's own span also sums the turn up, so a widget over root spans
 (`bb.agent.role:turn`) counts each turn once. They are plain counts and
@@ -175,6 +175,15 @@ file name when that is a plain identifier, with category `other`.
 
 A subagent is named by its kind (`Explore`, `general-purpose`,
 `code-review`) when bb records one, and `subagent` when it does not.
+A subagent's `invoke_agent` span carries `bb.subagent.usage.total`, the
+tokens it used, when its agent reports them.
+
+No attribute this plugin names has `token`, `auth` or another word that
+Sentry's default data scrubbing looks for in its key: Sentry would drop it.
+Sentry's own `gen_ai.usage.*` token counts are exempt.
+
+Claude Code reports a turn's context window just after the turn ends, so an
+export waits up to 3 seconds for it when the turn has none yet.
 
 ![One turn in Sentry's Agent Activity timeline: the claude-code agent span with its chat and shell spans, and the prompt under Input](docs/images/trace-timeline.png)
 

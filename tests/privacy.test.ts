@@ -247,6 +247,35 @@ describe("error text without content capture", () => {
     expect(attr(spans[0]!, "bb.model_fallback.reason")).toBe("rate_limit_error");
   });
 
+  it("sends the context window as numbers only", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "a reply" });
+    history.push(
+      "thread/contextWindowUsage/updated",
+      {
+        contextWindowUsage: {
+          snapshot: {
+            usedTokens: 1_500,
+            contextWindowTokens: 6_000,
+            model: "PROMPT-TEXT-model",
+            categories: [{ label: "/home/me/PATH-TEXT-lynx/CLAUDE.md", tokens: 16 }],
+          },
+        },
+      },
+      "turn-1",
+    );
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, false), false);
+    for (const span of [spans[0]!, spans.find((s) => s.name.startsWith("chat"))!]) {
+      expect(attr(span, "bb.context.used")).toBe(1_500);
+      expect(attr(span, "gen_ai.context.window_size")).toBe(6_000);
+      expect(attr(span, "gen_ai.context.utilization")).toBe(0.25);
+    }
+    expect(wire(spans)).not.toContain("PATH-TEXT");
+    expect(wire(spans)).not.toContain("PROMPT-TEXT");
+  });
+
   it("guards the turn error even when the trace kept it", () => {
     // A turn folded with content on, sent with it off.
     const spans = spansFor(failing(true), false);
