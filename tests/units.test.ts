@@ -13,7 +13,10 @@ import { TraceBuilder } from "../src/core/trace/builder.js";
 import { parseRawUsage, toSentryUsage, usageDelta } from "../src/core/usage.js";
 import { toThreadInfo } from "../src/thread.js";
 import { VERSION } from "../src/version.js";
-import { DSN, fakeFetch, History, SECRETS } from "./helpers.js";
+import type { Span, Turn } from "../src/core/trace/types.js";
+import { turnSpans } from "../src/export/spans.js";
+import type { ThreadInfo } from "../src/thread.js";
+import { attr, DSN, fakeFetch, History, SECRETS } from "./helpers.js";
 
 const KEY_BODY = "MIIEowIBAAKCAQEA".repeat(200);
 const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${KEY_BODY}\n-----END RSA PRIVATE KEY-----`;
@@ -733,5 +736,197 @@ describe("export stats", () => {
     expect(stats.turnsSent).toBe(10);
     expect(stats.spansSent).toBe(30);
     expect(stats.failures).toBe(10);
+  });
+});
+describe("turn dimensions and rollups", () => {
+  const T = 1_800_000_000_000;
+  const thread: ThreadInfo = {
+    id: "thr_roll",
+    title: null,
+    projectId: "proj_1",
+    providerId: "claude-code",
+    parentThreadId: null,
+    sourceThreadId: null,
+    lifecycleOwnerThreadId: null,
+    originKind: "plugin",
+    originPluginId: null,
+    visibility: "hidden",
+    environmentId: null,
+    hostId: null,
+    isWorktree: null,
+    environmentProviderId: null,
+    workspaceKind: null,
+    branch: null,
+  };
+  const span = (id: string, kind: Span["kind"], from: number, to: number, more: Partial<Span> = {}): Span => ({
+    id,
+    parentId: null,
+    kind,
+    toolName: kind === "subagent" ? "Agent" : kind,
+    name: kind,
+    detail: "",
+    start: T + from,
+    end: T + to,
+    status: "completed",
+    background: false,
+    tokens: null,
+    agent: kind === "subagent" ? "Explore" : null,
+    callEnd: null,
+    exitCode: null,
+    program: null,
+    errorType: null,
+    error: null,
+    args: null,
+    result: null,
+    seq: 0,
+    endSeq: null,
+    ...more,
+  });
+  // Times in ms from the turn's start; the turn runs 10 s.
+  const turn: Turn = {
+    id: "turn-1",
+    index: 1,
+    sender: null,
+    model: "claude-fable-5-2",
+    reasoningLevel: "high",
+    serviceTier: "default",
+    permissionMode: "auto",
+    initiator: "user",
+    source: "spawn",
+    fallback: null,
+    rateLimitStatus: null,
+    context: null,
+    input: null,
+    replies: [],
+    start: T,
+    end: T + 10_000,
+    status: "completed",
+    error: null,
+    spans: [
+      // Two calls in parallel: 1-4 s of tool time, not 4 s.
+      span("c1", "command", 1_000, 3_000),
+      span("t1", "tool", 2_000, 4_000, { status: "failed", errorType: "tool_error" }),
+      span("e1", "edit", 4_000, 4_500),
+      // A call that runs on past a question: the question's second is waiting, not tools.
+      span("w1", "waiting", 5_000, 6_000),
+      span("t2", "tool", 5_500, 6_500),
+      // A subagent's own command counts as a call, but not as the turn's tool time.
+      span("a1", "subagent", 7_000, 9_000),
+      span("s1", "command", 7_500, 8_000, { parentId: "a1" }),
+      // Background work runs alongside: a call, but no tool time.
+      span("b1", "background", 0, 10_000, { background: true }),
+      span("k1", "compaction", 9_000, 9_500),
+      span("i1", "tool", 9_600, 9_700, { status: "interrupted", errorType: "interrupted" }),
+    ],
+    activity: [],
+    requestSeq: null,
+    firstSeq: 1,
+    lastSeq: 2,
+  };
+  const usage = new Map([["turn-1", { usage: null, turns: 1, costUsd: 0.5 }]]);
+  const spans = turnSpans(turn, { thread, captureContent: false, now: T + 20_000, trace: null, usage });
+  const root = spans[0]!;
+  const rollups = [
+    "bb.turn.tool_calls",
+    "bb.turn.tool_errors",
+    "bb.turn.edits",
+    "bb.turn.commands",
+    "bb.turn.subagents",
+    "bb.turn.compactions",
+    "bb.turn.model_ms",
+    "bb.turn.tool_ms",
+    "bb.turn.wait_ms",
+  ];
+
+  it("puts the turn's dimensions on every span of it, the usage span too", () => {
+    const usageSpan = spans.find((s) => attr(s, "gen_ai.cost.total_tokens") !== undefined)!;
+    expect(usageSpan).toBeDefined();
+    for (const s of spans) {
+      expect(attr(s, "bb.turn.status"), s.name).toBe("completed");
+      expect(attr(s, "bb.turn.initiator"), s.name).toBe("user");
+      expect(attr(s, "bb.turn.source"), s.name).toBe("spawn");
+      expect(attr(s, "bb.permission_mode"), s.name).toBe("auto");
+      expect(attr(s, "bb.service_tier"), s.name).toBe("default");
+      expect(attr(s, "bb.thread.origin"), s.name).toBe("plugin");
+      expect(attr(s, "bb.thread.hidden"), s.name).toBe(true);
+    }
+  });
+
+  it("claims the turn's reasoning level for its own agent and chat spans only", () => {
+    for (const s of spans) {
+      const kind = s.name.split(" ")[0];
+      const turnOwn = s === root || kind === "chat";
+      expect(attr(s, "gen_ai.request.reasoning.level"), s.name).toBe(turnOwn ? "high" : undefined);
+    }
+    const sub = spans.find((s) => s.name === "invoke_agent Explore")!;
+    expect(attr(sub, "gen_ai.request.reasoning.level")).toBeUndefined();
+    expect(attr(root, "gen_ai.request.reasoning.level")).toBe("high");
+    expect(spans.filter((s) => s.name.startsWith("chat")).length).toBeGreaterThan(0);
+  });
+
+  it("does not let a trace provider's shared reasoning level reach a subagent's run", () => {
+    const trace = {
+      provider: "example-provider",
+      traceKey: "run_1",
+      endedAt: null,
+      parentKey: "root",
+      agentId: null,
+      agentName: null,
+      model: null,
+      pipeline: null,
+      traceAttributes: {},
+      attributes: { "gen_ai.request.reasoning.level": "low" },
+    };
+    const all = turnSpans(turn, { thread, captureContent: false, now: T + 20_000, trace, usage });
+    expect(attr(all.find((s) => s.name === "invoke_agent Explore")!, "gen_ai.request.reasoning.level")).toBeUndefined();
+    expect(attr(all[0]!, "gen_ai.request.reasoning.level")).toBe("high");
+  });
+
+  it("sums the turn up on its root span only", () => {
+    expect(Object.fromEntries(rollups.map((key) => [key, attr(root, key)]))).toEqual({
+      "bb.turn.tool_calls": 7,
+      "bb.turn.tool_errors": 1,
+      "bb.turn.edits": 1,
+      "bb.turn.commands": 2,
+      "bb.turn.subagents": 1,
+      "bb.turn.compactions": 1,
+      // 0-1 s, 4.5-5 s, 6.5-7 s and 9.7-10 s; 9.5-9.6 s is too short to be a model request.
+      "bb.turn.model_ms": 2_300,
+      "bb.turn.tool_ms": 4_100,
+      "bb.turn.wait_ms": 1_000,
+    });
+    const chatMs = spans
+      .filter((s) => s.name.startsWith("chat"))
+      .reduce((total, s) => total + (Number(s.endTimeUnixNano) - Number(s.startTimeUnixNano)) / 1e6, 0);
+    expect(attr(root, "bb.turn.model_ms")).toBe(chatMs);
+    for (const s of spans.slice(1)) {
+      for (const key of rollups) {
+        expect(attr(s, key), `${s.name} ${key}`).toBeUndefined();
+      }
+    }
+    // Never a name Sentry adds up across a trace.
+    expect(root.attributes.some((a) => /^gen_ai\.(usage|cost)\./.test(a.key))).toBe(false);
+  });
+
+  it("says which agent runs are the turn and which are subagents", () => {
+    const agents = spans.filter((s) => s.name.startsWith("invoke_agent"));
+    expect(agents.map((s) => [s.name, attr(s, "bb.agent.role")])).toEqual([
+      ["invoke_agent claude-code", "turn"],
+      ["invoke_agent Explore", "subagent"],
+    ]);
+    for (const s of spans) if (!s.name.startsWith("invoke_agent")) expect(attr(s, "bb.agent.role")).toBeUndefined();
+  });
+
+  it("counts no model time for the chat span that only carries a turn's usage", () => {
+    const busy: Turn = { ...turn, spans: [span("c1", "command", 0, 10_000)] };
+    const all = turnSpans(busy, { thread, captureContent: false, now: T + 20_000, trace: null, usage });
+    expect(all.filter((s) => s.name.startsWith("chat"))).toHaveLength(1);
+    expect(attr(all[0]!, "bb.turn.model_ms")).toBe(0);
+    expect(attr(all[0]!, "bb.turn.tool_ms")).toBe(10_000);
+  });
+
+  it("keeps the same span ids", () => {
+    const again = turnSpans(turn, { thread, captureContent: false, now: T + 99_000, trace: null, usage });
+    expect(again.map((s) => s.spanId)).toEqual(spans.map((s) => s.spanId));
   });
 });

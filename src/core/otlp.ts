@@ -140,6 +140,8 @@ export function span(input: SpanInput): OtlpSpan {
 export interface ResourceInfo {
   pluginVersion: string;
   bbVersion?: string | null;
+  /** How bb was installed: `desktop`, `npm` or `source`. */
+  installKind?: string | null;
   environment?: string | null;
 }
 
@@ -154,6 +156,7 @@ export function envelope(spans: OtlpSpan[], resource: ResourceInfo): OtlpTraces 
           attributes: attributes({
             "service.name": "bb",
             "service.version": resource.bbVersion,
+            "bb.install_kind": resource.installKind,
             "deployment.environment.name": resource.environment,
             "deployment.environment": resource.environment,
             "sentry.environment": resource.environment,

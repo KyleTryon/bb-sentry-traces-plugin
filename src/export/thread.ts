@@ -455,7 +455,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     thread,
     captureContent: settings.captureContent,
     target: resolved.target,
-    resource: resourceOf(settings),
+    resource: resourceOf(settings, await ctx.host.get()),
     due,
     waits,
     workflow,

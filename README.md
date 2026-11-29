@@ -75,20 +75,66 @@ A thread on its own produces one trace per turn. The workers of a
 plugin claims as a [trace provider](#trace-providers) joins that plugin's
 trace.
 
+Every span of a turn, the `chat` span with its cost included, carries what
+kind of turn it was, so a dashboard widget can split cost, tokens or tool
+calls by any of these without joining spans:
+
+| Attribute | Meaning |
+| --- | --- |
+| `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
+| `bb.turn.initiator`, `bb.turn.source` | Who started the turn (`user`, `agent`, `system`) and how the prompt arrived (such as `spawn`). |
+| `bb.permission_mode` | The permission mode the turn ran with. |
+| `bb.service_tier` | The service tier the turn was requested with. |
+| `bb.thread.origin`, `bb.thread.hidden` | How the thread came to be, and whether it is hidden. |
+| `bb.environment.provider`, `bb.environment.workspace_kind` | The environment provider's id (a local checkout, a container, a cloud or custom provider; `custom` when the id is not a plain identifier), and the workspace kind: `managed-worktree`, `unmanaged-worktree` or `other`. |
+
+`gen_ai.request.reasoning.level`, the level the turn was requested with, is
+on the turn's `invoke_agent` span and its `chat` spans, where the cost is,
+but not on tool calls or a subagent's run, which may reason at a level of its
+own.
+
+These are sent only when bb records them as a plain word; anything else is
+left out, except an environment provider id, which is sent as `custom`.
+
 Each turn's `invoke_agent` span also says where and how it ran:
 
 | Attribute | Meaning |
 | --- | --- |
+| `bb.agent.role` | `turn` on the turn's own span, `subagent` on a subagent's run. Every `invoke_agent` span has one, so a widget can count turns with `bb.agent.role:turn`. |
 | `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. `bb.environment.branch` needs `captureContent`, because bb names branches after the thread's title. |
-| `bb.environment.provider`, `bb.environment.workspace_kind` | The environment provider's id (a local checkout, a container, a cloud or custom provider; `custom` when the id is not a plain identifier), and the workspace kind: `managed-worktree`, `unmanaged-worktree` or `other`. |
 | `bb.thread.parent_id`, `bb.thread.owner_id` | The parent thread, and the thread this one's life is tied to. |
-| `bb.thread.origin`, `bb.thread.origin_plugin`, `bb.thread.hidden` | How the thread came to be. |
+| `bb.thread.origin_plugin` | The plugin that started the thread. |
+| `bb.turn.sender` | The thread that sent the prompt, when another thread did. |
 | `bb.thread.source_id` | The thread a fork came from. |
-| `bb.turn.initiator`, `bb.turn.source`, `bb.turn.sender` | Who started the turn (`user`, `agent`, `system`), how, and from which thread. |
-| `bb.permission_mode` | The permission mode the turn ran with. |
 | `gen_ai.response.model`, `bb.model_fallback.reason` | The model that answered: the requested one, or the one the provider fell back to mid-turn. |
 | `bb.rate_limit.status` | The provider's rate limit status during the turn. |
 | `bb.context.used_tokens`, `bb.context.window_tokens` | How full the context window got. |
+
+The turn's own span also sums the turn up, so a widget over root spans
+(`bb.agent.role:turn`) counts each turn once. They are plain counts and
+milliseconds, and none uses a `gen_ai.usage.*` or `gen_ai.cost.*` name, which
+Sentry adds up across a trace:
+
+| Attribute | Meaning |
+| --- | --- |
+| `bb.turn.tool_calls` | Every `execute_tool` span of the turn except subagent handoffs: the turn's agent's calls, the calls its subagents made, and work left running in the background. |
+| `bb.turn.tool_errors` | Those calls that failed. An interrupted call is not an error. |
+| `bb.turn.edits`, `bb.turn.commands` | Those calls that edited a file, or ran a command. |
+| `bb.turn.subagents`, `bb.turn.compactions` | Subagent runs started, and context compactions. |
+| `bb.turn.model_ms` | The model's own time: the sum of the turn's `chat` spans. A turn with no model time of its own still gets one `chat` span, spanning the turn, to carry its usage; it counts as none. |
+| `bb.turn.tool_ms` | Wall-clock time the turn's agent spent in tool calls. Calls that run in parallel count once. |
+| `bb.turn.wait_ms` | Wall-clock time the turn waited on the user, such as for a permission or a question. |
+
+The three times never overlap and never add up to more than the turn: where
+two things happen at once, waiting counts before tools, and tools before the
+model. Background work and a subagent's own calls run alongside the agent, so
+they count in `bb.turn.tool_calls` but not in `bb.turn.tool_ms`; the time the
+agent spends waiting on a subagent is in none of the three, including a
+question or permission prompt the subagent itself waits on.
+
+Every request also names the bb it came from: `service.version` is bb's
+version and `bb.install_kind` how it was installed (`desktop`, `npm` or
+`source`). Both are left out when bb does not say.
 
 ### Command programs
 

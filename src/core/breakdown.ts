@@ -108,6 +108,21 @@ function laneBreakdown(turn: TimedTurn, lane: string | null, now: number): Segme
   return segments;
 }
 
+/**
+ * The turn's own agent's wall-clock time in one phase, in milliseconds. The
+ * phases never overlap: where two are in play at once the more specific one
+ * (see `PHASES`) has the moment, so parallel calls count once, a tool waiting
+ * on a permission prompt counts as waiting, and background work and the calls
+ * a subagent makes inside its own run count for none of the turn's phases.
+ */
+export function phaseTime(turn: TimedTurn, phase: Phase, now: number): number {
+  let total = 0;
+  for (const segment of laneBreakdown(turn, null, now)) {
+    if (segment.phase === phase) total += segment.end - segment.start;
+  }
+  return total;
+}
+
 /** A stretch of the model's own time: adjacent thinking, writing and unexplained segments joined. */
 export interface ModelStretch {
   start: number;

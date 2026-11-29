@@ -189,7 +189,7 @@ async function sweepTrace(
   const done: TraceEntry = ended
     ? { ...entry, sentAt: now, sentKeys: null, seenVersion }
     : { ...entry, sentKeys: [...sent, ...keys], seenVersion };
-  const result = await sendSpans(target, spans, resourceOf(settings), ctx.fetch);
+  const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch);
   if (!result.ok) return failedRun(ctx, `trace ${id}`, key, result, done);
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0 });
@@ -250,7 +250,7 @@ async function sweepWorkflow(
         })
       : workflowSpans(view, entry.originThreadId, placement, settings.captureContent, now);
   const done: WorkflowEntry = { ...entry, sentAt: now };
-  const result = await sendSpans(target, spans, resourceOf(settings), ctx.fetch);
+  const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch);
   if (!result.ok) return failedRun(ctx, `workflow run ${runId}`, key, result, done);
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1 });

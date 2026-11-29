@@ -11,7 +11,7 @@
  * workflow run's trace, and a thread a trace provider claims puts its turns in
  * that provider's trace.
  */
-import { isToolCall, modelStretches } from "../core/breakdown.js";
+import { isToolCall, modelStretches, phaseTime, type ModelStretch } from "../core/breakdown.js";
 import { span as otlpSpan, spanIdFor, traceIdFor, type AttributeValue, type OtlpSpan } from "../core/otlp.js";
 import {
   providerSpanId,
@@ -218,6 +218,60 @@ function sentryOp(span: Span): string {
   return "gen_ai.execute_tool";
 }
 
+/**
+ * What the turn came to, for the root `invoke_agent` span only, so a widget
+ * reading root spans counts each turn once. All are derived from the spans
+ * this turn sends:
+ *
+ * - `bb.turn.tool_calls`: every `execute_tool` span but subagent handoffs,
+ *   whoever made it: the turn's agent, a subagent inside its run, or work
+ *   left running in the background. `bb.turn.tool_errors` is those that
+ *   failed (not those interrupted), `bb.turn.edits` and `bb.turn.commands`
+ *   those that edited a file or ran a command.
+ * - `bb.turn.subagents`, `bb.turn.compactions`: subagent runs and compactions.
+ * - `bb.turn.model_ms`: the sum of the turn's `chat` spans. A turn with no
+ *   model time of its own still gets one `chat` span to carry its usage;
+ *   that span stands in for no time, and counts none.
+ * - `bb.turn.tool_ms`, `bb.turn.wait_ms`: wall-clock time the turn's own agent
+ *   spent in tool calls, and waiting on the user. Parallel calls count once,
+ *   and time already counted as waiting is not counted as tools. Background
+ *   work and a subagent's own calls run alongside the agent and count for
+ *   neither; time spent on a subagent is in none of the three, a question a
+ *   subagent asks the user included.
+ *
+ * None of them uses a `gen_ai.usage.*` or `gen_ai.cost.*` name: Sentry adds
+ * those up across a trace, which would count the turn's usage twice.
+ */
+function turnRollups(turn: Turn, stretches: readonly ModelStretch[], now: number): Record<string, number> {
+  let toolCalls = 0;
+  let toolErrors = 0;
+  let edits = 0;
+  let commands = 0;
+  let subagents = 0;
+  let compactions = 0;
+  for (const span of turn.spans) {
+    if (span.kind === "subagent") subagents++;
+    else if (span.kind === "compaction") compactions++;
+    if (!isToolCall(span)) continue;
+    toolCalls++;
+    if (span.status === "failed") toolErrors++;
+    if (span.kind === "edit") edits++;
+    if (span.kind === "command") commands++;
+  }
+  const modelMs = stretches.reduce((total, stretch) => total + Math.max(0, stretch.end - stretch.start), 0);
+  return {
+    "bb.turn.tool_calls": toolCalls,
+    "bb.turn.tool_errors": toolErrors,
+    "bb.turn.edits": edits,
+    "bb.turn.commands": commands,
+    "bb.turn.subagents": subagents,
+    "bb.turn.compactions": compactions,
+    "bb.turn.model_ms": Math.round(modelMs),
+    "bb.turn.tool_ms": Math.round(phaseTime(turn, "tools", now)),
+    "bb.turn.wait_ms": Math.round(phaseTime(turn, "waiting", now)),
+  };
+}
+
 /** The spans of one finished or running turn. */
 export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const { thread, trace, captureContent, now } = options;
@@ -251,6 +305,23 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     "bb.turn.id": turn.id,
     "bb.turn.index": turn.index,
     "bb.thread.title": captureContent && thread.title ? scrub(thread.title, 200) : undefined,
+    // What the turn was, on every span of it: Sentry's widgets read one span
+    // at a time, so cost on a chat span can only be split by what that span
+    // itself carries. bb writes these as fixed words; anything that is not a
+    // plain identifier is dropped rather than sent.
+    "bb.turn.status": turn.status,
+    "bb.turn.initiator": identifier(turn.initiator),
+    "bb.turn.source": identifier(turn.source),
+    "bb.permission_mode": identifier(turn.permissionMode),
+    "bb.service_tier": identifier(turn.serviceTier),
+    "bb.thread.origin": identifier(thread.originKind),
+    "bb.thread.hidden": thread.visibility === "hidden" ? true : undefined,
+    // Ids and enums only: a provider id or workspace kind that is not a
+    // plain identifier could be anything, so it is not sent as written.
+    "bb.environment.provider": thread.environmentProviderId
+      ? (identifier(thread.environmentProviderId) ?? "custom")
+      : undefined,
+    "bb.environment.workspace_kind": identifier(thread.workspaceKind) ?? undefined,
   };
   // The model the provider switched to mid-turn is the one that answered from
   // then on. bb records no other answering model, so until then it is the one
@@ -260,6 +331,20 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const input = captureContent && turn.input ? rescrub(turn.input, MAX_INPUT) : null;
   const inputMessages = input ? messages("user", [input]) : undefined;
   const outputMessages = captureContent ? messages("assistant", fitReplies(turn.replies)) : undefined;
+  // The level the turn's own agent was asked to reason at: on its span and its
+  // chat spans, where the cost is. A subagent may run at a level of its own,
+  // and a tool call has none, so neither claims it.
+  const reasoningLevel = identifier(turn.reasoningLevel);
+
+  // The model's own time. bb cannot see individual model requests, so each
+  // stretch between tool calls stands in for one.
+  const stretches = modelStretches(turn, now);
+  // Summed before a stand-in stretch is added below, which is not model time.
+  const rollups = turnRollups(turn, stretches, now);
+  const turnUsage = options.usage.get(turn.id);
+  if (stretches.length === 0 && turnUsage) {
+    stretches.push({ start: turn.start, end: turnEnd, phases: ["model"] });
+  }
 
   const spans: OtlpSpan[] = [];
   spans.push(
@@ -275,12 +360,12 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "sentry.op": "gen_ai.invoke_agent",
         "gen_ai.operation.name": "invoke_agent",
         "gen_ai.agent.name": agentName,
+        "bb.agent.role": "turn",
+        ...rollups,
+        "gen_ai.request.reasoning.level": reasoningLevel,
         "gen_ai.request.model": model,
         "gen_ai.provider.name": provider,
         "gen_ai.response.model": answeredBy(turnEnd),
-        "gen_ai.request.reasoning.level": turn.reasoningLevel,
-        "bb.service_tier": turn.serviceTier,
-        "bb.permission_mode": turn.permissionMode,
         "bb.model_fallback.reason": turn.fallback?.reason
           ? captureContent
             ? scrubLine(turn.fallback.reason, 200)
@@ -289,25 +374,14 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "bb.rate_limit.status": turn.rateLimitStatus,
         "bb.context.used_tokens": turn.context?.usedTokens,
         "bb.context.window_tokens": turn.context?.windowTokens,
-        "bb.turn.status": turn.status,
-        "bb.turn.initiator": turn.initiator,
-        "bb.turn.source": turn.source,
         "bb.turn.sender": turn.sender,
         "bb.turn.running": turn.end === null ? true : undefined,
         "bb.thread.parent_id": thread.parentThreadId,
         "bb.thread.owner_id": thread.lifecycleOwnerThreadId,
-        "bb.thread.origin": thread.originKind,
         "bb.thread.source_id": thread.sourceThreadId,
         "bb.thread.origin_plugin": thread.originPluginId,
-        "bb.thread.hidden": thread.visibility === "hidden" ? true : undefined,
         "bb.environment.id": thread.environmentId,
         "bb.environment.worktree": thread.isWorktree ?? undefined,
-        // Ids and enums only: a provider id or workspace kind that is not a
-        // plain identifier could be anything, so it is not sent as written.
-        "bb.environment.provider": thread.environmentProviderId
-          ? (identifier(thread.environmentProviderId) ?? "custom")
-          : undefined,
-        "bb.environment.workspace_kind": identifier(thread.workspaceKind) ?? undefined,
         "bb.host.id": thread.hostId,
         // bb names a branch after the thread's title, which comes from the prompt.
         "bb.environment.branch":
@@ -323,13 +397,6 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     }),
   );
 
-  // The model's own time. bb cannot see individual model requests, so each
-  // stretch between tool calls stands in for one.
-  const stretches = modelStretches(turn, now);
-  const turnUsage = options.usage.get(turn.id);
-  if (stretches.length === 0 && turnUsage) {
-    stretches.push({ start: turn.start, end: turnEnd, phases: ["model"] });
-  }
   // The span with the usage goes last: a turn sent in several requests that
   // stops part way has then never sent its usage, so it can go with a later turn.
   let usageSpan: OtlpSpan | null = null;
@@ -349,6 +416,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         ...shared,
         "sentry.op": "gen_ai.chat",
         "gen_ai.operation.name": "chat",
+        "gen_ai.request.reasoning.level": reasoningLevel,
         "gen_ai.agent.name": agentName,
         "gen_ai.request.model": model,
         "gen_ai.response.model": answeredBy(stretch.end),
@@ -440,6 +508,10 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           "sentry.op": "gen_ai.invoke_agent",
           "gen_ai.operation.name": "invoke_agent",
           "gen_ai.agent.name": span.agent ?? SUBAGENT,
+          "bb.agent.role": "subagent",
+          // Its own level is not recorded, and may not be the turn's: none is
+          // claimed, not even one a trace provider shares across its spans.
+          "gen_ai.request.reasoning.level": undefined,
           "bb.subagent.tokens": span.tokens ?? undefined,
         },
         error,
