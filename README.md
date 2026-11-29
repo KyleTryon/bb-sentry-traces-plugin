@@ -362,7 +362,8 @@ A thread no provider claimed exports as one trace per turn, at once.
   long-context tiers. The plugin sends a provider's own cost only where there
   are no tokens, so every agent's cost is worked out the same way. A turn bb
   starts without a prompt, such as Claude Code woken by its background agent
-  finishing, takes the model the thread last ran.
+  finishing, takes the model Claude Code reports for it, or else the model the
+  thread last ran.
 - **Handoffs follow OpenTelemetry's "agent as a tool" form.** There is no
   separate handoff span. Sentry stores `gen_ai.transfer.*` but, as of this
   writing, has no convention for them and may not show them anywhere yet.

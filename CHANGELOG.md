@@ -7,9 +7,11 @@ All notable changes to this plugin are listed here. Versions follow
 ## Unreleased
 
 - A turn bb starts without a prompt, such as Claude Code woken by its
-  background agent finishing, is sent with the model the thread last ran
-  (or the one Claude Code names in its context snapshot) instead of none, so
-  Sentry can price its tokens. Before, those turns' usage cost nothing.
+  background agent finishing, is sent with the model Claude Code names in its
+  context snapshot (also when that reading comes in after the turn ended), or
+  else the model the thread last ran, instead of none, so Sentry can price its
+  tokens. Before, those turns' usage cost nothing. A turn's requested model is
+  never replaced.
 - A thread's token total or OpenCode's running cost that started over (bb or
   the agent's session restarted) charges the next turn with all of it
   instead of dropping that turn's usage. A total that grew by less than its

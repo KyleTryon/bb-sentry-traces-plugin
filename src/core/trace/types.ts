@@ -191,7 +191,7 @@ export interface TraceBuilderOptions {
   model?: string | null;
 }
 
-export type ModelSource = "request" | "reported" | "inherited";
+type ModelSource = "request" | "reported" | "inherited";
 
 /** A model the provider reported for a turn, over the one it had unless that was requested. */
 export function reportModel(turn: Pick<Turn, "model" | "modelSource">, model: string | null): boolean {
