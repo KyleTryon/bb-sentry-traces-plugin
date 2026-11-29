@@ -3,11 +3,19 @@
  * turns, and works out where the next export can resume.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { errorMessage } from "../core/text.js";
 import { TraceBuilder } from "../core/trace/builder.js";
 import { programTable } from "../core/trace/programs.js";
-import { TRACE_EVENT_TYPES } from "../core/trace/types.js";
-import { type RawUsage, readCost, readTotal } from "../core/usage.js";
-import { MAX_PAGES, MAX_PAGES_LONG_TURN, PAGE_SIZE, REQUEST_WINDOW_MS } from "./constants.js";
+import { TRACE_EVENT_TYPES, type Turn } from "../core/trace/types.js";
+import { type RawUsage, readContextWindow, readCost, readTotal } from "../core/usage.js";
+import {
+  LATE_CONTEXT_FRESH_MS,
+  LATE_CONTEXT_WAIT_MS,
+  MAX_PAGES,
+  MAX_PAGES_LONG_TURN,
+  PAGE_SIZE,
+  REQUEST_WINDOW_MS,
+} from "./constants.js";
 import { type ExportContext, type Folded, type ThreadState } from "./types.js";
 
 type ThreadEventTypes = NonNullable<
@@ -74,6 +82,28 @@ export async function readCostTotal(ctx: ExportContext, threadId: string): Promi
   });
   const [latest] = rows;
   return latest ? readCost(latest.data) : null;
+}
+
+/**
+ * Gives a turn that just ended without a context window reading the one that
+ * comes in after it: Claude Code reports it once the turn has ended, past the
+ * read that the turn's end started. bb answers as soon as it arrives, or after
+ * a short wait. A reading for another turn, or none, leaves the turn as it is.
+ */
+export async function awaitLateContext(ctx: ExportContext, threadId: string, turn: Turn, afterSeq: number) {
+  if (turn.context !== null || turn.end === null || ctx.now() - turn.end > LATE_CONTEXT_FRESH_MS) return;
+  try {
+    const row = await ctx.bb.sdk.threads.events.wait({
+      threadId,
+      type: "thread/contextWindowUsage/updated",
+      afterSeq: String(afterSeq),
+      waitMs: String(LATE_CONTEXT_WAIT_MS),
+    });
+    if (row?.scope.kind === "turn" && row.scope.turnId === turn.id) turn.context = readContextWindow(row.data);
+  } catch (cause) {
+    // An older bb without the wait, or a wait cut short: the turn goes without.
+    ctx.bb.log.debug(`Could not wait for the context window of ${threadId}: ${errorMessage(cause)}`);
+  }
 }
 
 /**

@@ -32,7 +32,7 @@ import {
   type Span,
   type Turn,
 } from "../core/trace/types.js";
-import { costAttributes, usageAttributes, type SentryUsage } from "../core/usage.js";
+import { contextAttributes, costAttributes, usageAttributes, type SentryUsage } from "../core/usage.js";
 import {
   workflowAttributes,
   workflowCallSpanId,
@@ -346,6 +346,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     stretches.push({ start: turn.start, end: turnEnd, phases: ["model"] });
   }
 
+  // How full the context window got by the turn's end: on the agent's run and on its last model request.
+  const context = contextAttributes(turn.context);
+
   const spans: OtlpSpan[] = [];
   spans.push(
     otlpSpan({
@@ -372,8 +375,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
             : errorCode(turn.fallback.reason)
           : undefined,
         "bb.rate_limit.status": turn.rateLimitStatus,
-        "bb.context.used_tokens": turn.context?.usedTokens,
-        "bb.context.window_tokens": turn.context?.windowTokens,
+        ...context,
         "bb.turn.sender": turn.sender,
         "bb.turn.running": turn.end === null ? true : undefined,
         "bb.thread.parent_id": thread.parentThreadId,
@@ -429,6 +431,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
             ? costAttributes(usage.costUsd)
             : {}),
         "bb.usage.turns": usage && usage.turns > 1 ? usage.turns : undefined,
+        ...(last ? context : {}),
         "gen_ai.input.messages": last ? inputMessages : undefined,
         "gen_ai.output.messages": last ? outputMessages : undefined,
       },
@@ -512,7 +515,8 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           // Its own level is not recorded, and may not be the turn's: none is
           // claimed, not even one a trace provider shares across its spans.
           "gen_ai.request.reasoning.level": undefined,
-          "bb.subagent.tokens": span.tokens ?? undefined,
+          // Not `tokens`: Sentry's default data scrubbing drops a key with that in it.
+          "bb.subagent.usage.total": span.tokens ?? undefined,
         },
         error,
       }),

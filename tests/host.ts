@@ -6,7 +6,7 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { vi } from "vitest";
 import { createPlugin } from "../src/server.js";
-import { attr, DSN, eventsList, fakeFetch, History, SECRETS } from "./helpers.js";
+import { attr, DSN, eventsList, eventsWait, fakeFetch, History, SECRETS } from "./helpers.js";
 
 export const THREAD = "thr_one";
 
@@ -54,7 +54,7 @@ export const asPlugin = (pluginId: string) => ({ experimental_caller: { kind: "p
 export async function setup(options: Setup = {}) {
   const histories: Record<string, History> = { [THREAD]: new History() };
   const clock = { now: 1_800_000_500_000 };
-  const { fetchImpl, sent, spans } = fakeFetch(options.respond);
+  const { fetchImpl, sent, spans, stored } = fakeFetch(options.respond);
   // This plugin calls no plugin but Workflows.
   const rpc = vi.fn(async ({ pluginId, method }: { pluginId: string; method: string; input?: unknown }) => {
     if (pluginId === "workflows" && options.workflows && method === "workflowRunView") {
@@ -75,7 +75,7 @@ export async function setup(options: Setup = {}) {
     settings: { dsn: DSN, enabled: true, ...options.settings },
     sdk: {
       threads: {
-        events: { list: eventsList(histories) },
+        events: { list: eventsList(histories), wait: eventsWait(histories) },
         get: async ({ threadId }: { threadId: string }) => {
           if (!histories[threadId]) throw new Error("not found");
           return thread(threadId);
@@ -138,7 +138,7 @@ export async function setup(options: Setup = {}) {
   const reportDeleted = (key: string, provider = P) =>
     harness.behavior.callRpc("report_trace", { contract: 2, deleted: { key } }, asPlugin(provider));
   const history = must(histories[THREAD], "the thread's history");
-  return { bb, harness, histories, history, clock, sent, spans, rpc, emit, tick, claim, report, reportDeleted };
+  return { bb, harness, histories, history, clock, sent, spans, stored, rpc, emit, tick, claim, report, reportDeleted };
 }
 
 export const names = (spans: Array<{ name: string }>) => spans.map((span) => span.name);

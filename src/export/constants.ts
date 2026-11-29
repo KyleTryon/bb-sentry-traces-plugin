@@ -65,6 +65,13 @@ export const BACKGROUND_AGENT_WAIT_MS = 2 * 60 * 60_000;
 /** How often a waiting turn is looked at again: sooner while its wait is young. */
 export const WAIT_CHECK_MIN_MS = 60_000;
 export const WAIT_CHECK_MAX_MS = 15 * 60_000;
+/**
+ * How long an export waits for a turn's context window reading that comes in
+ * after the turn ended, as Claude Code's does, up to a second later. Only a
+ * turn that ended this recently, with no reading yet, waits.
+ */
+export const LATE_CONTEXT_WAIT_MS = 3_000;
+export const LATE_CONTEXT_FRESH_MS = 30_000;
 /** At most this many waiting turns are remembered per thread. */
 export const MAX_WAITING_TURNS = 50;
 /**

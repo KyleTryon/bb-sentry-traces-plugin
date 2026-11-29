@@ -63,6 +63,7 @@ import { programTable, type ProgramTable } from "./programs.js";
 import { scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
 import { record, text, type Json } from "../text.js";
+import { mergeContext, readContextWindow } from "../usage.js";
 
 // Shorter startups are just the provider's own latency.
 const MIN_STARTUP_MS = 300;
@@ -374,14 +375,7 @@ export class TraceBuilder {
       }
       case "thread/contextWindowUsage/updated": {
         const turn = this.turnFor(turnId);
-        if (!turn) return;
-        const usage = record(data['contextWindowUsage']);
-        const snapshot = record(usage['snapshot']);
-        const number = (...values: unknown[]) =>
-          values.find((value): value is number => typeof value === "number") ?? null;
-        const usedTokens = number(usage['usedTokens'], snapshot['usedTokens']);
-        const windowTokens = number(usage['modelContextWindow'], snapshot['contextWindowTokens']);
-        if (usedTokens !== null || windowTokens !== null) turn.context = { usedTokens, windowTokens };
+        if (turn) turn.context = mergeContext(turn.context, readContextWindow(data));
         return;
       }
     }

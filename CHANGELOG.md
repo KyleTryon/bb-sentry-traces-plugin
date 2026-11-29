@@ -39,6 +39,17 @@ All notable changes to this plugin are listed here. Versions follow
 - `bb.agent.role` on every `invoke_agent` span: `turn` or `subagent`.
 - The resource names bb's version (`service.version`) and how bb was
   installed (`bb.install_kind`), read once from bb.
+- Context window usage now reaches Sentry. `bb.context.used_tokens`,
+  `bb.context.window_tokens` and `bb.subagent.tokens` never did: Sentry's
+  default data scrubbing drops an attribute with `token` in its key. They are
+  now `bb.context.used`, Sentry's `gen_ai.context.window_size` and
+  `bb.subagent.usage.total`, and a new `gen_ai.context.utilization` gives the
+  fraction of the window used. The context attributes are on the turn's
+  `invoke_agent` span and its last `chat` span. A test keeps every attribute
+  name clear of the scrubbed words.
+- Claude Code's context window reading, which comes in just after its turn
+  ends, is no longer missed: an export waits up to 3 seconds for it when the
+  turn has no reading yet.
 
 ## 0.1.0
 
