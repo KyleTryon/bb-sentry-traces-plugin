@@ -7,6 +7,7 @@ import { type AttributeValue } from "../core/otlp.js";
 import { TraceBuilder } from "../core/trace/builder.js";
 import { type Turn } from "../core/trace/types.js";
 import { type RawUsage } from "../core/usage.js";
+import { type HostInfoReader } from "./host-info.js";
 import { type ProviderStore } from "../integrations/providers/store.js";
 import { WorkflowsClient } from "../integrations/workflows/client.js";
 import { type Fetch } from "../sentry.js";
@@ -127,6 +128,8 @@ export interface ExportContext {
   /** What trace providers reported: thread claims and trace snapshots. */
   providers: ProviderStore;
   workflows: WorkflowsClient;
+  /** The bb this runs in, read once, for each request's resource. */
+  host: HostInfoReader;
   /** Read-modify-write of a shared storage key, one at a time. */
   locks: Map<string, Promise<unknown>>;
   /** Whether 0.1.0's one-map-per-kind records have been moved over this run. */

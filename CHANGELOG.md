@@ -23,6 +23,21 @@ All notable changes to this plugin are listed here. Versions follow
   plain identifiers are refused.
 - OpenCode commands, which start with a placeholder and send their command
   line in a later event, are now named after that command line.
+- Every span of a turn now carries the turn's dimensions: `bb.turn.status`,
+  `bb.turn.initiator`, `bb.turn.source`, `bb.permission_mode`,
+  `bb.thread.origin`, `bb.thread.hidden`, `gen_ai.request.reasoning.level`,
+  `bb.service_tier`, `bb.environment.provider` and
+  `bb.environment.workspace_kind`. Sentry's widgets read one span at a time, so cost on a
+  `chat` span can now be split by them. Values that are not a plain word are
+  left out.
+- The turn's `invoke_agent` span sums the turn up: `bb.turn.tool_calls`,
+  `bb.turn.tool_errors`, `bb.turn.edits`, `bb.turn.commands`,
+  `bb.turn.subagents`, `bb.turn.compactions`, `bb.turn.model_ms`,
+  `bb.turn.tool_ms` and `bb.turn.wait_ms`. See the README for how parallel
+  calls, background work and subagents count.
+- `bb.agent.role` on every `invoke_agent` span: `turn` or `subagent`.
+- The resource names bb's version (`service.version`) and how bb was
+  installed (`bb.install_kind`), read once from bb.
 
 ## 0.1.0
 

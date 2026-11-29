@@ -134,7 +134,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
             const result = await sendSpans(
               dsn.target,
               spans,
-              { pluginVersion: VERSION, environment: settings.environment.trim() || null },
+              await deps.exporter.resource(settings),
               deps.fetch,
             );
             if (!result.ok) {
@@ -232,10 +232,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               };
             }
             const body = JSON.stringify(
-              envelope(preview.spans, {
-                pluginVersion: VERSION,
-                environment: settings.environment.trim() || null,
-              }),
+              envelope(preview.spans, await deps.exporter.resource(settings)),
               null,
               2,
             );

@@ -897,6 +897,32 @@ describe("bb details", () => {
     expect(JSON.stringify(sent)).not.toContain(SECRETS.branch);
   });
 
+  it("names bb's version and install kind on the resource, reading them once", async () => {
+    const version = vi.fn(() => ({ currentVersion: "0.62.1", installKind: "npm" }));
+    const { history, emit, sent } = await setup({ system: version });
+    history.turn();
+    await emit("thread.idle");
+    history.turn();
+    await emit("thread.idle");
+    expect(sent).toHaveLength(2);
+    for (const request of sent) {
+      const resource = must(request.body.resourceSpans[0], "resource").resource.attributes;
+      expect(resource).toContainEqual({ key: "service.version", value: { stringValue: "0.62.1" } });
+      expect(resource).toContainEqual({ key: "bb.install_kind", value: { stringValue: "npm" } });
+    }
+    expect(version).toHaveBeenCalledTimes(1);
+  });
+
+  it("still sends, without bb's version, when bb cannot say it", async () => {
+    const { history, emit, sent } = await setup();
+    history.turn();
+    await emit("thread.idle");
+    expect(sent).toHaveLength(1);
+    const resource = must(must(sent[0], "request").body.resourceSpans[0], "resource").resource.attributes;
+    expect(resource.map((a) => a.key)).not.toContain("service.version");
+    expect(resource.map((a) => a.key)).not.toContain("bb.install_kind");
+  });
+
   it("sends the branch only with content capture", async () => {
     const { history, emit, spans } = await setup({
       settings: { captureContent: true },

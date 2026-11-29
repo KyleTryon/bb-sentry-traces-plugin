@@ -14,6 +14,7 @@
 import { queue } from "../core/queue.js";
 import { errorMessage } from "../core/text.js";
 import { ProviderStore } from "../integrations/providers/store.js";
+import { HostInfoReader } from "./host-info.js";
 import { WorkflowsClient } from "../integrations/workflows/client.js";
 import {
   DISPOSE_WAIT_MS,
@@ -32,7 +33,7 @@ import { readCostTotal, readUsage } from "./read.js";
 import { clearRetry, retries, scheduleRetry } from "./retries.js";
 import { previewThread, exportThread } from "./thread.js";
 import { sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./runs.js";
-import { targetOf } from "./settings.js";
+import { resourceOf, targetOf } from "./settings.js";
 import {
   emptyStats,
   fromBeforeGap,
@@ -42,7 +43,8 @@ import {
   recordSuccess,
   sendingSince,
 } from "./store.js";
-import type { ExportContext, ExportOutcome, ExporterDeps, Stats, ThreadState } from "./types.js";
+import type { ExportContext, ExportOutcome, ExporterDeps, ExportSettings, Stats, ThreadState } from "./types.js";
+import { type ResourceInfo } from "../core/otlp.js";
 import { type SentryTarget } from "../sentry.js";
 import { toThreadInfo, type ThreadInfo } from "../thread.js";
 
@@ -79,6 +81,7 @@ export class Exporter {
       now,
       providers: this.providers,
       workflows: this.workflows,
+      host: new HostInfoReader(deps.bb, now),
       locks: new Map(),
       migrated: false,
       disposed: false,
@@ -297,6 +300,11 @@ export class Exporter {
     for (const [provider, record] of await this.providers.reporters()) {
       if (now - record.lastReportAt > PROVIDER_QUIET_MS) await this.providers.forgetReporter(provider);
     }
+  }
+
+  /** What every request says about where it came from: this plugin, bb, the environment label. */
+  async resource(settings: ExportSettings): Promise<ResourceInfo> {
+    return resourceOf(settings, await this.ctx.host.get());
   }
 
   async threadInfo(threadId: string): Promise<ThreadInfo | null> {

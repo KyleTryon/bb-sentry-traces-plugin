@@ -4,7 +4,7 @@
  * speed, and the shape of what is sent (times, strings, redirects).
  */
 import { describe, expect, it } from "vitest";
-import { nanos, span as otlpSpan, attributes } from "../src/core/otlp.js";
+import { envelope, nanos, span as otlpSpan, attributes } from "../src/core/otlp.js";
 import { recap, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { scrubText, scrubValue } from "../src/core/scrub/value.js";
@@ -12,13 +12,15 @@ import { oneLine } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { programTable } from "../src/core/trace/programs.js";
 import type { Turn } from "../src/core/trace/types.js";
+import { HostInfoReader } from "../src/export/host-info.js";
+import { resourceOf } from "../src/export/settings.js";
 import { turnSpans } from "../src/export/spans.js";
 import { sanitizeAttributes, sanitizeContent, traceSchema } from "../src/integrations/providers/schema.js";
 import { providerSpans } from "../src/integrations/providers/spans.js";
 import type { TraceContext } from "../src/integrations/providers/types.js";
 import { parseDsn, sendSpans } from "../src/sentry.js";
 import type { ThreadInfo } from "../src/thread.js";
-import { attr, DSN, History } from "./helpers.js";
+import { attr, DSN, History, SECRETS } from "./helpers.js";
 import type { OtlpSpan } from "../src/core/otlp.js";
 
 const THREAD: ThreadInfo = {
@@ -347,6 +349,18 @@ describe("thread details", () => {
     }
   });
 
+  it("sends the environment provider and workspace kind on every span of the turn", () => {
+    const history = new History();
+    history.turn();
+    const thread = { ...THREAD, environmentProviderId: "git-worktree", workspaceKind: "managed-worktree" };
+    const spans = spansFor(oneTurn(history, false), false, null, thread);
+    for (const span of spans) {
+      expect(attr(span, "bb.environment.provider"), span.name).toBe("git-worktree");
+      expect(attr(span, "bb.environment.workspace_kind"), span.name).toBe("managed-worktree");
+      if (span !== spans[0]) expect(attr(span, "bb.thread.source_id")).toBeUndefined();
+    }
+  });
+
   it("leaves them out when bb does not say", () => {
     const span = agentSpan(THREAD, false);
     expect(attr(span, "bb.thread.source_id")).toBeUndefined();
@@ -666,5 +680,135 @@ describe("sending to Sentry", () => {
     }
     const secure = parseDsn(DSN);
     expect(secure.ok && secure.warning).toBeFalsy();
+  });
+});
+
+describe("turn dimensions, rollups and agent roles without content capture", () => {
+  function turnWith(fields: Partial<Turn>): Turn {
+    const history = new History();
+    history.turn();
+    return { ...oneTurn(history, false), ...fields };
+  }
+
+  it("sends the turn's dimensions on every span only as plain identifiers", () => {
+    const spans = spansFor(turnWith({ permissionMode: "auto", initiator: "user", source: "spawn" }), false);
+    for (const span of spans) {
+      expect(attr(span, "bb.turn.status")).toBe("completed");
+      expect(attr(span, "bb.turn.initiator")).toBe("user");
+      expect(attr(span, "bb.turn.source")).toBe("spawn");
+      expect(attr(span, "bb.permission_mode")).toBe("auto");
+      expect(attr(span, "gen_ai.request.reasoning.level")).toBe("high");
+      expect(attr(span, "bb.service_tier")).toBe("default");
+      // THREAD has no origin and is not hidden.
+      expect(attr(span, "bb.thread.origin")).toBeUndefined();
+      expect(attr(span, "bb.thread.hidden")).toBeUndefined();
+    }
+  });
+
+  it("drops a dimension that is not a plain identifier, on every span", () => {
+    const free = `${SECRETS.prompt} ${SECRETS.path}`;
+    const turn = turnWith({
+      permissionMode: free,
+      initiator: free,
+      source: SECRETS.path,
+      reasoningLevel: free,
+      serviceTier: free,
+    });
+    const spans = turnSpans(turn, {
+      thread: { ...THREAD, originKind: SECRETS.path, visibility: "hidden" },
+      captureContent: false,
+      now: turn.start + 60_000,
+      trace: null,
+      usage: new Map(),
+    });
+    expect(wire(spans)).not.toContain("TEXT");
+    for (const span of spans) {
+      for (const key of [
+        "bb.turn.initiator",
+        "bb.turn.source",
+        "bb.permission_mode",
+        "gen_ai.request.reasoning.level",
+        "bb.service_tier",
+        "bb.thread.origin",
+      ]) {
+        expect(attr(span, key), `${span.name} ${key}`).toBeUndefined();
+      }
+      expect(attr(span, "bb.thread.hidden")).toBe(true);
+    }
+  });
+
+  it("sends the turn's rollups as numbers on the root span, and a fixed agent role", () => {
+    const spans = spansFor(turnWith({}), false);
+    const root = spans[0]!;
+    expect(attr(root, "bb.agent.role")).toBe("turn");
+    const rollups = root.attributes.filter((a) =>
+      /^bb\.turn\.(tool_calls|tool_errors|edits|commands|subagents|compactions|model_ms|tool_ms|wait_ms)$/.test(a.key),
+    );
+    expect(rollups).toHaveLength(9);
+    for (const a of rollups) expect(Object.keys(a.value)).toEqual(["intValue"]);
+    expect(attr(root, "bb.turn.tool_calls")).toBe(3);
+    expect(attr(root, "bb.turn.commands")).toBe(1);
+    for (const span of spans.slice(1)) {
+      expect(span.attributes.filter((a) => rollups.some((r) => r.key === a.key))).toEqual([]);
+      expect(attr(span, "bb.agent.role")).toBeUndefined();
+    }
+  });
+
+  it("names a subagent's run only by the fixed role `subagent`", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.push(
+      "item/started",
+      {
+        item: {
+          type: "toolCall",
+          id: "agent-1",
+          tool: "Agent",
+          arguments: { description: SECRETS.label, subagent_type: SECRETS.path },
+          status: "pending",
+        },
+      },
+      "turn-1",
+    );
+    history.push("turn/started", { parentToolCallId: "agent-1" }, "sub-turn");
+    history.push("turn/completed", { status: "completed" }, "sub-turn");
+    history.push(
+      "item/completed",
+      { item: { type: "toolCall", id: "agent-1", tool: "Agent", arguments: {}, status: "completed" } },
+      "turn-1",
+    );
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, false), false);
+    const roles = spans.filter((s) => s.name.startsWith("invoke_agent")).map((s) => attr(s, "bb.agent.role"));
+    expect(roles).toEqual(["turn", "subagent"]);
+    expect(wire(spans)).not.toContain("TEXT");
+  });
+});
+
+describe("bb's version on the resource", () => {
+  const reader = (answer: () => unknown) =>
+    new HostInfoReader({ sdk: { system: { version: async () => answer() } } } as never, () => 0);
+
+  it("sends bb's version and install kind as bb reports them", async () => {
+    const host = await reader(() => ({ currentVersion: "0.62.1", installKind: "desktop" })).get();
+    const body = envelope([], resourceOf({ dsn: DSN, enabled: true, captureContent: false, environment: "" }, host));
+    const resource = body.resourceSpans[0]!.resource;
+    expect(resource.attributes).toContainEqual({ key: "service.version", value: { stringValue: "0.62.1" } });
+    expect(resource.attributes).toContainEqual({ key: "bb.install_kind", value: { stringValue: "desktop" } });
+  });
+
+  it("leaves out a version or install kind that is not one, and never throws", async () => {
+    for (const answer of [
+      () => ({ currentVersion: SECRETS.path, installKind: SECRETS.title }),
+      () => ({ currentVersion: "0.62.1", installKind: SECRETS.title }),
+      () => {
+        throw new Error(SECRETS.path);
+      },
+      () => null,
+    ]) {
+      const host = await reader(answer).get();
+      expect(JSON.stringify(host)).not.toContain("TEXT");
+      expect(host.installKind).toBeNull();
+    }
   });
 });

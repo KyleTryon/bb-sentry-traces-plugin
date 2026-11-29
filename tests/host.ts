@@ -36,6 +36,8 @@ export interface Setup {
   };
   /** Fields of bb's thread record, by thread id. */
   threads?: Record<string, Record<string, unknown>>;
+  /** What `bb.sdk.system.version` answers; by default it fails, as on a bb without it. */
+  system?: () => unknown;
   /** Reading Workflows metadata fails, as with Workflows removed. */
   metadataFails?: boolean;
 }
@@ -84,6 +86,12 @@ export async function setup(options: Setup = {}) {
         },
       },
       plugins: { callRpc: rpc },
+      system: {
+        version: vi.fn(async () => {
+          if (!options.system) throw new Error("not supported");
+          return options.system();
+        }),
+      },
     },
   });
   await createPlugin({ fetch: fetchImpl, now: () => clock.now })(bb);

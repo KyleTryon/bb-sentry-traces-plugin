@@ -3,9 +3,15 @@ import { type ResourceInfo } from "../core/otlp.js";
 import { type ExportContext, type ExportSettings } from "./types.js";
 import { type SentryTarget, parseDsn } from "../sentry.js";
 import { VERSION } from "../version.js";
+import { type HostInfo } from "./host-info.js";
 
-export function resourceOf(settings: ExportSettings): ResourceInfo {
-  return { pluginVersion: VERSION, environment: settings.environment.trim() || null };
+export function resourceOf(settings: ExportSettings, host: HostInfo): ResourceInfo {
+  return {
+    pluginVersion: VERSION,
+    bbVersion: host.bbVersion,
+    installKind: host.installKind,
+    environment: settings.environment.trim() || null,
+  };
 }
 
 /** The Sentry target, or why there is none. Never includes the key in a message. */
