@@ -25,7 +25,7 @@ const HEREDOC_WORD = "<<…";
  * `cat > file`, `echo … > file`, and `tee` only write a file for the next
  * step, and `cat <<EOF | …` only hands text to the next program.
  */
-function writesFile(words: string[]): boolean {
+function writesFile(words: readonly string[]): boolean {
   const [program = ""] = words;
   if (program === "tee") return true;
   if (program === "cat" && words.includes(HEREDOC_WORD)) return true;
@@ -109,26 +109,38 @@ function shellCommands(command: string): string[][] {
 }
 
 /**
+ * The simple commands of a command line, each without its `VAR=value`
+ * prefixes. A heredoc's body is left out: it is data, not commands.
+ */
+export function simpleCommands(command: string): string[][] {
+  return shellCommands(
+    command
+      .replace(HEREDOC, `${HEREDOC_WORD}$3`)
+      .replace(UNTERMINATED_HEREDOC, `${HEREDOC_WORD}$2`),
+  )
+    .map((words) => words.filter((word) => !ASSIGNMENT.test(word)))
+    .filter((words) => words.length > 0);
+}
+
+/** Shell code rather than one program: a loop, a conditional, a function definition (`spawn() {`). */
+export function isShellCode(program: string): boolean {
+  return SHELL_KEYWORDS.has(program) || program.endsWith("()");
+}
+
+/** A command that only sets up the next one: `cd x`, `export`, `cat > file`, `tee`. */
+export function isSetup(words: readonly string[]): boolean {
+  const [program = ""] = words;
+  return !program || program.startsWith("-") || SETUP_COMMANDS.has(program) || writesFile(words);
+}
+
+/**
  * The words of the part of a command line that matters, past `cd x &&`,
  * `VAR=value`, and file setup. Empty for a shell loop or conditional.
  */
 function commandWords(command: string): string[] {
-  for (const words of shellCommands(
-    command
-      .replace(HEREDOC, `${HEREDOC_WORD}$3`)
-      .replace(UNTERMINATED_HEREDOC, `${HEREDOC_WORD}$2`),
-  )) {
-    const meaningful = words.filter((word) => !ASSIGNMENT.test(word));
-    const program = meaningful[0];
-    if (
-      !program ||
-      program.startsWith("-") ||
-      SETUP_COMMANDS.has(program) ||
-      writesFile(meaningful)
-    )
-      continue;
-    // A loop, a conditional, or a function definition (`spawn() {`) is shell code, not one program.
-    return SHELL_KEYWORDS.has(program) || program.endsWith("()") ? [] : meaningful;
+  for (const words of simpleCommands(command)) {
+    if (isSetup(words)) continue;
+    return isShellCode(words[0] ?? "") ? [] : words;
   }
   return [];
 }

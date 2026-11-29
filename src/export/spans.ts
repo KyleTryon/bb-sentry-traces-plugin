@@ -416,6 +416,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           "gen_ai.tool.call.result":
             captureContent && isTool && span.result ? recap(span.result, MAX_RESULT) : undefined,
           "process.exit.code": span.exitCode ?? undefined,
+          // A name from the list of known programs, or `other`: never the command line.
+          "bb.command.program": span.kind === "command" ? span.program?.name : undefined,
+          "bb.command.category": span.kind === "command" ? span.program?.category : undefined,
           "bb.span.detail": captureContent && span.detail ? scrub(span.detail, 300) : undefined,
         },
         error,

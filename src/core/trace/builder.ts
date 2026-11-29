@@ -59,6 +59,7 @@ import {
   type TraceBuilderOptions,
   type TraceEvent,
 } from "./types.js";
+import { programTable, type ProgramTable } from "./programs.js";
 import { scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
 import { record, text, type Json } from "../text.js";
@@ -130,6 +131,7 @@ export class TraceBuilder {
   lastSeq = 0;
   private readonly content: boolean;
   private readonly indexOffset: number;
+  private readonly programs: ProgramTable;
   /** When the thread's latest event happened. */
   private lastEventAt = 0;
   private readonly turns = new Map<string, TurnState>();
@@ -176,6 +178,7 @@ export class TraceBuilder {
   constructor(options: TraceBuilderOptions) {
     this.content = options.content;
     this.indexOffset = options.indexOffset ?? 0;
+    this.programs = options.programs ?? programTable(null);
   }
 
   /** The top-level turn that is running as of the last event applied, if any. */
@@ -507,6 +510,7 @@ export class TraceBuilder {
       agent: null,
       callEnd: null,
       exitCode: null,
+      program: null,
       errorType: null,
       error: null,
       args: null,
@@ -620,6 +624,7 @@ export class TraceBuilder {
     const finished = event.type !== "item/started" && event.type !== "item/delegation/progress";
     const existing = this.spans.get(id);
     if (existing) {
+      if (type === "commandExecution" && existing.kind === "command") this.renameCommand(existing, item);
       if (!finished) return;
       this.noteCallEnd(existing, event);
       // Its call returned while its agent works on: the agent runs in the background.
@@ -627,7 +632,7 @@ export class TraceBuilder {
       else this.finish(existing, item, event);
       return;
     }
-    const description = describe(item, this.content);
+    const description = describe(item, this.content, this.programs);
     if (parentToolCallId) this.via.set(id, parentToolCallId);
     const span: Span = {
       ...this.blankSpan(id, event.seq),
@@ -647,6 +652,22 @@ export class TraceBuilder {
       this.noteCallEnd(span, event);
       this.finish(span, item, event);
     }
+  }
+
+  /**
+   * Takes a command's line from a later event of its row. Some agents, such as
+   * OpenCode over ACP, start a command with a placeholder and send its command
+   * line once it is known.
+   */
+  private renameCommand(span: Span, item: Json): void {
+    const command = item['command'];
+    if (Array.isArray(command) ? command.length === 0 : !text(command).trim()) return;
+    const { program, name, detail, args } = describe(item, this.content, this.programs);
+    span.program = program;
+    if (!this.content) return;
+    span.name = name;
+    span.detail = detail;
+    span.args = args;
   }
 
   /** Something ran under the call `id`, so that call handed work to another agent. */

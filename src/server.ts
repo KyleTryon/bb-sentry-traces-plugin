@@ -12,6 +12,7 @@ import { CLI_NAME, registerCli } from "./cli.js";
 import { Exporter } from "./export/exporter.js";
 import { sends } from "./export/settings.js";
 import { type ExportSettings } from "./export/types.js";
+import { invalidPrograms, programsMessage } from "./core/trace/programs.js";
 import { registerProviderRpc } from "./integrations/providers/rpc.js";
 import { parseDsn, type Fetch } from "./sentry.js";
 import { toThreadInfo } from "./thread.js";
@@ -40,6 +41,26 @@ function maxLength(max: number, message: string): StandardSchemaV1<string, strin
     },
   };
 }
+
+/** Settings above this many characters are refused. */
+const MAX_PROGRAMS_SETTING = 4_000;
+
+/** The extra program names: plain names, each with an optional `:category`. */
+const programList: StandardSchemaV1<string, string> = {
+  "~standard": {
+    version: 1,
+    vendor: "bb-sentry-traces",
+    validate: (value) => {
+      if (typeof value !== "string") return { issues: [{ message: "Expected text" }] };
+      if (value.length > MAX_PROGRAMS_SETTING) {
+        return { issues: [{ message: `Use at most ${MAX_PROGRAMS_SETTING} characters` }] };
+      }
+      const invalid = invalidPrograms(value);
+      if (invalid.length === 0) return { value };
+      return { issues: [{ message: programsMessage(invalid) }] };
+    },
+  },
+};
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -78,6 +99,14 @@ export function createPlugin(options: PluginOptions = {}) {
         default: "",
         experimental_schema: maxLength(64, "Use at most 64 characters"),
       },
+      commandPrograms: {
+        type: "string",
+        label:
+          "More program names to report on shell commands, comma or space separated, " +
+          "such as deploy-tool or deploy-tool:deploy",
+        default: "",
+        experimental_schema: programList,
+      },
     });
 
     const readSettings = async (): Promise<ExportSettings> => {
@@ -87,6 +116,7 @@ export function createPlugin(options: PluginOptions = {}) {
         enabled: values['enabled'],
         captureContent: values['captureContent'],
         environment: values['environment'],
+        commandPrograms: values['commandPrograms'],
       };
     };
 

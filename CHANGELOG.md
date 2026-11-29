@@ -11,6 +11,18 @@ All notable changes to this plugin are listed here. Versions follow
   (`bb.environment.provider`) and the workspace kind
   (`bb.environment.workspace_kind`). They are ids and enums only, and are left
   out on a bb that does not report them.
+- Command spans carry `bb.command.program` and `bb.command.category`: the
+  program a shell command ran (`git`, `npm`, `pytest`) and its category
+  (`vcs`, `package`, `test`, and so on), read from the command line past
+  setup, assignments and wrappers such as `npx` or `uv run`. With
+  `captureContent` off only a name on the built-in list of well-known
+  programs is sent, and `other` for anything else; nothing else of the
+  command line is kept.
+- New `commandPrograms` setting: program names to add to that list, each
+  optionally with its own category (`deploy-tool:deploy`). Names that are not
+  plain identifiers are refused.
+- OpenCode commands, which start with a placeholder and send their command
+  line in a later event, are now named after that command line.
 
 ## 0.1.0
 

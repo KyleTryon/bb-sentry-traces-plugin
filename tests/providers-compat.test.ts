@@ -318,6 +318,41 @@ describe("unwrapCommand", () => {
   });
 });
 
+describe("command programs by shape", () => {
+  it("takes OpenCode's command line from the event after its placeholder", () => {
+    // OpenCode over ACP starts a command as `shell` and sends its line in a second `item/started`.
+    const row = { type: "commandExecution", id: "i1", cwd: "/example/dir" };
+    const rows = events([
+      ...opening("example-model"),
+      [1_000, "item/started", { item: { ...row, command: "shell", status: "pending" } }, "t1"],
+      [1_050, "item/started", { item: { ...row, command: "git log --oneline -5", status: "pending" } }, "t1"],
+      [1_100, "item/completed", { item: { ...row, command: "git log --oneline -5", status: "completed", exitCode: 0 } }, "t1"],
+      [2_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+    expect(spanById(only(fold(rows, false), "turn"), "i1")).toMatchObject({
+      name: "shell",
+      args: null,
+      program: { name: "git", category: "vcs" },
+    });
+    expect(spanById(only(fold(rows, true), "turn"), "i1")).toMatchObject({
+      name: "git",
+      args: "git log --oneline -5",
+      program: { name: "git", category: "vcs" },
+    });
+  });
+
+  it("keeps the program when a later event has no command line", () => {
+    const row = { type: "commandExecution", id: "i1" };
+    const rows = events([
+      ...opening("example-model"),
+      [1_000, "item/started", { item: { ...row, command: ["/bin/zsh", "-lc", "npm test"], status: "pending" } }, "t1"],
+      [1_100, "item/completed", { item: { ...row, status: "completed", exitCode: 0 } }, "t1"],
+      [2_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+    expect(spanById(only(fold(rows, false), "turn"), "i1").program).toEqual({ name: "npm", category: "package" });
+  });
+});
+
 describe("token usage conventions", () => {
   const raw = (value: Record<string, number>): RawUsage => parseRawUsage(value)!;
   // Real totals: Claude Code leaves its cache out of input, Codex counts it in.
