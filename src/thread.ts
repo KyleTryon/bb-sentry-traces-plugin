@@ -7,6 +7,8 @@ export interface ThreadInfo {
   projectId: string | null;
   providerId: string | null;
   parentThreadId: string | null;
+  /** The thread this one was forked from. */
+  sourceThreadId: string | null;
   /** The thread whose life this one is tied to, such as a workflow's origin thread. */
   lifecycleOwnerThreadId: string | null;
   /** How the thread came to be: by the user, a plugin, a fork, and so on. */
@@ -16,11 +18,19 @@ export interface ThreadInfo {
   environmentId: string | null;
   hostId: string | null;
   isWorktree: boolean | null;
+  /** The environment provider's id, such as a local checkout or a container. Not yet checked as a name. */
+  environmentProviderId: string | null;
+  /** `managed-worktree`, `unmanaged-worktree` or `other`. Not yet checked as a name. */
+  workspaceKind: string | null;
   /** bb names branches after the thread's title, so this is content. */
   branch: string | null;
 }
 
-/** Reads a bb thread, as an event or the SDK gives it, into what the exporter keeps. */
+/**
+ * Reads a bb thread, as an event or the SDK gives it, into what the exporter
+ * keeps. Older bb and thread events may lack any field but `id`, so each one
+ * is read defensively and missing ones are null.
+ */
 export function toThreadInfo(thread: { id: string } & Json): ThreadInfo {
   const optional = (value: unknown) => text(value) || null;
   return {
@@ -29,6 +39,7 @@ export function toThreadInfo(thread: { id: string } & Json): ThreadInfo {
     projectId: optional(thread['projectId']),
     providerId: optional(thread['providerId']),
     parentThreadId: optional(thread['parentThreadId']),
+    sourceThreadId: optional(thread['sourceThreadId']),
     lifecycleOwnerThreadId: optional(thread['lifecycleOwnerThreadId']),
     originKind: optional(thread['originKind']),
     originPluginId: optional(thread['originPluginId']),
@@ -36,6 +47,8 @@ export function toThreadInfo(thread: { id: string } & Json): ThreadInfo {
     environmentId: optional(thread['environmentId']),
     hostId: optional(thread['environmentHostId']),
     isWorktree: typeof thread['environmentIsWorktree'] === "boolean" ? thread['environmentIsWorktree'] : null,
+    environmentProviderId: optional(thread['environmentProviderId']),
+    workspaceKind: optional(thread['environmentWorkspaceDisplayKind']),
     branch: optional(thread['environmentBranchName']),
   };
 }

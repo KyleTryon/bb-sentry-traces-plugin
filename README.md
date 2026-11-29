@@ -79,8 +79,10 @@ Each turn's `invoke_agent` span also says where and how it ran:
 | Attribute | Meaning |
 | --- | --- |
 | `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. `bb.environment.branch` needs `captureContent`, because bb names branches after the thread's title. |
+| `bb.environment.provider`, `bb.environment.workspace_kind` | The environment provider's id (a local checkout, a container, a cloud or custom provider; `custom` when the id is not a plain identifier), and the workspace kind: `managed-worktree`, `unmanaged-worktree` or `other`. |
 | `bb.thread.parent_id`, `bb.thread.owner_id` | The parent thread, and the thread this one's life is tied to. |
 | `bb.thread.origin`, `bb.thread.origin_plugin`, `bb.thread.hidden` | How the thread came to be. |
+| `bb.thread.source_id` | The thread a fork came from. |
 | `bb.turn.initiator`, `bb.turn.source`, `bb.turn.sender` | Who started the turn (`user`, `agent`, `system`), how, and from which thread. |
 | `bb.permission_mode` | The permission mode the turn ran with. |
 | `gen_ai.response.model`, `bb.model_fallback.reason` | The model that answered: the requested one, or the one the provider fell back to mid-turn. |

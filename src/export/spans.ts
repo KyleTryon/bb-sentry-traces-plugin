@@ -21,7 +21,7 @@ import {
 import { sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, oneLine } from "../core/text.js";
+import { errorCode, identifier, oneLine } from "../core/text.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
   MAX_ARGS,
@@ -297,10 +297,17 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "bb.thread.parent_id": thread.parentThreadId,
         "bb.thread.owner_id": thread.lifecycleOwnerThreadId,
         "bb.thread.origin": thread.originKind,
+        "bb.thread.source_id": thread.sourceThreadId,
         "bb.thread.origin_plugin": thread.originPluginId,
         "bb.thread.hidden": thread.visibility === "hidden" ? true : undefined,
         "bb.environment.id": thread.environmentId,
         "bb.environment.worktree": thread.isWorktree ?? undefined,
+        // Ids and enums only: a provider id or workspace kind that is not a
+        // plain identifier could be anything, so it is not sent as written.
+        "bb.environment.provider": thread.environmentProviderId
+          ? (identifier(thread.environmentProviderId) ?? "custom")
+          : undefined,
+        "bb.environment.workspace_kind": identifier(thread.workspaceKind) ?? undefined,
         "bb.host.id": thread.hostId,
         // bb names a branch after the thread's title, which comes from the prompt.
         "bb.environment.branch":

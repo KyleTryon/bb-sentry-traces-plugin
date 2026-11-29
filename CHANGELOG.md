@@ -6,6 +6,12 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- Each turn's `invoke_agent` span says which thread a fork came from
+  (`bb.thread.source_id`), the environment provider's id
+  (`bb.environment.provider`) and the workspace kind
+  (`bb.environment.workspace_kind`). They are ids and enums only, and are left
+  out on a bb that does not report them.
+
 ## 0.1.0
 
 First public release.

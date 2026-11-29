@@ -11,6 +11,7 @@ import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans 
 import { syntheticSpans } from "../src/synthetic.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { parseRawUsage, toSentryUsage, usageDelta } from "../src/core/usage.js";
+import { toThreadInfo } from "../src/thread.js";
 import { VERSION } from "../src/version.js";
 import { DSN, fakeFetch, History, SECRETS } from "./helpers.js";
 
@@ -37,6 +38,32 @@ describe("version", () => {
   it("has release notes in CHANGELOG.md", () => {
     const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
     expect(changelog.split("\n")).toContain(`## ${VERSION}`);
+  });
+});
+
+describe("toThreadInfo", () => {
+  it("reads the fork source, environment provider and workspace kind when bb has them", () => {
+    const info = toThreadInfo({
+      id: "thr_1",
+      sourceThreadId: "thr_source",
+      environmentProviderId: "git-worktree",
+      environmentWorkspaceDisplayKind: "unmanaged-worktree",
+    });
+    expect(info.sourceThreadId).toBe("thr_source");
+    expect(info.environmentProviderId).toBe("git-worktree");
+    expect(info.workspaceKind).toBe("unmanaged-worktree");
+  });
+
+  it("leaves them null on an older bb, or when they are not strings", () => {
+    for (const thread of [
+      { id: "thr_1" },
+      { id: "thr_1", sourceThreadId: null, environmentProviderId: 7, environmentWorkspaceDisplayKind: {} },
+    ]) {
+      const info = toThreadInfo(thread);
+      expect(info.sourceThreadId).toBeNull();
+      expect(info.environmentProviderId).toBeNull();
+      expect(info.workspaceKind).toBeNull();
+    }
   });
 });
 
