@@ -335,7 +335,7 @@ describe("thread details", () => {
         {
           ...THREAD,
           environmentProviderId: "/Users/x/secret/provider",
-          workspaceKind: "Kyle's secret workspace",
+          workspaceKind: "my secret workspace",
         },
         content,
       );
