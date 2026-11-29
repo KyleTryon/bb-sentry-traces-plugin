@@ -14,7 +14,9 @@ import {
   parseRawUsage,
   readContextWindow,
   readCost,
+  readTotal,
   toSentryUsage,
+  usageDelta,
   type RawUsage,
 } from "../src/core/usage.js";
 import { genAiProvider, modelName, turnSpans, type TurnUsage } from "../src/export/spans.js";
@@ -380,6 +382,34 @@ describe("token usage conventions", () => {
     }
   });
 
+  it("reads the latest report beside the running total, as Claude Code and Codex send them", () => {
+    // Claude Code: `last` is the latest result's usage, `total` bb's sum of them since the session started.
+    const claudeEvent = {
+      providerThreadId: "p",
+      tokenUsage: {
+        total: { totalTokens: 4_146_177, inputTokens: 88, cachedInputTokens: 4_118_807, cacheReadInputTokens: 3_994_245, cacheWriteInputTokens: 124_562, outputTokens: 27_282, reasoningOutputTokens: 0 },
+        last: { totalTokens: 672_080, inputTokens: 12, cachedInputTokens: 667_530, cacheReadInputTokens: 657_194, cacheWriteInputTokens: 10_336, outputTokens: 4_538, reasoningOutputTokens: 0 },
+        modelContextWindow: 1_000_000,
+        promptCacheTtlMs: 3_600_000,
+      },
+    };
+    const total = readTotal(claudeEvent)!;
+    expect(total.latest).toBe(672_080);
+    // bb restarted, and the session counted one result from 0 again.
+    const restarted = readTotal({ tokenUsage: { total: claudeEvent.tokenUsage.last, last: claudeEvent.tokenUsage.last } })!;
+    expect(usageDelta(restarted, total)).toMatchObject({ inputTokens: 12, outputTokens: 4_538 });
+    // Codex: `last` is the latest request; its input holds the cache.
+    const codexEvent = {
+      tokenUsage: {
+        total: { totalTokens: 7_159_526, inputTokens: 7_145_075, cachedInputTokens: 6_946_816, cacheReadInputTokens: 6_946_816, cacheWriteInputTokens: 0, outputTokens: 14_451, reasoningOutputTokens: 2_924 },
+        last: { totalTokens: 146_880, inputTokens: 146_616, cachedInputTokens: 144_768, cacheReadInputTokens: 144_768, cacheWriteInputTokens: 0, outputTokens: 264, reasoningOutputTokens: 0 },
+        modelContextWindow: 475_000,
+      },
+    };
+    const before = readTotal({ tokenUsage: { total: { ...codexEvent.tokenUsage.total, totalTokens: 7_012_646, inputTokens: 6_998_459, cachedInputTokens: 6_802_048, cacheReadInputTokens: 6_802_048, outputTokens: 14_187 } } })!;
+    expect(usageDelta(readTotal(codexEvent)!, before)).toMatchObject({ totalTokens: 146_880, outputTokens: 264 });
+  });
+
   it("keeps Codex's input, which already holds its cache and reasoning", () => {
     for (const providerId of ["codex", null]) {
       expect(toSentryUsage(codex, providerId)).toEqual({
@@ -411,6 +441,17 @@ describe("token usage conventions", () => {
 });
 
 describe("ACP cost", () => {
+  it("finds no tokens or cost on Grok's and Antigravity's context window updates", () => {
+    // All acp-grok and acp-agy threads report only how full the context window is.
+    for (const update of [
+      { providerThreadId: "p", contextWindowUsage: { usedTokens: 162_566, modelContextWindow: 256_000, estimated: false } },
+      { providerThreadId: "p", contextWindowUsage: { usedTokens: 81_146, modelContextWindow: 1_048_576, estimated: false } },
+    ]) {
+      expect(readCost(update)).toBeNull();
+      expect(readTotal(update)).toBeNull();
+    }
+  });
+
   it("reads OpenCode's running cost in USD only", () => {
     const update = (cost: unknown) => ({ contextWindowUsage: { usedTokens: 81_191, modelContextWindow: 1_048_576, estimated: false, cost } });
     expect(readCost(update({ amount: 0.42, currency: "USD" }))).toBe(0.42);
@@ -418,7 +459,8 @@ describe("ACP cost", () => {
     expect(readCost(update(undefined))).toBeNull();
     expect(costDelta(0.5, 0.2)).toBeCloseTo(0.3);
     expect(costDelta(0.5, null)).toBe(0.5);
-    expect(costDelta(0.1, 0.5)).toBeNull();
+    // Went backwards: a new session counts from 0 again.
+    expect(costDelta(0.1, 0.5)).toBe(0.1);
   });
 
   it("sends a provider's cost only where there are no tokens", () => {
@@ -494,6 +536,59 @@ describe("model and vendor names", () => {
     ["pi", null, "pi"],
   ])("names %s's %s as %s", (providerId, model, vendor) => {
     expect(genAiProvider(providerId, model)).toBe(vendor);
+  });
+
+  it("gives a turn bb starts without a prompt the model the thread last ran", () => {
+    // Claude Code woken by its background agent finishing: no request, no accepted input.
+    const rows = events([
+      ...opening("claude-opus-5-5"),
+      [1_000, "turn/completed", { status: "completed" }, "t1"],
+      [5_000, "turn/started", { providerThreadId: "p" }, "t2"],
+      [6_000, "turn/completed", { status: "completed" }, "t2"],
+    ]);
+    const turns = fold(rows);
+    expect(turns.map((turn) => [turn.model, turn.modelSource])).toEqual([
+      ["claude-opus-5-5", "request"],
+      ["claude-opus-5-5", "inherited"],
+    ]);
+    // A fold that starts after the prompt takes the model it was handed.
+    const later = new TraceBuilder({ content: false, model: "claude-opus-5-5" });
+    later.apply(rows.slice(4));
+    expect(only(later.snapshot(T0 + 10_000_000), "turn").model).toBe("claude-opus-5-5");
+  });
+
+  it("lets the model Claude Code reports replace an inherited one, never a requested one", () => {
+    const snapshot = (model: string) => ({ providerThreadId: "p", contextWindowUsage: { usedTokens: 1, snapshot: { model } } });
+    const rows = events([
+      ...opening("claude-opus-5-5"),
+      [500, "thread/contextWindowUsage/updated", snapshot("claude-sonnet-5-5"), "t1"],
+      [1_000, "turn/completed", { status: "completed" }, "t1"],
+      [5_000, "turn/started", { providerThreadId: "p" }, "t2"],
+      [5_500, "thread/contextWindowUsage/updated", snapshot("claude-haiku-5-5"), "t2"],
+      [6_000, "turn/completed", { status: "completed" }, "t2"],
+    ]);
+    const [requested, woken] = fold(rows);
+    expect([requested?.model, requested?.modelSource]).toEqual(["claude-opus-5-5", "request"]);
+    expect([woken?.model, woken?.modelSource]).toEqual(["claude-haiku-5-5", "reported"]);
+  });
+
+  it("takes the model Claude Code names in its context snapshot when no prompt named one", () => {
+    const rows = events([
+      [0, "turn/started", { providerThreadId: "p" }, "t1"],
+      [100, "thread/contextWindowUsage/updated", { providerThreadId: "p", contextWindowUsage: { usedTokens: 50_000, modelContextWindow: 1_000_000, estimated: false, snapshot: { model: "claude-opus-5-5[1m]", usedTokens: 50_000, contextWindowTokens: 1_000_000 } } }, "t1"],
+      [1_000, "turn/completed", { status: "completed" }, "t1"],
+      [2_000, "turn/started", { providerThreadId: "p" }, "t2"],
+      [2_100, "thread/contextWindowUsage/updated", { providerThreadId: "p", contextWindowUsage: { usedTokens: 1, snapshot: { model: "not a model, a sentence" } } }, "t2"],
+      [3_000, "turn/completed", { status: "completed" }, "t2"],
+    ]);
+    const [first, second] = fold(rows);
+    expect(first?.model).toBe("claude-opus-5-5[1m]");
+    expect(first?.modelSource).toBe("reported");
+    // Sent without the context window suffix, as pricing tables name it.
+    const chat = named(otlp(first!, "claude-code", new Map([["t1", { usage: null, turns: 1, costUsd: 0.01 }]])), "chat claude-opus-5-5");
+    expect(attr(chat, "gen_ai.request.model")).toBe("claude-opus-5-5");
+    // Free text is never taken for a model: the thread's model stays.
+    expect(second?.model).toBe("claude-opus-5-5[1m]");
   });
 
   it("drops a context window suffix from the model id", () => {

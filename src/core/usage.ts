@@ -24,6 +24,11 @@ export interface RawUsage {
   cacheWriteInputTokens: number | null;
   outputTokens: number;
   reasoningOutputTokens: number;
+  /**
+   * The size of the provider's latest report (`tokenUsage.last`), which the
+   * total already counts. Tells a total that started over from one that grew.
+   */
+  latest?: number;
 }
 
 /** Usage in Sentry's convention: the cache and reasoning counts are subsets. */
@@ -42,8 +47,15 @@ function count(value: unknown): number | null {
 
 /** Reads `tokenUsage.total` from a `thread/tokenUsage/updated` event's data. */
 export function readTotal(data: unknown): RawUsage | null {
-  const total = record(record(record(data)['tokenUsage'])['total']);
-  return parseRawUsage(total);
+  const tokenUsage = record(record(data)['tokenUsage']);
+  const total = parseRawUsage(record(tokenUsage['total']));
+  const last = parseRawUsage(record(tokenUsage['last']));
+  return total && last ? { ...total, latest: sizeOf(last) } : total;
+}
+
+/** Every token a usage counts, the same way whatever the provider's convention. */
+function sizeOf(usage: RawUsage): number {
+  return usage.inputTokens + usage.cachedInputTokens + usage.outputTokens;
 }
 
 export function parseRawUsage(value: Json): RawUsage | null {
@@ -63,11 +75,15 @@ export function parseRawUsage(value: Json): RawUsage | null {
 }
 
 /**
- * What was used between two totals. Null when the total went backwards (the
- * provider started a new count), since then the difference means nothing.
+ * What was used between two totals. A provider's total can start over: bb
+ * keeps Claude Code's in memory per session, so it starts again at 0 when bb
+ * or the session restarts. A total that went backwards, or grew by less than
+ * the latest report it counts, started over after `previous` was read, so all
+ * of it is new; what was used between that read and the restart is lost.
  */
-export function usageDelta(current: RawUsage, previous: RawUsage | null): RawUsage | null {
-  if (!previous) return current;
+export function usageDelta(current: RawUsage, previous: RawUsage | null): RawUsage {
+  const { latest: _latest, ...now } = current;
+  if (!previous) return now;
   const sub = (a: number, b: number) => a - b;
   // A split the earlier total did not have is unknown for this stretch, not all new.
   const optional = (a: number | null, b: number | null) =>
@@ -82,7 +98,17 @@ export function usageDelta(current: RawUsage, previous: RawUsage | null): RawUsa
     reasoningOutputTokens: sub(current.reasoningOutputTokens, previous.reasoningOutputTokens),
   };
   const values = Object.values(delta).filter((value): value is number => value !== null);
-  return values.some((value) => value < 0) ? null : delta;
+  const changed = values.some((value) => value !== 0);
+  const wentBack = values.some((value) => value < 0);
+  // Every bb provider builds its total as the sum of its reports, so a total
+  // that grew by less than its latest report started over. A provider whose
+  // "latest report" is the whole total cannot tell that apart, and must never
+  // be charged the whole total again: an earlier total that was all one
+  // report does not count as evidence.
+  const earlierSummed = previous.latest === undefined || previous.latest < sizeOf(previous);
+  const grewTooLittle =
+    changed && earlierSummed && current.latest !== undefined && sizeOf(delta) < current.latest;
+  return wentBack || grewTooLittle ? now : delta;
 }
 
 export function isEmptyUsage(usage: RawUsage): boolean {
@@ -208,6 +234,19 @@ export function readContextWindow(data: unknown): ContextWindow | null {
   return usedTokens === null && windowTokens === null ? null : { usedTokens, windowTokens };
 }
 
+/** A model id as providers write one: `claude-opus-5-5[1m]`, `zai-coding-plan/glm-5.4`. */
+const MODEL_ID = /^[\w.:@/[\]-]{1,100}$/;
+
+/**
+ * The model a context window reading names, as Claude Code's snapshot does.
+ * Only a model id passes: anything else may be free text.
+ */
+export function readContextModel(data: unknown): string | null {
+  const snapshot = record(record(record(data)['contextWindowUsage'])['snapshot']);
+  const model = text(snapshot['model']).trim();
+  return MODEL_ID.test(model) ? model : null;
+}
+
 /** A newer reading over an older one; a number the newer one lacks stays. */
 export function mergeContext(previous: ContextWindow | null, next: ContextWindow | null): ContextWindow | null {
   if (!next) return previous;
@@ -242,12 +281,13 @@ export function contextAttributes(context: ContextWindow | null): Record<string,
 }
 
 /**
- * The cost between two running costs. Null when it went backwards (the agent
- * started a new session), since then the difference means nothing.
+ * The cost between two running costs. One that went backwards started over
+ * (the agent started a new session) after `previous` was read, so all of it
+ * is new.
  */
-export function costDelta(current: number, previous: number | null): number | null {
+export function costDelta(current: number, previous: number | null): number {
   if (previous === null) return current;
-  return current >= previous ? current - previous : null;
+  return current >= previous ? current - previous : current;
 }
 
 /**

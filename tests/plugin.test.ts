@@ -180,6 +180,41 @@ describe("exporting a thread", () => {
     expect(inputs).toEqual([10_100, 200]);
   });
 
+  it("charges a turn with all of a total that started over", async () => {
+    const { history, emit, spans } = await setup();
+    await emit("thread.active");
+    history.turn();
+    history.usage(CLAUDE_TOTAL);
+    await emit("thread.idle");
+    // bb restarted: the session's total counts from 0 again.
+    history.turn();
+    history.usage({ ...CLAUDE_TOTAL, totalTokens: 1_700, inputTokens: 20, cachedInputTokens: 1_500, cacheReadInputTokens: 1_400, cacheWriteInputTokens: 100, outputTokens: 180 });
+    await emit("thread.idle");
+
+    const inputs = spans()
+      .map((span) => attr(span, "gen_ai.usage.input_tokens"))
+      .filter((value) => value !== undefined);
+    expect(inputs).toEqual([10_100, 1_520]);
+  });
+
+  it("prices a turn bb starts without a prompt with the thread's model, across exports", async () => {
+    const { history, emit, spans } = await setup();
+    await emit("thread.active");
+    history.turn({ model: "claude-opus-5-5" });
+    history.usage(CLAUDE_TOTAL);
+    await emit("thread.idle");
+    // The agent wakes when its background work finishes: no request of its own.
+    history.wait(60_000).start("turn-woken");
+    history.item("turn-woken", { type: "agentMessage", id: "woken-m1", text: SECRETS.reply }, 600);
+    history.complete("turn-woken");
+    history.usage({ ...CLAUDE_TOTAL, totalTokens: 12_000, cachedInputTokens: 10_900, cacheReadInputTokens: 9_900, outputTokens: 1_000 });
+    await emit("thread.idle");
+
+    const usageSpans = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") !== undefined);
+    expect(usageSpans.map((span) => attr(span, "gen_ai.request.model"))).toEqual(["claude-opus-5-5", "claude-opus-5-5"]);
+    expect(usageSpans.map((span) => attr(span, "bb.turn.id"))).toEqual(["turn-1", "turn-woken"]);
+  });
+
   it("does not charge a first exported turn with the history of an older thread", async () => {
     const { history, emit, spans } = await setup();
     history.turn();
@@ -1002,6 +1037,39 @@ describe("bb details", () => {
     const agent = must(stored()[0], "agent span");
     expect(attr(agent, "bb.context.used")).toBe(50_000);
     expect(attr(agent, "gen_ai.context.utilization")).toBe(0.25);
+  });
+
+  it("takes the model a late reading names for a turn without a prompt, never over a requested one", async () => {
+    const { history, clock, emit, spans } = await setup();
+    const reading = (turnId: string, model: string) => () =>
+      history.push(
+        "thread/contextWindowUsage/updated",
+        { contextWindowUsage: { snapshot: { model, usedTokens: 50_000, contextWindowTokens: 200_000 } } },
+        turnId,
+      );
+    history.request("req-1", SECRETS.prompt, "claude-opus-5-5").start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
+    history.complete("turn-1");
+    history.usage(CLAUDE_TOTAL);
+    // A reading naming another model does not replace the one the prompt asked for.
+    history.later(reading("turn-1", "claude-sonnet-5-5"));
+    clock.now = history.now;
+    await emit("thread.idle");
+
+    // Woken without a prompt: the inherited model is a guess, the late reading says what ran.
+    history.wait(60_000).start("turn-2");
+    history.item("turn-2", { type: "agentMessage", id: "m2", text: SECRETS.reply });
+    history.complete("turn-2");
+    history.usage({ ...CLAUDE_TOTAL, totalTokens: 12_000, cachedInputTokens: 10_900, cacheReadInputTokens: 9_900, outputTokens: 1_000 });
+    history.later(reading("turn-2", "claude-haiku-5-5"));
+    clock.now = history.now;
+    await emit("thread.idle");
+
+    const usageSpans = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") !== undefined);
+    expect(usageSpans.map((span) => [attr(span, "bb.turn.id"), attr(span, "gen_ai.request.model")])).toEqual([
+      ["turn-1", "claude-opus-5-5"],
+      ["turn-2", "claude-haiku-5-5"],
+    ]);
   });
 
   it("takes no late reading of another turn, nor waits for a turn long over", async () => {

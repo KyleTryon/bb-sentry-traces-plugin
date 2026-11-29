@@ -130,6 +130,12 @@ export interface Turn {
   sender: string | null;
   /** The model the turn was requested with, as bb recorded it. */
   model: string | null;
+  /**
+   * Where `model` came from: the turn's prompt, the provider's own report, or
+   * the thread's last model for a turn bb started without a prompt. A report
+   * replaces an inherited model, never a requested one.
+   */
+  modelSource: ModelSource | null;
   reasoningLevel: string | null;
   serviceTier: string | null;
   permissionMode: string | null;
@@ -178,6 +184,21 @@ export interface TraceBuilderOptions {
   indexOffset?: number;
   /** Programs a command may be named after without content. The defaults when absent. */
   programs?: ProgramTable;
+  /**
+   * The model of the thread's latest turn before the first event this builder
+   * will see, for a turn bb starts without a prompt of its own.
+   */
+  model?: string | null;
+}
+
+export type ModelSource = "request" | "reported" | "inherited";
+
+/** A model the provider reported for a turn, over the one it had unless that was requested. */
+export function reportModel(turn: Pick<Turn, "model" | "modelSource">, model: string | null): boolean {
+  if (!model || turn.modelSource === "request") return false;
+  turn.model = model;
+  turn.modelSource = "reported";
+  return true;
 }
 
 /** Per-field caps for captured content, in characters. */

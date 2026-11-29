@@ -58,12 +58,13 @@ import {
   type Turn,
   type TraceBuilderOptions,
   type TraceEvent,
+  reportModel,
 } from "./types.js";
 import { programTable, type ProgramTable } from "./programs.js";
 import { scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
 import { record, text, type Json } from "../text.js";
-import { mergeContext, readContextWindow } from "../usage.js";
+import { mergeContext, readContextModel, readContextWindow } from "../usage.js";
 
 // Shorter startups are just the provider's own latency.
 const MIN_STARTUP_MS = 300;
@@ -175,11 +176,18 @@ export class TraceBuilder {
    * turns. One may run beside the real turns, so it is never closed by them.
    */
   private readonly detached = new Set<string>();
+  /**
+   * The model the thread last ran: a turn bb starts without a prompt (an
+   * agent woken by its background work finishing) runs on it, and its usage
+   * is only priced with a model.
+   */
+  private lastModel: string | null;
 
   constructor(options: TraceBuilderOptions) {
     this.content = options.content;
     this.indexOffset = options.indexOffset ?? 0;
     this.programs = options.programs ?? programTable(null);
+    this.lastModel = options.model ?? null;
   }
 
   /** The top-level turn that is running as of the last event applied, if any. */
@@ -375,7 +383,11 @@ export class TraceBuilder {
       }
       case "thread/contextWindowUsage/updated": {
         const turn = this.turnFor(turnId);
-        if (turn) turn.context = mergeContext(turn.context, readContextWindow(data));
+        if (!turn) return;
+        turn.context = mergeContext(turn.context, readContextWindow(data));
+        // Claude Code names the model it ran in its context snapshot.
+        const model = readContextModel(data);
+        if (reportModel(turn, model)) this.lastModel = model;
         return;
       }
     }
@@ -414,7 +426,8 @@ export class TraceBuilder {
       id: turnId,
       index: this.indexOffset + this.turns.size + 1,
       sender: null,
-      model: null,
+      model: this.lastModel,
+      modelSource: this.lastModel ? "inherited" : null,
       reasoningLevel: null,
       serviceTier: null,
       permissionMode: null,
@@ -461,7 +474,11 @@ export class TraceBuilder {
     request.matched = true;
     turn.input = request.input;
     turn.sender = request.sender;
-    turn.model = request.model;
+    if (request.model) {
+      turn.model = request.model;
+      turn.modelSource = "request";
+      this.lastModel = request.model;
+    }
     turn.reasoningLevel = request.reasoningLevel;
     turn.serviceTier = request.serviceTier;
     turn.permissionMode = request.permissionMode;

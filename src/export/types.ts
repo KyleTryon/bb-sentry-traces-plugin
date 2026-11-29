@@ -29,6 +29,8 @@ export interface ThreadState {
   resumeSeq: number;
   /** How many top-level turns started at or before `resumeSeq`. */
   turnsBefore: number;
+  /** The model of the latest turn at or before `resumeSeq`, for a later turn without a prompt. */
+  model?: string | null;
   /** The thread's running token total when it was last looked at. */
   usage: RawUsage | null;
   /** Whether `usage` was actually read, so a null means "none yet", not "unknown". */

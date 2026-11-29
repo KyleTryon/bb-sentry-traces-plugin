@@ -344,6 +344,22 @@ describe("free-text names", () => {
   });
 });
 
+describe("models a provider names outside a prompt", () => {
+  it("takes only a model id from Claude Code's context snapshot, never free text", () => {
+    const history = new History();
+    history.start("turn-1");
+    history.push(
+      "thread/contextWindowUsage/updated",
+      { contextWindowUsage: { usedTokens: 1, snapshot: { model: "summarize /Users/x/secret/plan.md" } } },
+      "turn-1",
+    );
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, false), false);
+    expect(wire(spans)).not.toContain("secret");
+    expect(spans.every((span) => attr(span, "gen_ai.request.model") === undefined)).toBe(true);
+  });
+});
+
 describe("thread details", () => {
   const agentSpan = (thread: ThreadInfo, content: boolean) => {
     const history = new History();

@@ -6,6 +6,18 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- A turn bb starts without a prompt, such as Claude Code woken by its
+  background agent finishing, is sent with the model the thread last ran
+  (or the one Claude Code names in its context snapshot) instead of none, so
+  Sentry can price its tokens. Before, those turns' usage cost nothing.
+- A thread's token total or OpenCode's running cost that started over (bb or
+  the agent's session restarted) charges the next turn with all of it
+  instead of dropping that turn's usage. A total that grew by less than its
+  own latest report counts as started over too.
+- The README says which agents report no usage (Grok, Antigravity), that
+  Claude Code's subagent tokens are not in bb's total, and how Sentry prices
+  what is sent.
+
 - Each turn's `invoke_agent` span says which thread a fork came from
   (`bb.thread.source_id`), the environment provider's id
   (`bb.environment.provider`) and the workspace kind

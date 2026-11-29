@@ -10,7 +10,7 @@ import { scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans } from "../src/sentry.js";
 import { syntheticSpans } from "../src/synthetic.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
-import { parseRawUsage, toSentryUsage, usageDelta } from "../src/core/usage.js";
+import { isEmptyUsage, parseRawUsage, toSentryUsage, usageDelta } from "../src/core/usage.js";
 import { toThreadInfo } from "../src/thread.js";
 import { VERSION } from "../src/version.js";
 import type { Span, Turn } from "../src/core/trace/types.js";
@@ -191,13 +191,35 @@ describe("token usage", () => {
     expect(toSentryUsage(usage).inputTokens).toBe(910);
   });
 
-  it("takes the difference between two totals, and refuses a total that went backwards", () => {
+  it("takes the difference between two totals, and all of a total that started over", () => {
     const earlier = { ...claude, totalTokens: 5_000_000, cachedInputTokens: 4_956_138 };
-    const delta = usageDelta(claude, earlier)!;
+    const delta = usageDelta(claude, earlier);
     expect(delta.totalTokens).toBe(1_658_803);
     expect(delta.inputTokens).toBe(0);
-    expect(usageDelta(earlier, claude)).toBeNull();
-    expect(usageDelta(claude, null)).toBe(claude);
+    // Went backwards: bb or the session restarted, and counts from 0 again.
+    expect(usageDelta(earlier, claude)).toEqual(earlier);
+    expect(usageDelta(claude, null)).toEqual(claude);
+  });
+
+  it("knows a total that grew by less than its own latest report started over", () => {
+    const base = { cacheReadInputTokens: null, cacheWriteInputTokens: null, reasoningOutputTokens: 0 };
+    const earlier = { ...base, totalTokens: 1_000_000, inputTokens: 100, cachedInputTokens: 990_000, outputTokens: 9_900 };
+    // Restarted, then one report of 1.2M: every field is larger than before, but by too little.
+    const now = { ...base, totalTokens: 1_200_000, inputTokens: 200, cachedInputTokens: 1_188_000, outputTokens: 11_800, latest: 1_200_000 };
+    expect(usageDelta(now, earlier)).toMatchObject({ totalTokens: 1_200_000, outputTokens: 11_800 });
+    expect(usageDelta(now, earlier)).not.toHaveProperty("latest");
+    // The same total grown by a report it holds is a plain difference.
+    const grown = { ...now, latest: 150_000 };
+    expect(usageDelta(grown, earlier)).toMatchObject({ totalTokens: 200_000, outputTokens: 1_900 });
+    // Nothing new since: no usage, not a restart.
+    expect(isEmptyUsage(usageDelta({ ...earlier, latest: 50_000 }, earlier))).toBe(true);
+  });
+
+  it("never charges the whole total to a provider whose latest report is its whole total", () => {
+    const base = { cacheReadInputTokens: null, cacheWriteInputTokens: null, reasoningOutputTokens: 0 };
+    const earlier = { ...base, totalTokens: 1_000, inputTokens: 100, cachedInputTokens: 800, outputTokens: 100, latest: 1_000 };
+    const now = { ...base, totalTokens: 1_500, inputTokens: 150, cachedInputTokens: 1_200, outputTokens: 150, latest: 1_500 };
+    expect(usageDelta(now, earlier)).toMatchObject({ totalTokens: 500, inputTokens: 50, outputTokens: 50 });
   });
 
   it("ignores malformed usage", () => {
@@ -222,7 +244,7 @@ describe("token usage", () => {
       cacheReadInputTokens: 1_500,
       cacheWriteInputTokens: 100,
     };
-    const delta = usageDelta(now, earlier)!;
+    const delta = usageDelta(now, earlier);
     expect(delta.cacheReadInputTokens).toBeNull();
     expect(delta.cacheWriteInputTokens).toBeNull();
     expect(toSentryUsage(delta).cacheReadTokens).toBe(800);
@@ -788,6 +810,7 @@ describe("turn dimensions and rollups", () => {
     index: 1,
     sender: null,
     model: "claude-fable-5-2",
+    modelSource: "request",
     reasoningLevel: "high",
     serviceTier: "default",
     permissionMode: "auto",
