@@ -7,10 +7,14 @@ All notable changes to this plugin are listed here. Versions follow
 ## Unreleased
 
 - A command an agent calls completed is sent as failed when it exited with
-  a code other than 0. Grok reports every command that ran as completed, so
-  its failed commands showed as successful and `bb.turn.tool_errors` stayed
-  at 0. Exit code 1 from a program that answers with it (`grep`, `rg`,
-  `diff`, `test`, `which` and the like) is still no failure.
+  a code above 0. Grok reports every command that ran as completed, so its
+  failed commands showed as successful and `bb.turn.tool_errors` stayed at
+  0. Exit code 1 is still no failure when the line's last command is a
+  program that answers with it (`grep`, `rg`, `diff`, `test`, `[`, `which`,
+  `pgrep` and the like): `cat f | grep x` is not a failure,
+  `grep x f && npm test` is.
+- A call that failed and then completed no longer keeps `error.type`.
+- `zgrep` is on the list of known programs.
 - `bb.turn.sender`, `bb.thread.source_id` and `bb.rate_limit.status` are sent
   only when they read as an id, and a sender is taken from the first line of
   a prompt only when it reads as a thread id. Before, text typed there could

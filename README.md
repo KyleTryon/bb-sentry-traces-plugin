@@ -118,7 +118,7 @@ Sentry adds up across a trace:
 | Attribute | Meaning |
 | --- | --- |
 | `bb.turn.tool_calls` | Every `execute_tool` span of the turn except subagent handoffs: the turn's agent's calls, the calls its subagents made, and work left running in the background. |
-| `bb.turn.tool_errors` | Those calls that failed. An interrupted call is not an error. A command that exited with a code other than 0 failed, whatever its agent called it, except exit code 1 from a program that answers with it (`grep`, `diff`, `test`). |
+| `bb.turn.tool_errors` | Those calls that failed. An interrupted call is not an error. A command that exited with a code above 0 failed, even when its agent called it completed, except exit code 1 when the line's last command is a program that answers with it (`grep`, `diff`, `test`). An agent that marks such a command failed itself is taken at its word, so agents can differ there. |
 | `bb.turn.edits`, `bb.turn.commands` | Those calls that edited a file, or ran a command. |
 | `bb.turn.subagents`, `bb.turn.compactions` | Subagent runs started, and context compactions. |
 | `bb.turn.model_ms` | The model's own time: the sum of the turn's `chat` spans. A turn with no model time of its own still gets one `chat` span, spanning the turn, to carry its usage; it counts as none. |

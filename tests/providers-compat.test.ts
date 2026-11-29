@@ -330,41 +330,98 @@ describe("unwrapCommand", () => {
 
 describe("a command's failure by shape", () => {
   // Grok over ACP reports every command that ran as completed, with its exit code.
-  const ran = (command: string, exitCode: number, status = "completed") => {
-    const row = { type: "commandExecution", id: "i1", command, cwd: "/example/dir", approvalStatus: null };
+  const row = (command: unknown) => ({ type: "commandExecution", id: "i1", command, cwd: "/example/dir", approvalStatus: null });
+  const ran = (command: string, exitCode: number, status = "completed", content = false) => {
     const rows = events([
       ...opening("grok-4.7"),
-      [1_000, "item/started", { item: { ...row, status: "pending" } }, "t1"],
-      [1_100, "item/completed", { item: { ...row, status, aggregatedOutput: "OUTPUT", exitCode } }, "t1"],
+      [1_000, "item/started", { item: { ...row(command), status: "pending" } }, "t1"],
+      [1_100, "item/completed", { item: { ...row(command), status, aggregatedOutput: "OUTPUT", exitCode } }, "t1"],
       [2_000, "turn/completed", { status: "completed" }, "t1"],
     ]);
-    return spanById(only(fold(rows), "turn"), "i1");
+    return spanById(only(fold(rows, content), "turn"), "i1");
   };
+  const FAILED = { status: "failed", errorType: "tool_error" };
+  const COMPLETED = { status: "completed", errorType: null };
 
-  it("fails a command called completed that exited with another code than 0", () => {
-    expect(ran("./gradlew --version", 127)).toMatchObject({ status: "failed", errorType: "tool_error", exitCode: 127 });
-    expect(ran("ls /example/missing", 1)).toMatchObject({ status: "failed", errorType: "tool_error" });
-    expect(ran("grep -q x file", 2)).toMatchObject({ status: "failed", errorType: "tool_error" });
-    expect(ran("npm test", 0)).toMatchObject({ status: "completed", errorType: null });
+  it("fails a command called completed that exited with a code above 0", () => {
+    expect(ran("./gradlew --version", 127)).toMatchObject({ ...FAILED, exitCode: 127 });
+    expect(ran("ls /example/missing", 1)).toMatchObject(FAILED);
+    expect(ran("grep -q x file", 2)).toMatchObject(FAILED);
+    expect(ran("npm test", 0)).toMatchObject(COMPLETED);
+    // Not an exit code a program gave.
+    expect(ran("npm test", -1)).toMatchObject(COMPLETED);
   });
 
-  it("does not fail a program that answers with exit code 1", () => {
-    for (const command of ["grep -q x file", "rg TODO src", "diff a b", "test -f x", "which nothing"]) {
-      expect(ran(command, 1), command).toMatchObject({ status: "completed", errorType: null, exitCode: 1 });
-    }
+  it.each([
+    "grep -q x file",
+    "rg TODO src",
+    "diff a b",
+    "test -f x",
+    "[ -f x ]",
+    "[[ -n $X ]]",
+    "which nothing",
+    "command -v nothing",
+    "pgrep -f server",
+    "/usr/bin/grep x file",
+    "sudo grep x /example/file",
+    "cd /example/dir && grep x file",
+    "cat file | grep x",
+    "npm test | grep FAIL",
+    "git diff | grep x",
+  ])("does not fail %s for exit code 1, with or without content capture", (command) => {
+    expect(ran(command, 1)).toMatchObject({ ...COMPLETED, exitCode: 1 });
+    expect(ran(command, 1, "completed", true)).toMatchObject({ ...COMPLETED, exitCode: 1 });
+  });
+
+  it.each([
+    // The line's exit code is its last command's.
+    "grep x file && npm test",
+    "grep x file; ls /example/missing",
+    // A script of the project is not the program it shares a name with.
+    "./scripts/test",
+    "bin/test",
+    "tools/diff a b",
+    "for f in *; do grep x $f; done",
+  ])("fails %s for exit code 1, with or without content capture", (command) => {
+    expect(ran(command, 1)).toMatchObject(FAILED);
+    expect(ran(command, 1, "completed", true)).toMatchObject(FAILED);
   });
 
   it("keeps the status of an agent that marks its own failures", () => {
-    expect(ran("grep -q x file", 1, "failed")).toMatchObject({ status: "failed", errorType: "tool_error" });
+    expect(ran("grep -q x file", 1, "failed")).toMatchObject(FAILED);
     expect(ran("npm test", 1, "interrupted")).toMatchObject({ status: "interrupted", errorType: "interrupted" });
   });
 
-  it("counts it as a tool error of the turn and sends no output without content capture", () => {
-    const row = { type: "commandExecution", id: "i1", command: "COMMAND", cwd: "/example/dir" };
+  it("reads a command line that came in an earlier event of the row", () => {
+    // OpenCode's shape: a placeholder, then the line, then a completion that may not repeat it.
+    const rows = (command: string) =>
+      events([
+        ...opening("glm-5.3"),
+        [1_000, "item/started", { item: { ...row("shell"), status: "pending" } }, "t1"],
+        [1_010, "item/started", { item: { ...row(command), status: "pending" } }, "t1"],
+        [1_100, "item/completed", { item: { ...row(""), status: "completed", exitCode: 1 } }, "t1"],
+        [2_000, "turn/completed", { status: "completed" }, "t1"],
+      ]);
+    expect(spanById(only(fold(rows("grep x file")), "turn"), "i1")).toMatchObject(COMPLETED);
+    expect(spanById(only(fold(rows("npm test")), "turn"), "i1")).toMatchObject(FAILED);
+  });
+
+  it("clears the failure of a command that completes after all", () => {
     const rows = events([
       ...opening("grok-4.7"),
-      [1_000, "item/started", { item: { ...row, status: "pending" } }, "t1"],
-      [1_100, "item/completed", { item: { ...row, status: "completed", aggregatedOutput: "OUTPUT", exitCode: 127 } }, "t1"],
+      [1_000, "item/started", { item: { ...row("npm test"), status: "pending" } }, "t1"],
+      [1_100, "item/completed", { item: { ...row("npm test"), status: "failed", exitCode: 1 } }, "t1"],
+      [1_200, "item/completed", { item: { ...row("npm test"), status: "completed", exitCode: 0 } }, "t1"],
+      [2_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+    expect(spanById(only(fold(rows), "turn"), "i1")).toMatchObject({ ...COMPLETED, exitCode: 0 });
+  });
+
+  it("counts it as a tool error of the turn and sends no output without content capture", () => {
+    const rows = events([
+      ...opening("grok-4.7"),
+      [1_000, "item/started", { item: { ...row("COMMAND"), status: "pending" } }, "t1"],
+      [1_100, "item/completed", { item: { ...row("COMMAND"), status: "completed", aggregatedOutput: "OUTPUT", exitCode: 127 } }, "t1"],
       [2_000, "turn/completed", { status: "completed" }, "t1"],
     ]);
     const spans = otlp(only(fold(rows), "turn"), "acp-grok");
