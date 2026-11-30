@@ -72,7 +72,7 @@
     "CHANGELOG.md"
   ],
   "allowScripts": {
-    "better-sqlite3@12.11.1": true,
+    "better-sqlite3": false,
     "esbuild@0.28.2": true
   },
   "knip": {
