@@ -214,10 +214,13 @@ With `captureContent` on, spans also carry the prompt and replies
 result, error text, and the thread title. The prompt goes on the turn's first
 `chat` span and each reply on the `chat` span of the model time that wrote
 it, so Sentry's transcript reads in order; the turn's `invoke_agent` span
-carries the prompt and the last reply, the answer. Where an agent shows its
-model's thinking (Claude Code and some ACP agents do), each stretch of it
-goes on its `chat` span as a `reasoning` part, which Sentry shows as a
-collapsed row. That text first passes a scrubber
+carries the prompt and the last reply, the answer. Where an agent records
+its model's thinking, as the text of a reasoning item or as its summary
+(Claude Code, Codex and some ACP agents do), each stretch of it goes on its
+`chat` span as a `reasoning` part, which Sentry shows as a collapsed row; a
+turn with no `chat` span keeps its replies and thinking on its
+`invoke_agent` span. A message too long for one attribute loses thinking
+first, then its oldest replies, so it always stays valid JSON. That text first passes a scrubber
 that replaces common secret shapes, then caps each field, so a cut cannot
 split a secret into a piece that no longer looks like one. It covers, among
 others:

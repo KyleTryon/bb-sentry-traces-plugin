@@ -84,15 +84,19 @@ const DELEGATING_KINDS = new Set<SpanKind>(["tool"]);
 
 /**
  * What a `reasoning` item shows of the model's thinking: its `content`, or
- * else its `summary`. Each is a list of strings or of records with a `text`.
+ * else its `summary`, both lists of strings. `content` is one text in
+ * pieces; each `summary` entry is a section of its own, often a heading and
+ * a paragraph, so they keep a blank line between them.
  */
 function thoughtText(item: Record<string, unknown>): string {
-  const read = (value: unknown): string =>
+  const read = (value: unknown, separator: string): string =>
     (Array.isArray(value) ? value : [])
-      .map((part: unknown) => (typeof part === "string" ? part : text(record(part)['text'])))
-      .join("")
+      .filter((part: unknown): part is string => typeof part === "string")
+      .map((part) => (separator ? part.trim() : part))
+      .filter(Boolean)
+      .join(separator)
       .trim();
-  return read(item['content']) || read(item['summary']);
+  return read(item['content'], "") || read(item['summary'], "\n\n");
 }
 
 interface Request {

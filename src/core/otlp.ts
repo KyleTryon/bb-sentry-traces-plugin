@@ -41,7 +41,7 @@ const STATUS_OK = 1;
 const STATUS_ERROR = 2;
 
 /** Sentry stores long attribute values, but one runaway value should not sink a request. */
-const MAX_ATTRIBUTE_CHARS = 32_000;
+export const MAX_ATTRIBUTE_CHARS = 32_000;
 
 export type AttributeValue = string | number | boolean | null | undefined;
 

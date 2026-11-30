@@ -12,7 +12,14 @@
  * that provider's trace.
  */
 import { isToolCall, modelStretches, phaseTime, type ModelStretch } from "../core/breakdown.js";
-import { span as otlpSpan, spanIdFor, traceIdFor, type AttributeValue, type OtlpSpan } from "../core/otlp.js";
+import {
+  MAX_ATTRIBUTE_CHARS,
+  span as otlpSpan,
+  spanIdFor,
+  traceIdFor,
+  type AttributeValue,
+  type OtlpSpan,
+} from "../core/otlp.js";
 import {
   providerSpanId,
   providerTraceId,
@@ -170,9 +177,8 @@ function messages(
  * The replies, or the thoughts, that fit the cap, newest kept first: the last
  * reply is the answer. Each keeps its end, the way the trace already cut it.
  */
-function fitReplies(replies: readonly Reply[]): string[] {
+function fitReplies(replies: readonly Reply[], room = MAX_REPLY): string[] {
   const kept: string[] = [];
-  let room = MAX_REPLY;
   for (let index = replies.length - 1; index >= 0 && room > 0; index--) {
     const text = replies[index]?.text;
     if (text === undefined) continue;
@@ -181,6 +187,25 @@ function fitReplies(replies: readonly Reply[]): string[] {
     room -= reply.length;
   }
   return kept;
+}
+
+/**
+ * The assistant message of the replies and thoughts that fit, as JSON no
+ * longer than an attribute may be: escaping makes the JSON longer than its
+ * text, and a message the attribute cap cuts is no longer JSON. Thinking
+ * gives way first, then the oldest replies, so the answer goes last.
+ */
+function outputMessages(replies: readonly Reply[], thoughts: readonly Reply[] = []): string | undefined {
+  let replyRoom = MAX_REPLY;
+  let thoughtRoom = MAX_REPLY;
+  for (;;) {
+    const json = messages("assistant", fitReplies(replies, replyRoom), fitReplies(thoughts, thoughtRoom));
+    const over = (json?.length ?? 0) - MAX_ATTRIBUTE_CHARS;
+    if (over <= 0) return json;
+    // Each pass takes at least one character of room, so this ends.
+    if (thoughtRoom > 0) thoughtRoom = Math.max(0, thoughtRoom - over);
+    else replyRoom = Math.max(0, replyRoom - over);
+  }
 }
 
 /**
@@ -375,11 +400,13 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const replies = captureContent ? repliesByStretch(turn.replies, stretches) : [];
   const thoughts = captureContent ? repliesByStretch(turn.thoughts, stretches) : [];
   // The run's output is its answer: the last thing its agent wrote. Each
-  // message goes on the model request that wrote it; with none to carry
-  // them, the run keeps them all.
-  const outputMessages = captureContent
-    ? messages("assistant", fitReplies(stretches.length > 0 ? turn.replies.slice(-1) : turn.replies))
-    : undefined;
+  // message and each thought goes on the model request that wrote it; with
+  // none to carry them, the run keeps them all.
+  const runOutput = !captureContent
+    ? undefined
+    : stretches.length > 0
+      ? outputMessages(turn.replies.slice(-1))
+      : outputMessages(turn.replies, turn.thoughts);
 
   // How full the context window got by the turn's end: on the agent's run and on its last model request.
   const context = contextAttributes(turn.context);
@@ -427,7 +454,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           captureContent && thread.branch ? scrub(thread.branch, 200) : undefined,
         "error.type": turn.status === "failed" ? "turn_failed" : undefined,
         "gen_ai.input.messages": inputMessages,
-        "gen_ai.output.messages": outputMessages,
+        "gen_ai.output.messages": runOutput,
       },
       error:
         turn.status === "failed"
@@ -472,11 +499,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         // The prompt is what the turn's first model request was given; Sentry
         // shows it where the span that carries it starts.
         "gen_ai.input.messages": index === 0 ? inputMessages : undefined,
-        "gen_ai.output.messages": messages(
-          "assistant",
-          fitReplies(replies[index] ?? []),
-          fitReplies(thoughts[index] ?? []),
-        ),
+        "gen_ai.output.messages": outputMessages(replies[index] ?? [], thoughts[index] ?? []),
       },
     });
     if (usage) usageSpan = chat;

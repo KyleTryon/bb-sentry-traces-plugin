@@ -291,6 +291,33 @@ describe("subagents by shape", () => {
   });
 });
 
+describe("the model's thinking by shape", () => {
+  // Claude Code records its thinking as `content`; Codex leaves `content`
+  // empty and records a `summary`, one entry per section.
+  const reasoning = (item: Record<string, unknown>) =>
+    events([
+      ...opening("gpt-6.2-sol"),
+      [1_000, "item/started", { item: { type: "reasoning", id: "i1", summary: [], content: [] } }, "t1"],
+      [2_000, "item/completed", { item: { type: "reasoning", id: "i1", ...item } }, "t1"],
+      [3_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+
+  it("reads Codex's summary sections with a blank line between them", () => {
+    const rows = reasoning({ summary: ["**HEADING ONE**\n\nSECTION ONE", "**HEADING TWO**\n\nSECTION TWO"], content: [] });
+    expect(only(fold(rows, true), "turn").thoughts.map((thought) => thought.text)).toEqual([
+      "**HEADING ONE**\n\nSECTION ONE\n\n**HEADING TWO**\n\nSECTION TWO",
+    ]);
+    const turn = only(fold(rows), "turn");
+    expect(turn.thoughts).toEqual([]);
+    expect(JSON.stringify(otlp(turn, "codex"))).not.toMatch(/HEADING|SECTION|PROMPT/);
+  });
+
+  it("reads Claude Code's content as one text", () => {
+    const rows = reasoning({ summary: [], content: ["THOUGHT ", "IN PIECES"] });
+    expect(only(fold(rows, true), "turn").thoughts.map((thought) => thought.text)).toEqual(["THOUGHT IN PIECES"]);
+  });
+});
+
 describe("unwrapCommand", () => {
   it.each([
     ["/bin/zsh -lc 'git status'", "git status"],
