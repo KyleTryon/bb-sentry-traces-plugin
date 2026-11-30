@@ -237,6 +237,9 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
                           "What was sent has each turn's own usage, known only when it is sent.",
                       ]
                     : []),
+                  ...(preview.incomplete
+                    ? ["The thread has more events than this reads: its newest turns may be missing."]
+                    : []),
                 ].join("\n"),
               };
             }

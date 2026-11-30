@@ -39,6 +39,11 @@ export const MAX_PAGES_LONG_TURN = 4_000;
  * before it leaves the rest to the next export.
  */
 export const MAX_CATCH_UP_READS = 4;
+/**
+ * `bb sentry-traces export` reads a thread's whole history, through at most
+ * this many reads; past that it says its newest turns may be missing.
+ */
+export const MAX_PREVIEW_READS = 25;
 /** Ids kept for a turn cut short; past this, a few of its spans may be sent twice. */
 export const MAX_PARTIAL_IDS = 4_000;
 /** After a long gap, only the newest turns are sent. */

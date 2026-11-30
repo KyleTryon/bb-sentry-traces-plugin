@@ -95,15 +95,20 @@ export function keysToSend(trace: ProviderTrace, sent: ReadonlySet<string>, ende
  *
  * With `only`, just the spans with those keys, still linked to their parents
  * in the whole trace; the root is made when `only` has it and the trace has none.
- * `attributes` are added to the root.
+ * `attributes` are added to the root. A trace with no spans at all has no
+ * times of its own: its root is made only with `seen`, when this plugin saw it.
  */
 export function providerSpans(
   ref: TraceRef,
   trace: ProviderTrace,
   captureContent: boolean,
-  options: { only?: ReadonlySet<string>; rootAttributes?: Record<string, AttributeValue> } = {},
+  options: {
+    only?: ReadonlySet<string>;
+    rootAttributes?: Record<string, AttributeValue>;
+    seen?: { from: number; to: number };
+  } = {},
 ): OtlpSpan[] {
-  const { only, rootAttributes = {} } = options;
+  const { only, rootAttributes = {}, seen } = options;
   const traceId = providerTraceId(ref.provider, ref.traceKey);
   const id = (spanKey: string) => providerSpanId(ref.provider, ref.traceKey, spanKey);
   const shared = traceAttributes({
@@ -113,15 +118,19 @@ export function providerSpans(
   });
   const keys = new Set(trace.spans.map((span) => span.key));
   const spans: OtlpSpan[] = [];
-  if (!keys.has(ROOT_KEY) && trace.spans.length > 0 && (!only || only.has(ROOT_KEY))) {
-    // The contract asks for a root; without one, everything would hang in the air.
+  const empty = trace.spans.length === 0;
+  if (!keys.has(ROOT_KEY) && (!empty || seen) && (!only || only.has(ROOT_KEY))) {
+    // The contract asks for a root; without one, everything would hang in the
+    // air, the thread turns already sent into the trace included.
+    const from = empty && seen ? seen.from : Math.min(...trace.spans.map((span) => span.start));
+    const to = empty && seen ? Math.max(seen.from, seen.to) : Math.max(...trace.spans.map((span) => span.end));
     spans.push(
       otlpSpan({
         traceId,
         spanId: id(ROOT_KEY),
         name: `${ref.provider}.trace ${trace.pipeline || ref.pipeline || ref.traceKey}`,
-        start: Math.min(...trace.spans.map((span) => span.start)),
-        end: Math.max(...trace.spans.map((span) => span.end)),
+        start: from,
+        end: to,
         attributes: { ...shared, ...rootAttributes, "sentry.op": `${ref.provider}.trace`, "bb.inferred": true },
       }),
     );

@@ -303,7 +303,8 @@ Output:
 
 Exactly one span has the key `root` and no parent. Threads with
 `"parent": null` hang under it. If a trace has no `root` span, the plugin
-makes one that covers the other spans.
+makes one that covers the other spans. For a trace with no spans at all, the
+root it makes covers the time the plugin knew of the trace.
 
 ### When the trace is sent
 

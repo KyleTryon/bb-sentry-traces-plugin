@@ -185,6 +185,28 @@ describe("exporting a thread", () => {
     expect(spans().some((span) => attr(span, "gen_ai.usage.input_tokens") !== undefined)).toBe(false);
   });
 
+  it("does not charge a long thread's first turn sent with the cost of its history", async () => {
+    const { history: h, emit, spans } = await setup();
+    h.turn();
+    // 4 + 2 × 19,990 events: with the turns around it, more than one read takes.
+    h.request("req-big").start("big", "req-big");
+    for (let index = 0; index < 19_990; index++) {
+      h.item("big", { type: "commandExecution", id: `b${index}`, command: "ls" }, 1);
+    }
+    h.complete("big");
+    h.cost(12.4);
+    await emit("thread.active");
+    h.turn();
+    h.cost(12.55);
+    await emit("thread.idle");
+
+    const costs = spans()
+      .map((span) => attr(span, "gen_ai.cost.total_tokens"))
+      .filter((value) => value !== undefined);
+    expect(costs).toHaveLength(1);
+    expect(costs[0]).toBeCloseTo(0.15);
+  }, 30_000);
+
   it("sends no cost in another currency, and none beside token usage", async () => {
     const { history, emit, spans } = await setup();
     await emit("thread.active");
@@ -1264,6 +1286,28 @@ describe("bb sentry-traces", () => {
     const one = await harness.behavior.runCli(["export", THREAD, "--summary"]);
     expect(one.stdout).not.toContain("thread's whole total");
   });
+
+  it("export shows the newest turns of a thread longer than one read", async () => {
+    const { harness, history } = await setup();
+    history.turn();
+    // 4 + 2 × 19,990 events: with the turns around it, more than one read takes.
+    history.request("req-big").start("big", "req-big");
+    for (let index = 0; index < 19_990; index++) {
+      history.item("big", { type: "commandExecution", id: `b${index}`, command: "ls" }, 1);
+    }
+    history.complete("big");
+    for (let n = 0; n < 20; n++) history.turn();
+    history.usage(CLAUDE_TOTAL);
+
+    const newest = await harness.behavior.runCli(["export", THREAD]);
+    const agents = exportedSpans(newest.stdout).filter((span) => span.name.startsWith("invoke_agent"));
+    expect(agents).toHaveLength(1);
+    expect(JSON.stringify(agents[0]?.attributes)).toContain('"turn-21"');
+    const all = await harness.behavior.runCli(["export", THREAD, "--all", "--summary"]);
+    expect(all.stdout).toContain("22 turns");
+    expect(all.stdout).toContain("thread's whole total");
+    expect(all.stdout).not.toContain("may be missing");
+  }, 30_000);
 
   it("export explains a missing thread", async () => {
     const { harness } = await setup();

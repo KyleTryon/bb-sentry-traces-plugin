@@ -185,6 +185,7 @@ async function sweepTrace(
       : providerSpans(entry, trace, settings.captureContent, {
           only: keys,
           rootAttributes: trace.ended ? {} : { "bb.trace.state": "open" },
+          seen: { from: entry.firstSeenAt, to: now },
         });
   const done: TraceEntry = ended
     ? { ...entry, sentAt: now, sentKeys: null, seenVersion }
