@@ -249,7 +249,7 @@ export class TraceBuilder {
           : { ...item, end: Math.max(item.start, end) };
       return {
         ...turn,
-        replies: [...turn.replies],
+        replies: turn.replies.map((reply) => ({ ...reply })),
         end,
         status: turn.end === null && stale ? "interrupted" : turn.status,
         spans: spanIds.flatMap((id) => {
@@ -625,7 +625,7 @@ export class TraceBuilder {
         !parentToolCallId
       ) {
         const reply = text(item['text']).trim();
-        if (reply) turn.replies.push(scrubTail(reply, MAX_REPLY));
+        if (reply) turn.replies.push({ at: event.createdAt, text: scrubTail(reply, MAX_REPLY) });
       }
       return;
     }

@@ -122,6 +122,12 @@ export interface Activity {
   end: number | null;
 }
 
+/** A message the turn's own agent wrote, and when it finished writing it. */
+export interface Reply {
+  at: number;
+  text: string;
+}
+
 export interface Turn {
   id: string;
   /** 1-based position among the thread's top-level turns. */
@@ -152,7 +158,7 @@ export interface Turn {
   /** The prompt. Null unless content capture is on. */
   input: string | null;
   /** The turn's own agent's replies, oldest first. Empty unless content capture is on. */
-  replies: string[];
+  replies: Reply[];
   start: number;
   /** Null while it runs. */
   end: number | null;

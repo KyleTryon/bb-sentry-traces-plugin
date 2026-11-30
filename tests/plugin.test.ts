@@ -1,5 +1,6 @@
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { OtlpSpan } from "../src/core/otlp.js";
 import { attr, SECRETS } from "./helpers.js";
 import {
   agentTurns,
@@ -696,6 +697,40 @@ describe("content capture", () => {
     const tool = spans().find((span) => span.name === "execute_tool shell")!;
     expect(attr(tool, "gen_ai.tool.call.arguments")).toBe(SECRETS.command);
     expect(attr(tool, "gen_ai.tool.call.result")).toBe(SECRETS.output);
+  });
+
+  it("puts each reply on the model request that wrote it, and only the answer on the run", async () => {
+    const { history, emit, spans } = await setup({ settings: { captureContent: true } });
+    history.request("req-1").start("turn-1", "req-1");
+    history.wait(400);
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "Looking at the logs first." }, 300);
+    history.item("turn-1", { type: "commandExecution", id: "c1", command: "ls" }, 1_000, { exitCode: 0 });
+    history.wait(400);
+    history.item("turn-1", { type: "agentMessage", id: "m2", text: "Found it; checking the config." }, 300);
+    history.item("turn-1", { type: "commandExecution", id: "c2", command: "pwd" }, 1_000, { exitCode: 0 });
+    history.wait(400);
+    history.item("turn-1", { type: "agentMessage", id: "m3", text: "The answer." }, 300);
+    history.complete("turn-1");
+    await emit("thread.idle");
+
+    const output = (span: OtlpSpan) => {
+      const value = attr(span, "gen_ai.output.messages");
+      return value === undefined
+        ? []
+        : (JSON.parse(String(value)) as Array<{ parts: Array<{ content: string }> }>).flatMap((message) =>
+            message.parts.map((part) => part.content),
+          );
+    };
+    const agent = must(spans()[0], "agent span");
+    expect(output(agent)).toEqual(["The answer."]);
+    const chats = spans()
+      .filter((span) => span.name.startsWith("chat "))
+      .sort((a, b) => Number(BigInt(a.startTimeUnixNano) - BigInt(b.startTimeUnixNano)));
+    expect(chats.map(output)).toEqual([
+      ["Looking at the logs first."],
+      ["Found it; checking the config."],
+      ["The answer."],
+    ]);
   });
 
   it("keeps the end of a long reply and the true size of each cut", async () => {

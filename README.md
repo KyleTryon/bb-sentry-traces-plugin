@@ -211,7 +211,9 @@ given. Without the first prompt, Sentry lists each conversation as untitled.
 
 With `captureContent` on, spans also carry the prompt and replies
 (`gen_ai.input.messages`, `gen_ai.output.messages`), each call's arguments and
-result, error text, and the thread title. That text first passes a scrubber
+result, error text, and the thread title. Each reply goes on the `chat` span
+of the model time that wrote it, and the turn's `invoke_agent` span carries
+its last reply, the answer. That text first passes a scrubber
 that replaces common secret shapes, then caps each field, so a cut cannot
 split a secret into a piece that no longer looks like one. It covers, among
 others:

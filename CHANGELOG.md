@@ -6,6 +6,12 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- With `captureContent` on, each message an agent writes during a turn goes
+  on the `chat` span of the model request that wrote it, and the
+  `invoke_agent` span's output is the turn's last message: its answer.
+  Before, every message of the turn went on the last `chat` span and on the
+  `invoke_agent` span, oldest first, so Sentry showed a turn's first
+  progress note ("Looking at the logs first.") as its output.
 - A command an agent calls completed is sent as failed when it exited with
   a code above 0. Grok reports every command that ran as completed, so its
   failed commands showed as successful and `bb.turn.tool_errors` stayed at
