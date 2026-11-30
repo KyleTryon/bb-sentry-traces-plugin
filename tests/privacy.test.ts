@@ -360,6 +360,23 @@ describe("the model's thinking", () => {
     expect(wire(spansFor(turn, false))).not.toContain(SECRETS.thought);
   });
 
+  it("keeps a prompt that escaping makes too long for one attribute JSON, its start kept", () => {
+    // Every character of it doubles in JSON.
+    const prompt = `START${'"\\\n'.repeat(6_000)}`;
+    const history = new History();
+    history.request("req-1", prompt).start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "done" }, 300);
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, true), true);
+    const sent = spans.map((span) => attr(span, "gen_ai.input.messages")).filter((value) => value !== undefined);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const value of sent) {
+      expect(String(value).length).toBeLessThanOrEqual(32_000);
+      const [message] = JSON.parse(String(value)) as Array<{ parts: Array<{ content: string }> }>;
+      expect(message!.parts[0]!.content.startsWith('START"\\\n')).toBe(true);
+    }
+  });
+
   it("gives way first when a message would be too long for one attribute, which stays JSON", () => {
     // Newlines and quotes double in JSON, so text under the cap can make JSON over it.
     const long = (word: string) => `${word}\n"`.repeat(20_000);
