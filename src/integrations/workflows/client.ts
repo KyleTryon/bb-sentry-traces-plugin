@@ -17,7 +17,7 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { errorMessage, identifier, record, text } from "../../core/text.js";
+import { errorMessage, identifier, plainId, record, text } from "../../core/text.js";
 import type { ThreadInfo } from "../../thread.js";
 import type { WorkflowContext } from "./ids.js";
 import { allCalls, runViewResultSchema, type WorkflowRunView } from "./schema.js";
@@ -124,9 +124,9 @@ export class WorkflowsClient {
       return null;
     }
     // Any client can write thread metadata, so only well-formed values count.
-    const runId = text(metadata['runId']);
-    const callId = text(metadata['callId']);
-    const originThreadId = text(metadata['originThreadId']) || thread.lifecycleOwnerThreadId || "";
+    const runId = identifier(text(metadata['runId']));
+    const callId = identifier(text(metadata['callId']));
+    const originThreadId = plainId(text(metadata['originThreadId']) || thread.lifecycleOwnerThreadId);
     if (!runId || !callId || !originThreadId) return null;
 
     const run = await this.runView(originThreadId, runId);

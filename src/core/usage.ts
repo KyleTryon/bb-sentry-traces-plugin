@@ -13,7 +13,7 @@
  * cost in USD with their context window usage; Sentry takes that as
  * `gen_ai.cost.total_tokens`.
  */
-import { record, text, type Json } from "./text.js";
+import { modelId, record, text, type Json } from "./text.js";
 
 /** bb's `tokenUsage.total` (or `.last`), as stored. */
 export interface RawUsage {
@@ -235,17 +235,13 @@ export function readContextWindow(data: unknown): ContextWindow | null {
   return usedTokens === null && windowTokens === null ? null : { usedTokens, windowTokens };
 }
 
-/** A model id as providers write one: `claude-opus-5-5[1m]`, `zai-coding-plan/glm-5.4`. */
-const MODEL_ID = /^[\w.:@/[\]-]{1,100}$/;
-
 /**
  * The model a context window reading names, as Claude Code's snapshot does.
  * Only a model id passes: anything else may be free text.
  */
 export function readContextModel(data: unknown): string | null {
   const snapshot = record(record(record(data)['contextWindowUsage'])['snapshot']);
-  const model = text(snapshot['model']).trim();
-  return MODEL_ID.test(model) ? model : null;
+  return modelId(text(snapshot['model']));
 }
 
 /** A newer reading over an older one; a number the newer one lacks stays. */

@@ -938,6 +938,38 @@ describe("failures", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("keeps a retry when bb cannot read its thread this once, and drops it when the thread is gone", async () => {
+    let status = 503;
+    let lookup: Error | null = new Error("ECONNRESET: bb is busy");
+    const { bb, harness, history, emit, tick, sent, clock } = await setup({ respond: () => status });
+    history.turn();
+    await emit("thread.idle");
+    expect(await bb.storage.kv.get(`retry:${THREAD}`)).toMatchObject({ attempts: 1 });
+    harness.sdk.stub("threads.get", async () => {
+      if (lookup) throw lookup;
+      return makeThreadResponse({ id: THREAD, providerId: "claude-code", projectId: "proj_1" });
+    });
+
+    // bb does not answer: the thread may well be there, so its retry waits.
+    status = 200;
+    clock.now += 2 * 60_000;
+    await tick();
+    expect(sent).toHaveLength(0);
+    expect(await bb.storage.kv.get(`retry:${THREAD}`)).toMatchObject({ attempts: 2 });
+
+    lookup = null;
+    clock.now += 5 * 60_000;
+    await tick();
+    expect(sent).toHaveLength(1);
+    expect(await bb.storage.kv.list("retry:")).toEqual([]);
+
+    // bb says there is no such thread: nothing is left to retry.
+    await bb.storage.kv.set(`retry:${THREAD}`, { attempts: 1, nextAt: 0 });
+    lookup = Object.assign(new Error("HTTP 404: Thread not found"), { status: 404 });
+    await tick();
+    expect(await bb.storage.kv.list("retry:")).toEqual([]);
+  });
+
   it("does not queue a retry when Sentry rejects the key", async () => {
     const { bb, harness, history, emit } = await setup({ respond: () => 401 });
     history.turn();

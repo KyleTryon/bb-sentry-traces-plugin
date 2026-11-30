@@ -49,6 +49,18 @@ import { type ResourceInfo } from "../core/otlp.js";
 import { type SentryTarget } from "../sentry.js";
 import { toThreadInfo, type ThreadInfo } from "../thread.js";
 
+/**
+ * Whether a failed read of a thread says the thread is gone, as bb's 404
+ * does, rather than that bb could not answer this once.
+ */
+function threadGone(cause: unknown): boolean {
+  const field = (name: string): unknown =>
+    typeof cause === "object" && cause !== null ? (cause as Record<string, unknown>)[name] : undefined;
+  const code = field("code");
+  if (field("status") === 404 || (typeof code === "string" && /not_found$/.test(code))) return true;
+  return /\b404\b|not found/i.test(errorMessage(cause));
+}
+
 /** Waits for `work`, but no longer than `ms`. */
 async function atMost(ms: number, work: Promise<unknown>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -234,7 +246,16 @@ export class Exporter {
     const now = this.ctx.now();
     for (const [threadId, entry] of Object.entries(queued)) {
       if (entry.nextAt > now || this.ctx.disposed) continue;
-      const thread = await this.threadInfo(threadId);
+      let thread: ThreadInfo | null;
+      try {
+        thread = await this.threadInfo(threadId);
+      } catch (cause) {
+        // bb could not say: the thread may well be there, so its retry is
+        // kept and tried later, counted so it cannot be tried for ever.
+        this.ctx.bb.log.debug(`Could not read thread ${threadId} to retry it: ${errorMessage(cause)}`);
+        await scheduleRetry(this.ctx, threadId);
+        continue;
+      }
       if (!thread) {
         await clearRetry(this.ctx, threadId);
         continue;
@@ -327,11 +348,13 @@ export class Exporter {
     return resourceOf(settings, await this.ctx.host.get());
   }
 
+  /** The thread, or null when bb has none with this id. Throws when bb could not answer. */
   async threadInfo(threadId: string): Promise<ThreadInfo | null> {
     try {
       return toThreadInfo(await this.ctx.bb.sdk.threads.get({ threadId }));
-    } catch {
-      return null;
+    } catch (cause) {
+      if (threadGone(cause)) return null;
+      throw cause;
     }
   }
 

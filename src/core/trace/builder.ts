@@ -64,7 +64,7 @@ import { exitOneIsAnswer, programTable, type ProgramTable } from "./programs.js"
 import { unwrapCommand } from "./shell.js";
 import { scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
-import { record, text, type Json } from "../text.js";
+import { modelId, record, text, type Json } from "../text.js";
 import { mergeContext, readContextModel, readContextWindow } from "../usage.js";
 
 // Shorter startups are just the provider's own latency.
@@ -310,7 +310,8 @@ export class TraceBuilder {
         this.requests.set(requestId, {
           input: this.content ? scrub(parts.join("\n\n"), MAX_INPUT) : null,
           sender: text(data['senderThreadId']) || prefix?.[1] || (system ? BB_SENDER : null),
-          model: text(execution['model']) || null,
+          // Only a model id: a custom agent's model can be a path to a local file.
+          model: modelId(text(execution['model'])),
           reasoningLevel: text(execution['reasoningLevel']) || null,
           serviceTier: text(execution['serviceTier']) || null,
           permissionMode: text(execution['permissionMode']) || null,
@@ -390,7 +391,7 @@ export class TraceBuilder {
       }
       case "provider/modelFallback": {
         const turn = this.turnFor(turnId);
-        const model = text(data['fallbackModel']);
+        const model = modelId(text(data['fallbackModel']));
         if (turn && model) {
           // Without content, only a reason that reads as a code: free text may quote the prompt.
           const reason = text(data['reason']);
