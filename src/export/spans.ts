@@ -28,7 +28,7 @@ import {
 import { sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, identifier, oneLine, plainId } from "../core/text.js";
+import { errorCode, identifier, modelId, oneLine, plainId } from "../core/text.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
   MAX_ARGS,
@@ -109,11 +109,12 @@ const VENDOR_NAMES: Record<string, string> = {
 
 /**
  * A model id as pricing tables know it. Claude Code marks a long context
- * window with a suffix such as `[1m]`, which no model name has.
+ * window with a suffix such as `[1m]`, which no model name has. Checked here
+ * too, where every model is sent from: one a trace provider named, or one kept
+ * in storage from before the check, is not sent unless it reads as a model id.
  */
 export function modelName(model: string | null | undefined): string | null {
-  const name = (model ?? "").replace(/\[[^\]]*\]\s*$/, "").trim();
-  return name || null;
+  return modelId((model ?? "").replace(/\[[^\]]*\]\s*$/, ""));
 }
 
 /**

@@ -7,6 +7,7 @@ import type { Exporter } from "./export/exporter.js";
 import { projectIds } from "./export/settings.js";
 import type { ExportSettings } from "./export/types.js";
 import { envelope, type OtlpSpan } from "./core/otlp.js";
+import { errorMessage } from "./core/text.js";
 import { syntheticSpans } from "./synthetic.js";
 import { parseDsn, sendSpans, type Fetch } from "./sentry.js";
 import { VERSION } from "./version.js";
@@ -202,7 +203,12 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
                 hint: `Pass a thread id: \`bb ${CLI_NAME} export <thread-id>\`.`,
               });
             }
-            const thread = await deps.exporter.threadInfo(threadId);
+            const thread = await deps.exporter.threadInfo(threadId).catch((cause: unknown) => {
+              throw new PluginCliError(`Could not read thread ${threadId}: ${errorMessage(cause)}`, {
+                code: "thread_unreadable",
+                hint: "Try again in a moment.",
+              });
+            });
             if (!thread) {
               throw new PluginCliError(`No thread with id ${threadId}.`, {
                 code: "thread_not_found",

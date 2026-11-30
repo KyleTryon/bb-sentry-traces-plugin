@@ -17,6 +17,16 @@ All notable changes to this plugin are listed here. Versions follow
   only as a needs-configuration notice. An environment name Sentry would not
   accept (spaces, slashes, `None`) is refused too.
 - `bb sentry-traces status` lists the projects not sent.
+- Fixed: a model name that is not a model id, such as the path of a local
+  model file, was sent as written, with content capture off too. A requested
+  model, a fallback model and one a trace provider names are now sent only
+  when they read as a model id.
+- Fixed: a workflow call's provider, model and reasoning level, Workflows'
+  statuses and a worker's run and call ids were sent as written with content
+  capture off. Each is now sent only when it reads as an id.
+- Fixed: a retry was dropped for good when bb could not read its thread
+  once, as while bb starts. It is dropped only when bb says the thread is
+  gone.
 - Fixed: on a thread with a very long history, the first turn sent of an
   agent that reports a cost and no tokens carried the cost of the whole
   thread, not its own.

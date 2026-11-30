@@ -8,16 +8,17 @@ import { envelope, nanos, span as otlpSpan, attributes } from "../src/core/otlp.
 import { recap, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { scrubText, scrubValue } from "../src/core/scrub/value.js";
-import { oneLine } from "../src/core/text.js";
+import { modelId, oneLine } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { programTable } from "../src/core/trace/programs.js";
 import type { Turn } from "../src/core/trace/types.js";
 import { HostInfoReader } from "../src/export/host-info.js";
 import { resourceOf } from "../src/export/settings.js";
-import { turnSpans } from "../src/export/spans.js";
+import { modelName, turnSpans } from "../src/export/spans.js";
 import { sanitizeAttributes, sanitizeContent, traceSchema } from "../src/integrations/providers/schema.js";
 import { providerSpans } from "../src/integrations/providers/spans.js";
 import type { TraceContext } from "../src/integrations/providers/types.js";
+import { workflowSpans } from "../src/integrations/workflows/spans.js";
 import { parseDsn, sendSpans } from "../src/sentry.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr, DSN, History, SECRETS } from "./helpers.js";
@@ -470,6 +471,153 @@ describe("models a provider names outside a prompt", () => {
     const spans = spansFor(oneTurn(history, false), false);
     expect(wire(spans)).not.toContain("secret");
     expect(spans.every((span) => attr(span, "gen_ai.request.model") === undefined)).toBe(true);
+  });
+});
+
+describe("model names", () => {
+  // Read like free text or a file, not a model id: a custom agent's model can be a local file.
+  const NOT_MODELS = [SECRETS.path, `run ${SECRETS.prompt}`, "~/models/PATH-TEXT.gguf", "../PATH-TEXT/model", "a//PATH-TEXT"];
+
+  it("sends a model id as it is, with a vendor or a tag", () => {
+    for (const id of ["claude-fable-5-2", "zai-coding-plan/glm-5.4", "hf.co/acme/coder:q4", "llama3:8b"]) {
+      expect(modelId(id), id).toBe(id);
+      expect(modelName(`${id}[1m]`), id).toBe(id);
+    }
+    for (const text of [...NOT_MODELS, "", "x".repeat(101)]) expect(modelId(text), text).toBeNull();
+  });
+
+  it.each([false, true])("sends no requested model that is not a model id (content %s)", (content) => {
+    for (const model of NOT_MODELS) {
+      const history = new History();
+      history.turn({ model });
+      const spans = spansFor(oneTurn(history, content), false);
+      expect(wire(spans), model).not.toContain("TEXT");
+      expect(spans.every((span) => attr(span, "gen_ai.request.model") === undefined)).toBe(true);
+      expect(spans.filter((span) => span.name.startsWith("chat")).map((span) => span.name)).toContain("chat unknown");
+    }
+  });
+
+  it("sends no fallback model that is not a model id", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.push("provider/modelFallback", { fallbackModel: `use ${SECRETS.path}`, reason: "rate_limit_error" }, "turn-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "a reply" }, 600);
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, false), false);
+    expect(wire(spans)).not.toContain("TEXT");
+    for (const span of spans) {
+      const answered = attr(span, "gen_ai.response.model");
+      expect(answered === undefined || answered === "claude-fable-5-2").toBe(true);
+    }
+  });
+
+  it("sends no model a trace provider named, or one kept from before the check, unless it is a model id", () => {
+    const history = new History();
+    history.start("turn-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "a reply" }, 600);
+    history.complete("turn-1");
+    const claimed = spansFor(oneTurn(history, false), false, context({ model: SECRETS.path }));
+    expect(wire(claimed)).not.toContain("TEXT");
+    const kept = new TraceBuilder({ content: false, model: SECRETS.path });
+    kept.apply(history.events);
+    expect(wire(spansFor(kept.snapshot(history.now)[0]!, false))).not.toContain("TEXT");
+  });
+});
+
+describe("workflow runs without content capture", () => {
+  const free = `${SECRETS.prompt} ${SECRETS.path}`;
+  const call = {
+    id: free,
+    index: 0,
+    label: SECRETS.workflowLabel,
+    phase: SECRETS.phaseTitle,
+    status: free,
+    provider: free,
+    model: SECRETS.path,
+    reasoningLevel: free,
+    childThreadId: free,
+    error: SECRETS.toolError,
+    createdAt: 1_800_000_010_000,
+    startedAt: 1_800_000_011_000,
+    finishedAt: 1_800_000_020_000,
+  };
+  const run = (overrides: Record<string, unknown> = {}) => ({
+    id: free,
+    name: free,
+    status: free,
+    phases: [{ title: SECRETS.phaseTitle, calls: [call] }],
+    unphasedCalls: [],
+    error: SECRETS.toolError,
+    createdAt: 1_800_000_009_000,
+    startedAt: 1_800_000_010_000,
+    finishedAt: 1_800_000_030_000,
+    ...overrides,
+  });
+  const placement = { traceId: "a".repeat(32), parentSpanId: null, attributes: {}, pipeline: true };
+
+  it("sends nothing of a run's or a call's free text", () => {
+    const spans = workflowSpans(run(), free, placement, false, 1_800_000_040_000);
+    expect(wire(spans)).not.toContain("TEXT");
+    const sent = spans.find((span) => span.name.startsWith("workflow.call"))!;
+    for (const key of [
+      "bb.workflow.run_id",
+      "bb.workflow.origin_thread_id",
+      "bb.workflow.call_id",
+      "bb.workflow.call.status",
+      "bb.workflow.call.thread_id",
+      "bb.provider.id",
+      "gen_ai.request.model",
+      "gen_ai.request.reasoning.level",
+    ]) {
+      expect(attr(sent, key), key).toBeUndefined();
+    }
+    expect(attr(spans[0]!, "bb.workflow.status")).toBeUndefined();
+  });
+
+  it("sends its ids, statuses, provider, model and reasoning level when they read as such", () => {
+    const spans = workflowSpans(
+      run({
+        id: "wf_7",
+        name: "review-changes",
+        status: "succeeded",
+        phases: [
+          {
+            calls: [
+              { ...call, id: "call_0", status: "succeeded", provider: "claude-code", model: "claude-sonnet-5-5", reasoningLevel: "medium", childThreadId: "thr_w1" },
+            ],
+          },
+        ],
+      }),
+      "thr_one",
+      placement,
+      false,
+      1_800_000_040_000,
+    );
+    expect(wire(spans)).not.toContain("TEXT");
+    const sent = spans.find((span) => span.name.startsWith("workflow.call"))!;
+    expect(attr(spans[0]!, "bb.workflow.status")).toBe("succeeded");
+    expect(attr(sent, "bb.workflow.run_id")).toBe("wf_7");
+    expect(attr(sent, "bb.workflow.origin_thread_id")).toBe("thr_one");
+    expect(attr(sent, "bb.workflow.call_id")).toBe("call_0");
+    expect(attr(sent, "bb.workflow.call.status")).toBe("succeeded");
+    expect(attr(sent, "bb.workflow.call.thread_id")).toBe("thr_w1");
+    expect(attr(sent, "bb.provider.id")).toBe("claude-code");
+    expect(attr(sent, "gen_ai.request.model")).toBe("claude-sonnet-5-5");
+    expect(attr(sent, "gen_ai.request.reasoning.level")).toBe("medium");
+  });
+
+  it("sends nothing of a worker's ids that do not read as ids, on its turns", () => {
+    const history = new History();
+    history.turn();
+    const spans = turnSpans(oneTurn(history, false), {
+      thread: THREAD,
+      captureContent: false,
+      now: history.now,
+      trace: null,
+      workflow: { runId: free, callId: free, originThreadId: free, name: free, callIndex: 0 },
+      usage: new Map(),
+    });
+    expect(wire(spans)).not.toContain("TEXT");
   });
 });
 

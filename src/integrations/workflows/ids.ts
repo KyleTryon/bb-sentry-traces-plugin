@@ -3,6 +3,7 @@
  * ids are derived in any export, so a run is one trace however it is sent.
  */
 import { spanIdFor, traceIdFor, type AttributeValue } from "../../core/otlp.js";
+import { identifier, plainId } from "../../core/text.js";
 
 /** Where a worker thread sits in a Workflows run. */
 export interface WorkflowContext {
@@ -31,19 +32,21 @@ export function workflowCallSpanId(runId: string, callId: string): string {
 
 /**
  * The attributes every span of a workflow run carries. `pipeline` is off
- * inside a provider's trace that names a pipeline of its own.
+ * inside a provider's trace that names a pipeline of its own. The ids are
+ * sent only when they read as ids: a worker's come from thread metadata, which
+ * any client can write.
  */
 export function workflowAttributes(
   workflow: WorkflowContext,
   pipeline: boolean,
 ): Record<string, AttributeValue> {
   return {
-    "bb.workflow.run_id": workflow.runId,
-    "bb.workflow.name": workflow.name,
-    "bb.workflow.origin_thread_id": workflow.originThreadId,
-    "bb.workflow.call_id": workflow.callId,
+    "bb.workflow.run_id": identifier(workflow.runId),
+    "bb.workflow.name": identifier(workflow.name),
+    "bb.workflow.origin_thread_id": plainId(workflow.originThreadId),
+    "bb.workflow.call_id": identifier(workflow.callId),
     "bb.workflow.call.index": workflow.callIndex ?? undefined,
     // Left out entirely when off, so it cannot blank the run's own value.
-    ...(pipeline ? { "gen_ai.pipeline.name": workflow.name } : {}),
+    ...(pipeline ? { "gen_ai.pipeline.name": identifier(workflow.name) } : {}),
   };
 }

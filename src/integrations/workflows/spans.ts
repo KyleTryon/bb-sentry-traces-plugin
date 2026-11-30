@@ -4,7 +4,7 @@
  */
 import { span as otlpSpan, type AttributeValue, type OtlpSpan } from "../../core/otlp.js";
 import { scrub } from "../../core/scrub/cut.js";
-import { identifier } from "../../core/text.js";
+import { identifier, modelId, plainId } from "../../core/text.js";
 import { MAX_ERROR } from "../../core/trace/types.js";
 import {
   workflowAttributes,
@@ -51,7 +51,9 @@ export function deletedWorkflowSpans(
  * threads' turns are sent separately and hang under their call by id.
  *
  * Phase titles, call labels and error text are written by whoever wrote the
- * script, often a model, so they are sent only with content capture.
+ * script, often a model, so they are sent only with content capture. So are a
+ * call's provider, model and reasoning level, and Workflows' own statuses and
+ * ids could be anything: each is sent only when it reads as what it should be.
  */
 export function workflowSpans(
   run: WorkflowRunView,
@@ -87,7 +89,7 @@ export function workflowSpans(
         ...base,
         "sentry.op": "gen_ai.invoke_workflow",
         "gen_ai.operation.name": "invoke_workflow",
-        "bb.workflow.status": run.status,
+        "bb.workflow.status": plainId(run.status),
         "error.type": failed ? "workflow_failed" : undefined,
       },
       error: failed
@@ -110,21 +112,21 @@ export function workflowSpans(
       attributes: {
         ...base,
         "sentry.op": "bb.workflow.call",
-        "bb.workflow.call_id": call.id,
+        "bb.workflow.call_id": identifier(call.id),
         "bb.workflow.call.index": call.index,
-        "bb.workflow.call.status": call.status,
+        "bb.workflow.call.status": plainId(call.status),
         "bb.workflow.phase.index": phaseIndex ?? undefined,
         "bb.workflow.phase": captureContent && call.phase ? scrub(call.phase, 120) : undefined,
         // A cached call replayed an earlier result and ran no agent.
         "bb.workflow.call.cached": call.cached || undefined,
-        "bb.workflow.call.thread_id": call.childThreadId,
+        "bb.workflow.call.thread_id": plainId(call.childThreadId),
         "bb.workflow.call.provider_retries": call.providerRetryAttempts || undefined,
         "bb.workflow.call.repairs": call.repairAttempts || undefined,
         "bb.agent.id": agent?.agentId,
         "bb.agent.name": agent?.agentName,
-        "bb.provider.id": call.provider,
-        "gen_ai.request.model": call.model,
-        "gen_ai.request.reasoning.level": call.reasoningLevel,
+        "bb.provider.id": plainId(call.provider),
+        "gen_ai.request.model": modelId(call.model),
+        "gen_ai.request.reasoning.level": identifier(call.reasoningLevel),
         "error.type": callFailed ? "workflow_call_failed" : undefined,
       },
       error: callFailed

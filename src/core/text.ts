@@ -80,6 +80,18 @@ export function plainId(value: string | null | undefined): string | null {
 }
 
 /**
+ * A model id as providers write one: `claude-opus-5-5[1m]`,
+ * `zai-coding-plan/glm-5.4`, `hf.co/acme/coder:q4`. Anything else may be free
+ * text or a path to a local model file, so it is not a model: each part
+ * between slashes starts with a letter or digit, which refuses `/abs/path`,
+ * `./rel`, `../up` and `~/home`.
+ */
+export function modelId(value: string | null | undefined): string | null {
+  const id = (value ?? "").trim();
+  return id.length <= 100 && /^[A-Za-z0-9][\w.:@[\]-]*(?:\/[A-Za-z0-9][\w.:@[\]-]*)*$/.test(id) ? id : null;
+}
+
+/**
  * A tool's name as sent without content capture: `shell`, `Read`,
  * `mcp__docs__search`. Tool names come from providers and MCP servers, which
  * could put anything in one, so only a plain identifier passes: no `/`, no
