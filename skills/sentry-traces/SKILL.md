@@ -33,7 +33,7 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 | --- | --- | --- |
 | `dsn` | none | Sentry DSN. Secret. |
 | `enabled` | `false` | Send traces. |
-| `captureContent` | `false` | Also send prompts, replies, tool arguments and outputs. |
+| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs. |
 | `environment` | none | Environment label in Sentry. |
 
 ## Rules

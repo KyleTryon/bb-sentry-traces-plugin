@@ -51,7 +51,7 @@ unless the host is `localhost`: traces and the key would travel unencrypted.
 | --- | --- | --- |
 | `dsn` | none | The Sentry project to send to. The plugin reports needs-configuration until it is set; export picks up a new DSN at once, and `bb plugin reload sentry-traces` clears the notice. |
 | `enabled` | `false` | Send traces. |
-| `captureContent` | `false` | Also send prompts, replies, tool arguments and tool outputs. |
+| `captureContent` | `false` | Also send prompts, replies, the model's thinking where the agent shows it, tool arguments and tool outputs. |
 | `environment` | none | A label for Sentry's environment filter, such as `laptop`. |
 | `commandPrograms` | none | More program names to report on command spans, comma or space separated, such as `deploy-tool, ship:deploy`. A name is a plain identifier without a path or spaces; `:category` sets its category, otherwise it is `custom`. See [Command programs](#command-programs). |
 
@@ -205,15 +205,19 @@ With `captureContent` off (the default), a span carries only:
 - the model, reasoning level, token counts or cost, and the thread, turn and
   project ids
 
-It does not carry prompts, replies, command lines, tool arguments, tool
-outputs, file paths, error text, the thread title, or the task a subagent was
+It does not carry prompts, replies, the model's thinking, command lines, tool
+arguments, tool outputs, file paths, error text, the thread title, or the task a subagent was
 given. Without the first prompt, Sentry lists each conversation as untitled.
 
 With `captureContent` on, spans also carry the prompt and replies
 (`gen_ai.input.messages`, `gen_ai.output.messages`), each call's arguments and
-result, error text, and the thread title. Each reply goes on the `chat` span
-of the model time that wrote it, and the turn's `invoke_agent` span carries
-its last reply, the answer. That text first passes a scrubber
+result, error text, and the thread title. The prompt goes on the turn's first
+`chat` span and each reply on the `chat` span of the model time that wrote
+it, so Sentry's transcript reads in order; the turn's `invoke_agent` span
+carries the prompt and the last reply, the answer. Where an agent shows its
+model's thinking (Claude Code and some ACP agents do), each stretch of it
+goes on its `chat` span as a `reasoning` part, which Sentry shows as a
+collapsed row. That text first passes a scrubber
 that replaces common secret shapes, then caps each field, so a cut cannot
 split a secret into a piece that no longer looks like one. It covers, among
 others:

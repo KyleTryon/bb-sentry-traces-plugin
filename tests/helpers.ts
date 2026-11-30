@@ -5,6 +5,7 @@ import type { TraceEvent } from "../src/core/trace/types.js";
 export const SECRETS = {
   prompt: "PROMPT-TEXT-zebra",
   reply: "REPLY-TEXT-walrus",
+  thought: "THOUGHT-TEXT-pangolin",
   command: "deploy-acme-prod.sh --token COMMAND-TEXT-otter",
   output: "OUTPUT-TEXT-heron",
   path: "/home/me/PATH-TEXT-lynx/secret-plan.md",
@@ -98,7 +99,7 @@ export class History {
     this.request(requestId, SECRETS.prompt, options.model);
     this.wait(50);
     this.start(turnId, requestId);
-    this.item(turnId, { type: "reasoning", id: `${turnId}-r1`, summary: [], content: [] }, 800);
+    this.item(turnId, { type: "reasoning", id: `${turnId}-r1`, summary: [], content: [SECRETS.thought] }, 800);
     this.item(
       turnId,
       {

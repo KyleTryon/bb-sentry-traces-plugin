@@ -153,14 +153,22 @@ function errorText(message: string | null, captureContent: boolean): string | nu
   return captureContent ? scrub(message, MAX_ERROR) : errorCode(message);
 }
 
-function messages(role: "user" | "assistant", texts: readonly string[]): string | undefined {
-  const parts = texts.filter(Boolean).map((content) => ({ type: "text", content }));
+function messages(
+  role: "user" | "assistant",
+  texts: readonly string[],
+  reasoning: readonly string[] = [],
+): string | undefined {
+  // Thinking comes first: Sentry shows it as its own row above the text.
+  const parts = [
+    ...reasoning.filter(Boolean).map((content) => ({ type: "reasoning", content })),
+    ...texts.filter(Boolean).map((content) => ({ type: "text", content })),
+  ];
   return parts.length > 0 ? JSON.stringify([{ role, parts }]) : undefined;
 }
 
 /**
- * The replies that fit the cap, newest kept first: the last reply is the
- * answer. Each keeps its end, the way the trace already cut it.
+ * The replies, or the thoughts, that fit the cap, newest kept first: the last
+ * reply is the answer. Each keeps its end, the way the trace already cut it.
  */
 function fitReplies(replies: readonly Reply[]): string[] {
   const kept: string[] = [];
@@ -176,7 +184,7 @@ function fitReplies(replies: readonly Reply[]): string[] {
 }
 
 /**
- * The replies each model stretch wrote: a reply belongs to the last stretch
+ * The replies, or the thoughts, each model stretch wrote: a reply belongs to the last stretch
  * that started before it finished, so text written between two tool calls
  * goes with the model request that wrote it. One from before every stretch
  * goes with the first.
@@ -365,6 +373,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     stretches.push({ start: turn.start, end: turnEnd, phases: ["model"] });
   }
   const replies = captureContent ? repliesByStretch(turn.replies, stretches) : [];
+  const thoughts = captureContent ? repliesByStretch(turn.thoughts, stretches) : [];
   // The run's output is its answer: the last thing its agent wrote. Each
   // message goes on the model request that wrote it; with none to carry
   // them, the run keeps them all.
@@ -460,8 +469,14 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
             : {}),
         "bb.usage.turns": usage && usage.turns > 1 ? usage.turns : undefined,
         ...(last ? context : {}),
-        "gen_ai.input.messages": last ? inputMessages : undefined,
-        "gen_ai.output.messages": messages("assistant", fitReplies(replies[index] ?? [])),
+        // The prompt is what the turn's first model request was given; Sentry
+        // shows it where the span that carries it starts.
+        "gen_ai.input.messages": index === 0 ? inputMessages : undefined,
+        "gen_ai.output.messages": messages(
+          "assistant",
+          fitReplies(replies[index] ?? []),
+          fitReplies(thoughts[index] ?? []),
+        ),
       },
     });
     if (usage) usageSpan = chat;

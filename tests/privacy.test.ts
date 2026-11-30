@@ -292,6 +292,50 @@ describe("error text without content capture", () => {
   });
 });
 
+describe("the model's thinking", () => {
+  const thinking = (item: Record<string, unknown>) => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "reasoning", id: "r1", ...item }, 800);
+    history.item("turn-1", { type: "commandExecution", id: "c1", command: "ls" }, 500, { exitCode: 0 });
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "done" }, 300);
+    history.complete("turn-1");
+    return history;
+  };
+  const reasoning = (spans: OtlpSpan[]) =>
+    spans.flatMap((span) => {
+      const output = attr(span, "gen_ai.output.messages");
+      if (output === undefined) return [];
+      return (JSON.parse(String(output)) as Array<{ parts: Array<{ type: string; content: string }> }>)
+        .flatMap((message) => message.parts)
+        .filter((part) => part.type === "reasoning")
+        .map((part) => part.content);
+    });
+
+  it("is not kept or sent with content off", () => {
+    const history = thinking({ summary: [], content: [SECRETS.thought] });
+    const turn = oneTurn(history, false);
+    expect(turn.thoughts).toEqual([]);
+    expect(wire(spansFor(turn, false))).not.toContain(SECRETS.thought);
+    // A turn folded with content on, sent with it off.
+    expect(wire(spansFor(oneTurn(history, true), false))).not.toContain(SECRETS.thought);
+  });
+
+  it("is sent scrubbed as reasoning parts on its chat span with content capture, never on the run", () => {
+    const history = thinking({ summary: [], content: [`${SECRETS.thought} `, "ghp_abcdefghijklmnopqrstuvwxyz0123"] });
+    const spans = spansFor(oneTurn(history, true), true);
+    expect(reasoning(spans.filter((span) => span.name.startsWith("chat ")))).toEqual([
+      `${SECRETS.thought} [redacted]`,
+    ]);
+    expect(reasoning(spans.filter((span) => span.name.startsWith("invoke_agent ")))).toEqual([]);
+  });
+
+  it("reads a summary when the provider shows no content, as strings or records", () => {
+    const history = thinking({ content: [], summary: [{ type: "summary_text", text: "Checked " }, "the logs"] });
+    expect(oneTurn(history, true).thoughts.map((thought) => thought.text)).toEqual(["Checked the logs"]);
+  });
+});
+
 describe("free-text names", () => {
   const withCalls = (content: boolean) => {
     const history = new History();

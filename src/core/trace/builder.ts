@@ -82,6 +82,19 @@ const AGENT_TASK_TYPES = new Set(["local_agent", "local_subagent"]);
 /** Span kinds a later event can turn into a subagent: calls, not commands or edits. */
 const DELEGATING_KINDS = new Set<SpanKind>(["tool"]);
 
+/**
+ * What a `reasoning` item shows of the model's thinking: its `content`, or
+ * else its `summary`. Each is a list of strings or of records with a `text`.
+ */
+function thoughtText(item: Record<string, unknown>): string {
+  const read = (value: unknown): string =>
+    (Array.isArray(value) ? value : [])
+      .map((part: unknown) => (typeof part === "string" ? part : text(record(part)['text'])))
+      .join("")
+      .trim();
+  return read(item['content']) || read(item['summary']);
+}
+
 interface Request {
   input: string | null;
   sender: string | null;
@@ -250,6 +263,7 @@ export class TraceBuilder {
       return {
         ...turn,
         replies: turn.replies.map((reply) => ({ ...reply })),
+        thoughts: turn.thoughts.map((thought) => ({ ...thought })),
         end,
         status: turn.end === null && stale ? "interrupted" : turn.status,
         spans: spanIds.flatMap((id) => {
@@ -443,6 +457,7 @@ export class TraceBuilder {
       context: null,
       input: null,
       replies: [],
+      thoughts: [],
       start: event.createdAt,
       end: null,
       status: "running",
@@ -617,15 +632,14 @@ export class TraceBuilder {
     const activity = ACTIVITY_ITEMS[type];
     if (activity !== undefined) {
       this.foldActivity(turn, id, activity, parentToolCallId, event);
-      // Only the turn's own agent writes the replies the user reads.
-      if (
-        this.content &&
-        type === "agentMessage" &&
-        event.type === "item/completed" &&
-        !parentToolCallId
-      ) {
-        const reply = text(item['text']).trim();
-        if (reply) turn.replies.push({ at: event.createdAt, text: scrubTail(reply, MAX_REPLY) });
+      // Only the turn's own agent writes the replies the user reads, and
+      // only its thinking is the turn's.
+      if (this.content && event.type === "item/completed" && !parentToolCallId) {
+        const written = type === "agentMessage" ? text(item['text']).trim() : thoughtText(item);
+        if (written) {
+          const kept = { at: event.createdAt, text: scrubTail(written, MAX_REPLY) };
+          (type === "agentMessage" ? turn.replies : turn.thoughts).push(kept);
+        }
       }
       return;
     }
