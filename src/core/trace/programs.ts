@@ -59,7 +59,7 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
   ],
   search: [
     "rg", "grep", "egrep", "fgrep", "find", "fd", "fdfind", "ag", "ack", "fzf", "locate", "mdfind",
-    "ast-grep", "sg", "comby", "ctags", "zoekt", "ugrep", "where", "whereis",
+    "ast-grep", "sg", "comby", "ctags", "zoekt", "ugrep", "zgrep", "where", "whereis",
   ],
   file: [
     "ls", "cat", "bat", "less", "more", "head", "tail", "sed", "awk", "gawk", "cp", "mv", "rm", "rmdir",
@@ -383,4 +383,28 @@ export function commandProgram(command: string, content: boolean, table: Program
   const first = main?.[0];
   if (!main || !first || first.startsWith("-") || isShellCode(first)) return UNKNOWN;
   return programOfWords(main, content, table);
+}
+
+/**
+ * Programs whose exit code 1 is an answer, not a failure: nothing matched,
+ * the files differ, the condition is false, nothing was running.
+ */
+const ANSWERS_WITH_ONE = new Set([
+  "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "ugrep", "diff", "colordiff", "cmp", "test", "expr",
+  "which", "command", "type", "pgrep", "pkill", "killall", "lsof",
+]);
+/** `[ -f x ]` and `[[ -n $x ]]` are `test`. */
+const TEST_BRACKETS = new Set(["[", "[["]);
+
+/**
+ * Whether exit code 1 from this command line is an answer rather than a
+ * failure. The exit code of a line is its last command's, so that command
+ * decides: `cat f | grep x` yes, `grep x f && npm test` no. Only a program
+ * on the list counts, read the same with and without content capture.
+ */
+export function exitOneIsAnswer(command: string, table: ProgramTable): boolean {
+  const last = simpleCommands(command).at(-1);
+  if (!last) return false;
+  if (TEST_BRACKETS.has(last[0] ?? "")) return true;
+  return ANSWERS_WITH_ONE.has(programOfWords(last, false, table).name);
 }

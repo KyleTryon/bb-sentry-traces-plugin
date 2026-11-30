@@ -60,7 +60,8 @@ import {
   type TraceEvent,
   reportModel,
 } from "./types.js";
-import { programTable, type ProgramTable } from "./programs.js";
+import { exitOneIsAnswer, programTable, type ProgramTable } from "./programs.js";
+import { unwrapCommand } from "./shell.js";
 import { scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
 import { record, text, type Json } from "../text.js";
@@ -116,7 +117,8 @@ function itemStatus(value: unknown): Status {
 function errorTypeFor(status: Status, earlier: Span["errorType"]): Span["errorType"] {
   if (status === "failed") return "tool_error";
   if (status === "interrupted") return "interrupted";
-  return earlier;
+  // A call that failed and then completed after all did not fail.
+  return earlier === "tool_error" ? null : earlier;
 }
 
 // Anyone can type this line, so only what reads as a thread id is taken for the sender.
@@ -157,6 +159,8 @@ export class TraceBuilder {
    * another agent. Kept by id, since the pointer can come before the call.
    */
   private readonly delegators = new Set<string>();
+  /** Commands whose line ends in a program that answers with exit code 1. */
+  private readonly answersWithOne = new Set<string>();
   /** The agent kind a tool call's arguments name, for when it turns out to be a subagent. */
   private readonly kindHints = new Map<string, string>();
   /**
@@ -645,6 +649,7 @@ export class TraceBuilder {
       return;
     }
     const description = describe(item, this.content, this.programs);
+    if (description.kind === "command") this.noteCommandLine(id, item);
     if (parentToolCallId) this.via.set(id, parentToolCallId);
     const span: Span = {
       ...this.blankSpan(id, event.seq),
@@ -675,6 +680,7 @@ export class TraceBuilder {
     const command = item['command'];
     if (Array.isArray(command) ? command.length === 0 : !text(command).trim()) return;
     const { program, name, detail, args } = describe(item, this.content, this.programs);
+    this.noteCommandLine(span.id, item);
     span.program = program;
     if (!this.content) return;
     span.name = name;
@@ -711,11 +717,32 @@ export class TraceBuilder {
     span.callEnd = Math.max(event.createdAt, span.start);
   }
 
+  /** Keeps what a command's line says about its exit code, for an event of its row without the line. */
+  private noteCommandLine(id: string, item: Json): void {
+    const command = item['command'];
+    if (Array.isArray(command) ? command.length === 0 : !text(command).trim()) return;
+    if (exitOneIsAnswer(unwrapCommand(command), this.programs)) this.answersWithOne.add(id);
+    else this.answersWithOne.delete(id);
+  }
+
+  /**
+   * Whether a command its agent called completed did fail: it exited with a
+   * code above 0. Some agents (Grok over ACP) report every command that ran
+   * as completed, whatever it exited with; others mark it failed themselves.
+   * Exit code 1 from a program that answers with it is no failure.
+   */
+  private exitedWithFailure(span: Span, item: Json): boolean {
+    if (span.kind !== "command" || span.exitCode === null || span.exitCode <= 0) return false;
+    this.noteCommandLine(span.id, item);
+    return !(span.exitCode === 1 && this.answersWithOne.has(span.id));
+  }
+
   private finish(span: Span, item: Json, event: TraceEvent): void {
     span.end = Math.max(event.createdAt, span.start);
     span.endSeq = event.seq;
     span.status = itemStatus(item['status']);
     if (typeof item['exitCode'] === "number") span.exitCode = item['exitCode'];
+    if (span.status === "completed" && this.exitedWithFailure(span, item)) span.status = "failed";
     span.errorType = errorTypeFor(span.status, span.errorType);
     if (!this.content) return;
     // A tool's error text and output are tool output.
