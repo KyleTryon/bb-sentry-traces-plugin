@@ -330,9 +330,61 @@ describe("the model's thinking", () => {
     expect(reasoning(spans.filter((span) => span.name.startsWith("invoke_agent ")))).toEqual([]);
   });
 
-  it("reads a summary when the provider shows no content, as strings or records", () => {
-    const history = thinking({ content: [], summary: [{ type: "summary_text", text: "Checked " }, "the logs"] });
+  it("reads a summary when the provider shows no content, a blank line between its sections", () => {
+    const history = thinking({
+      content: [],
+      summary: ["**Checking logs**\n\nLooked at them.", "**Reading config**\n\nIt is wrong.", 7],
+    });
+    expect(oneTurn(history, true).thoughts.map((thought) => thought.text)).toEqual([
+      "**Checking logs**\n\nLooked at them.\n\n**Reading config**\n\nIt is wrong.",
+    ]);
+  });
+
+  it("joins the pieces of its content as one text", () => {
+    const history = thinking({ content: ["Check", "ed the logs"], summary: ["SUMMARY"] });
     expect(oneTurn(history, true).thoughts.map((thought) => thought.text)).toEqual(["Checked the logs"]);
+  });
+
+  it("stays on the run of a turn with no chat span, and only with content capture", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "reasoning", id: "r1", summary: [], content: [SECRETS.thought] }, 0);
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "done" }, 0);
+    history.complete("turn-1");
+    // With no timed activity in a turn too short for model time, and no
+    // usage to stand a model request in for, there is no chat span.
+    const turn = { ...oneTurn(history, true), activity: [] };
+    const spans = spansFor(turn, true);
+    expect(spans.filter((span) => span.name.startsWith("chat "))).toEqual([]);
+    expect(reasoning(spans)).toEqual([SECRETS.thought]);
+    expect(wire(spansFor(turn, false))).not.toContain(SECRETS.thought);
+  });
+
+  it("gives way first when a message would be too long for one attribute, which stays JSON", () => {
+    // Newlines and quotes double in JSON, so text under the cap can make JSON over it.
+    const long = (word: string) => `${word}\n"`.repeat(20_000);
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "reasoning", id: "r1", summary: [], content: [long("think")] }, 800);
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: long("answer") }, 300);
+    history.item("turn-1", { type: "commandExecution", id: "c1", command: "ls" }, 500, { exitCode: 0 });
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, true), true);
+    for (const span of spans) {
+      const output = attr(span, "gen_ai.output.messages");
+      if (output === undefined) continue;
+      expect(String(output).length).toBeLessThanOrEqual(32_000);
+      expect(() => JSON.parse(String(output)) as unknown).not.toThrow();
+    }
+    const chat = spans.find((span) => String(attr(span, "gen_ai.output.messages") ?? "").includes("answer"));
+    const parts = (JSON.parse(String(attr(chat!, "gen_ai.output.messages"))) as Array<{
+      parts: Array<{ type: string; content: string }>;
+    }>)[0]!.parts;
+    // The answer keeps its end; the thinking took the cut.
+    const answer = parts.find((part) => part.type === "text")!.content;
+    expect(answer.endsWith('answer\n"')).toBe(true);
+    const thought = parts.find((part) => part.type === "reasoning")?.content ?? "";
+    expect(thought.length).toBeLessThan(answer.length);
   });
 });
 
