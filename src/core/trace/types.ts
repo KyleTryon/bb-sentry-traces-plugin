@@ -122,7 +122,7 @@ export interface Activity {
   end: number | null;
 }
 
-/** A message the turn's own agent wrote, and when it finished writing it. */
+/** A message the turn's own agent wrote, or a stretch of its thinking, and when it finished. */
 export interface Reply {
   at: number;
   text: string;
@@ -159,6 +159,8 @@ export interface Turn {
   input: string | null;
   /** The turn's own agent's replies, oldest first. Empty unless content capture is on. */
   replies: Reply[];
+  /** The turn's own agent's thinking, as far as its provider shows it, oldest first. Empty unless content capture is on. */
+  thoughts: Reply[];
   start: number;
   /** Null while it runs. */
   end: number | null;
@@ -184,7 +186,7 @@ export interface TraceEvent {
 }
 
 export interface TraceBuilderOptions {
-  /** Keep prompts, replies, arguments and outputs. Off keeps none of them. */
+  /** Keep prompts, replies, thinking, arguments and outputs. Off keeps none of them. */
   content: boolean;
   /** How many top-level turns came before the first event this builder will see. */
   indexOffset?: number;

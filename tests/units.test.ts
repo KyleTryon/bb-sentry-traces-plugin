@@ -609,6 +609,7 @@ describe("TraceBuilder", () => {
       status: "completed",
       input: null,
       replies: [],
+      thoughts: [],
     });
     expect(turn.spans.map((span) => [span.kind, span.toolName, span.status])).toEqual([
       ["command", "shell", "completed"],
@@ -637,6 +638,7 @@ describe("TraceBuilder", () => {
     const turn = itemAt(builder.snapshot(history.now), 0);
     expect(turn.input).toBe(SECRETS.prompt);
     expect(turn.replies).toEqual([{ at: expect.any(Number) as number, text: SECRETS.reply }]);
+    expect(turn.thoughts).toEqual([{ at: expect.any(Number) as number, text: SECRETS.thought }]);
     expect(itemAt(turn.spans, 0)).toMatchObject({
       name: "deploy-acme-prod.sh",
       args: SECRETS.command,
@@ -832,6 +834,7 @@ describe("turn dimensions and rollups", () => {
     context: null,
     input: null,
     replies: [],
+    thoughts: [],
     start: T,
     end: T + 10_000,
     status: "completed",

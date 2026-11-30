@@ -8,7 +8,7 @@ contract other plugins use to report traces to it.
 ## Rules
 
 - **Privacy first.** With `captureContent` off, nothing a user or model wrote
-  may leave the machine: no prompts, replies, command lines, paths, arguments,
+  may leave the machine: no prompts, replies, thinking, command lines, paths, arguments,
   outputs, titles or free-text errors. Names must be plain identifiers or a
   fixed fallback. Every new attribute needs a test in `tests/privacy.test.ts`
   that shows what it sends with content off.

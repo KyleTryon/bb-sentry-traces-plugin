@@ -699,10 +699,10 @@ describe("content capture", () => {
     expect(attr(tool, "gen_ai.tool.call.result")).toBe(SECRETS.output);
   });
 
-  it("puts each reply on the model request that wrote it, and only the answer on the run", async () => {
+  it("puts each reply and thought on the model request that wrote it, and only the answer on the run", async () => {
     const { history, emit, spans } = await setup({ settings: { captureContent: true } });
     history.request("req-1").start("turn-1", "req-1");
-    history.wait(400);
+    history.item("turn-1", { type: "reasoning", id: "r1", summary: [], content: ["Logs are the place to start."] }, 400);
     history.item("turn-1", { type: "agentMessage", id: "m1", text: "Looking at the logs first." }, 300);
     history.item("turn-1", { type: "commandExecution", id: "c1", command: "ls" }, 1_000, { exitCode: 0 });
     history.wait(400);
@@ -727,10 +727,12 @@ describe("content capture", () => {
       .filter((span) => span.name.startsWith("chat "))
       .sort((a, b) => Number(BigInt(a.startTimeUnixNano) - BigInt(b.startTimeUnixNano)));
     expect(chats.map(output)).toEqual([
-      ["Looking at the logs first."],
+      ["Logs are the place to start.", "Looking at the logs first."],
       ["Found it; checking the config."],
       ["The answer."],
     ]);
+    // The prompt goes with the turn's first model request, where Sentry shows it.
+    expect(chats.map((chat) => attr(chat, "gen_ai.input.messages") !== undefined)).toEqual([true, false, false]);
   });
 
   it("keeps the end of a long reply and the true size of each cut", async () => {

@@ -6,6 +6,14 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- With `captureContent` on, the model's thinking is sent where the agent
+  shows it (Claude Code and some ACP agents do): each stretch of it goes on
+  the `chat` span that thought it, as a `reasoning` part, scrubbed and capped
+  like a reply. Sentry shows it as a collapsed row in the conversation.
+  Nothing of it is kept or sent with `captureContent` off.
+- The prompt goes on the turn's first `chat` span, not its last. Sentry puts
+  a user message where the span that carries it starts, so the prompt showed
+  at the end of its turn in the conversation.
 - With `captureContent` on, each message an agent writes during a turn goes
   on the `chat` span of the model request that wrote it, and the
   `invoke_agent` span's output is the turn's last message: its answer.
