@@ -190,22 +190,35 @@ function fitReplies(replies: readonly Reply[], room = MAX_REPLY): string[] {
 }
 
 /**
- * The assistant message of the replies and thoughts that fit, as JSON no
- * longer than an attribute may be: escaping makes the JSON longer than its
- * text, and a message the attribute cap cuts is no longer JSON. Thinking
- * gives way first, then the oldest replies, so the answer goes last.
+ * Messages as JSON no longer than an attribute may be: escaping makes the
+ * JSON longer than its text, and a message the attribute cap cuts is no
+ * longer JSON. `build` makes the JSON from how much text each part may keep;
+ * the first part with room gives way first.
+ */
+function fitJson(rooms: number[], build: (rooms: readonly number[]) => string | undefined): string | undefined {
+  for (;;) {
+    const json = build(rooms);
+    const over = (json?.length ?? 0) - MAX_ATTRIBUTE_CHARS;
+    const index = rooms.findIndex((room) => room > 0);
+    if (over <= 0 || index < 0) return over <= 0 ? json : undefined;
+    // Each pass takes at least one character of room, so this ends.
+    rooms[index] = Math.max(0, rooms[index]! - over);
+  }
+}
+
+/**
+ * The assistant message of the replies and thoughts that fit: thinking gives
+ * way first, then the oldest replies, so the answer goes last.
  */
 function outputMessages(replies: readonly Reply[], thoughts: readonly Reply[] = []): string | undefined {
-  let replyRoom = MAX_REPLY;
-  let thoughtRoom = MAX_REPLY;
-  for (;;) {
-    const json = messages("assistant", fitReplies(replies, replyRoom), fitReplies(thoughts, thoughtRoom));
-    const over = (json?.length ?? 0) - MAX_ATTRIBUTE_CHARS;
-    if (over <= 0) return json;
-    // Each pass takes at least one character of room, so this ends.
-    if (thoughtRoom > 0) thoughtRoom = Math.max(0, thoughtRoom - over);
-    else replyRoom = Math.max(0, replyRoom - over);
-  }
+  return fitJson([MAX_REPLY, MAX_REPLY], ([thoughtRoom, replyRoom]) =>
+    messages("assistant", fitReplies(replies, replyRoom), fitReplies(thoughts, thoughtRoom)),
+  );
+}
+
+/** The user message of the prompt, its start kept. */
+function inputMessages(prompt: string): string | undefined {
+  return fitJson([MAX_INPUT], ([room]) => messages("user", [rescrub(prompt, room ?? 0)]));
 }
 
 /**
@@ -381,8 +394,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   // requested: Sentry lists the response model on chat spans.
   const answeredBy = (end: number) =>
     (turn.fallback && end >= turn.fallback.at ? modelName(turn.fallback.model) : null) ?? model;
-  const input = captureContent && turn.input ? rescrub(turn.input, MAX_INPUT) : null;
-  const inputMessages = input ? messages("user", [input]) : undefined;
+  const input = captureContent && turn.input ? inputMessages(turn.input) : undefined;
   // The level the turn's own agent was asked to reason at: on its span and its
   // chat spans, where the cost is. A subagent may run at a level of its own,
   // and a tool call has none, so neither claims it.
@@ -453,7 +465,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "bb.environment.branch":
           captureContent && thread.branch ? scrub(thread.branch, 200) : undefined,
         "error.type": turn.status === "failed" ? "turn_failed" : undefined,
-        "gen_ai.input.messages": inputMessages,
+        "gen_ai.input.messages": input,
         "gen_ai.output.messages": runOutput,
       },
       error:
@@ -498,7 +510,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         ...(last ? context : {}),
         // The prompt is what the turn's first model request was given; Sentry
         // shows it where the span that carries it starts.
-        "gen_ai.input.messages": index === 0 ? inputMessages : undefined,
+        "gen_ai.input.messages": index === 0 ? input : undefined,
         "gen_ai.output.messages": outputMessages(replies[index] ?? [], thoughts[index] ?? []),
       },
     });

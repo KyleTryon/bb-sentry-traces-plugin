@@ -16,6 +16,9 @@ All notable changes to this plugin are listed here. Versions follow
   attribute drops thinking first, then its oldest replies, instead of being
   cut into invalid JSON. Nothing of it is kept or sent with `captureContent`
   off.
+- A prompt whose JSON is too long for one attribute, because escaping
+  doubled it, keeps its start and stays valid JSON in
+  `gen_ai.input.messages` instead of being cut into invalid JSON.
 - The prompt goes on the turn's first `chat` span, not its last. Sentry puts
   a user message where the span that carries it starts, so the prompt showed
   at the end of its turn in the conversation.
