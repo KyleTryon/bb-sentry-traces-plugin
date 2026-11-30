@@ -17,6 +17,15 @@ All notable changes to this plugin are listed here. Versions follow
   only as a needs-configuration notice. An environment name Sentry would not
   accept (spaces, slashes, `None`) is refused too.
 - `bb sentry-traces status` lists the projects not sent.
+- Fixed: on a thread with a very long history, the first turn sent of an
+  agent that reports a cost and no tokens carried the cost of the whole
+  thread, not its own.
+- Fixed: `bb sentry-traces export` showed old turns as the newest for a
+  thread longer than one read, and could put the thread's whole token total
+  on one of them. It now reads the whole thread, and says so when a thread
+  is too long even for that.
+- Fixed: a provider trace that ended with no spans was sent no root, so the
+  thread turns already sent into it had no parent in Sentry.
 
 - With `captureContent` on, the model's thinking is sent where the agent
   records it, as a reasoning item's text or its summary (Claude Code, Codex

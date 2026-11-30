@@ -698,6 +698,27 @@ describe("trace providers", () => {
       expect(second.parentSpanId).toBe(root.spanId);
       expect(third.parentSpanId).toBe(second.spanId);
     });
+
+    it("gives a trace that ends with no spans a root, so the turns sent into it have one", async () => {
+      const { history, emit, tick, spans, sent, claim, report } = await setup();
+      await claim({ [THREAD]: context() });
+      history.turn();
+      await emit("thread.idle");
+      const turn = must(spans().find((span) => span.name.startsWith("invoke_agent")), "turn span");
+      await report({ key: KEY, ended: true, spans: [] });
+      await tick();
+      const structure = sent.at(-1)!.spans;
+      expect(names(structure)).toEqual([`${P}.trace feature`]);
+      const root = must(structure[0], "root span");
+      expect(root.spanId).toBe(providerSpanId(P, KEY, "root"));
+      expect(root.traceId).toBe(providerTraceId(P, KEY));
+      expect(turn.parentSpanId).toBe(root.spanId);
+      expect(attr(root, "bb.inferred")).toBe(true);
+      // Sent once: the next sweep has nothing left of it.
+      const posts = sent.length;
+      await tick();
+      expect(sent).toHaveLength(posts);
+    });
   });
 });
 

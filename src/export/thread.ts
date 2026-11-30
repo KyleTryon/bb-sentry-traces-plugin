@@ -10,6 +10,7 @@ import {
   BACKGROUND_AGENT_WAIT_MS,
   MAX_CATCH_UP_READS,
   MAX_PARTIAL_IDS,
+  MAX_PREVIEW_READS,
   MAX_TURNS_PER_EXPORT,
   MAX_WAITING_TURNS,
   THREAD_KEY,
@@ -58,15 +59,16 @@ export async function previewThread(
   workflow: WorkflowContext | null;
   /** The usage shown is the thread's total on the last turn, not what each turn sent. */
   usageIsTotal: boolean;
+  /** The thread has more events than a preview reads: its newest turns may be missing. */
+  incomplete: boolean;
 }> {
-  const folded = await fold(ctx, thread.id, undefined, options.captureContent);
-  const eligible = options.includeRunning
-    ? folded.turns
-    : folded.turns.filter((turn) => turn.end !== null);
+  const { turns, whole } = await foldAll(ctx, thread.id, options.captureContent);
+  const eligible = options.includeRunning ? turns : turns.filter((turn) => turn.end !== null);
   const picked = options.turns === "all" ? eligible : eligible.slice(-options.turns);
   const usage = new Map<string, TurnUsage>();
   const newest = picked.at(-1);
-  if (newest && picked.length === folded.turns.length) {
+  // The total is the whole thread's: it only fits turns that are the whole thread.
+  if (newest && whole && picked.length === turns.length) {
     const total = await readUsage(ctx, thread.id);
     if (total && !isEmptyUsage(total)) {
       usage.set(newest.id, {
@@ -90,7 +92,48 @@ export async function previewThread(
       usage,
     }),
   );
-  return { spans, turns: picked.length, trace, workflow, usageIsTotal: usage.size > 0 && picked.length > 1 };
+  return {
+    spans,
+    turns: picked.length,
+    trace,
+    workflow,
+    usageIsTotal: usage.size > 0 && picked.length > 1,
+    incomplete: !whole,
+  };
+}
+
+/**
+ * Every turn of a thread, for a preview: one read after another, each starting
+ * where the one before it could stop without losing a turn, as an export's do.
+ * `whole` is false when the reads ran out before the thread's newest event.
+ */
+async function foldAll(
+  ctx: ExportContext,
+  threadId: string,
+  captureContent: boolean,
+): Promise<{ turns: Turn[]; whole: boolean }> {
+  const turns: Turn[] = [];
+  let state: ThreadState | undefined;
+  for (let reads = 1; ; reads++) {
+    const folded = await fold(ctx, threadId, state, captureContent);
+    if (!folded.truncated) return { turns: [...turns, ...folded.turns], whole: true };
+    const now = ctx.now();
+    const finished = folded.turns.filter((turn) => turn.end !== null);
+    // A turn whose background agent still works is read again, with what it did since.
+    const waiting = new Set(
+      finished
+        .filter((turn) => hasRunningAgent(turn) && now - (turn.end ?? now) < BACKGROUND_AGENT_WAIT_MS)
+        .map((turn) => turn.index),
+    );
+    const point = resumePoint(ctx, folded, state, finished.at(-1)?.index ?? null, waiting);
+    // Held back by a turn or prompt it cannot read past, or too long a history.
+    if (point.resumeSeq <= (state?.resumeSeq ?? 0) || reads >= MAX_PREVIEW_READS) {
+      return { turns: [...turns, ...folded.turns], whole: false };
+    }
+    // The next read starts after these turns; the others it reads again.
+    turns.push(...folded.turns.filter((turn) => turn.firstSeq <= point.resumeSeq));
+    state = { sentTurn: null, ...point, usage: null, usageKnown: false, updatedAt: now };
+  }
 }
 
 /** The read a thread's export starts from, once its first reads are done. */
@@ -200,6 +243,9 @@ async function catchUp(
       sentTurn: null,
       ...point,
       usage: state?.usage ?? null,
+      // The starting cost goes with the starting total: without it, the first
+      // turn sent would carry the cost of the whole history.
+      cost: state?.cost ?? null,
       usageKnown: state?.usageKnown ?? false,
       partial: null,
       updatedAt: ctx.now(),
