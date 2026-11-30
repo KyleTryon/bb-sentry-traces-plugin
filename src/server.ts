@@ -7,14 +7,14 @@
  * Sentry SDK here and no global instrumentation: plugin code shares bb's
  * server process, so this only builds OTLP/JSON and posts it with `fetch`.
  */
-import type { BbPluginApi, StandardSchemaV1 } from "@get-bb/plugin-sdk";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { CLI_NAME, registerCli } from "./cli.js";
 import { Exporter } from "./export/exporter.js";
-import { sends } from "./export/settings.js";
+import { projectIds, sends } from "./export/settings.js";
 import { type ExportSettings } from "./export/types.js";
-import { invalidPrograms, programsMessage } from "./core/trace/programs.js";
 import { registerProviderRpc } from "./integrations/providers/rpc.js";
 import { parseDsn, type Fetch } from "./sentry.js";
+import { SETTINGS } from "./settings.js";
 import { toThreadInfo } from "./thread.js";
 
 /** How often failed exports are retried and ended traces and workflow runs are sent. */
@@ -25,42 +25,6 @@ export interface PluginOptions {
   fetch?: Fetch;
   now?: () => number;
 }
-
-/**
- * A text setting's check: at most `max` characters. Written out rather than
- * taken from zod, whose failure type does not fit the SDK's `path?` under
- * exactOptionalPropertyTypes.
- */
-function maxLength(max: number, message: string): StandardSchemaV1<string, string> {
-  return {
-    "~standard": {
-      version: 1,
-      vendor: "bb-sentry-traces",
-      validate: (value) =>
-        typeof value === "string" && value.length <= max ? { value } : { issues: [{ message }] },
-    },
-  };
-}
-
-/** Settings above this many characters are refused. */
-const MAX_PROGRAMS_SETTING = 4_000;
-
-/** The extra program names: plain names, each with an optional `:category`. */
-const programList: StandardSchemaV1<string, string> = {
-  "~standard": {
-    version: 1,
-    vendor: "bb-sentry-traces",
-    validate: (value) => {
-      if (typeof value !== "string") return { issues: [{ message: "Expected text" }] };
-      if (value.length > MAX_PROGRAMS_SETTING) {
-        return { issues: [{ message: `Use at most ${MAX_PROGRAMS_SETTING} characters` }] };
-      }
-      const invalid = invalidPrograms(value);
-      if (invalid.length === 0) return { value };
-      return { issues: [{ message: programsMessage(invalid) }] };
-    },
-  },
-};
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -77,37 +41,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 export function createPlugin(options: PluginOptions = {}) {
   return async function plugin(bb: BbPluginApi) {
-    const settings = bb.settings.define({
-      dsn: {
-        type: "string",
-        label: "Sentry DSN (Project settings > Client Keys)",
-        secret: true,
-      },
-      enabled: {
-        type: "boolean",
-        label: "Send traces to Sentry",
-        default: false,
-      },
-      captureContent: {
-        type: "boolean",
-        label: "Also send prompts, replies, tool arguments and outputs",
-        default: false,
-      },
-      environment: {
-        type: "string",
-        label: "Environment label, such as dev or laptop",
-        default: "",
-        experimental_schema: maxLength(64, "Use at most 64 characters"),
-      },
-      commandPrograms: {
-        type: "string",
-        label:
-          "More program names to report on shell commands, comma or space separated, " +
-          "such as deploy-tool or deploy-tool:deploy",
-        default: "",
-        experimental_schema: programList,
-      },
-    });
+    const settings = bb.settings.define(SETTINGS);
 
     const readSettings = async (): Promise<ExportSettings> => {
       const values = await settings.get();
@@ -117,6 +51,7 @@ export function createPlugin(options: PluginOptions = {}) {
         captureContent: values['captureContent'],
         environment: values['environment'],
         commandPrograms: values['commandPrograms'],
+        excludedProjects: values['excludedProjects'],
       };
     };
 
@@ -159,6 +94,9 @@ export function createPlugin(options: PluginOptions = {}) {
       // from now on is sent, not what finished in between. Loading the
       // plugin, as at a restart, is not turning it on.
       if (sends(next) && !sends(previous)) void exporter.noteSendingOn();
+      // A project sent again sends what finishes from now on, the same way.
+      const kept = new Set(projectIds(next['excludedProjects']));
+      if (projectIds(previous['excludedProjects']).some((id) => !kept.has(id))) void exporter.noteIncluded();
     });
 
     // A turn that just finished, or a thread that just failed: send what is new.
@@ -169,7 +107,7 @@ export function createPlugin(options: PluginOptions = {}) {
       });
     }
     bb.events.on("thread.active", ({ thread }) => {
-      void exporter.noteActive(thread.id);
+      void exporter.noteActive(toThreadInfo(thread));
     });
     bb.events.on("thread.deleted", ({ thread }) => {
       void exporter.forget(thread.id);

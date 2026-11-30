@@ -20,6 +20,16 @@ export function targetOf(settings: ExportSettings): { target: SentryTarget } | {
   return parsed.ok ? { target: parsed.target } : { reason: parsed.reason };
 }
 
+/** The project ids a setting lists, comma or space separated. */
+export function projectIds(value: string | undefined): string[] {
+  return (value ?? "").split(/[\s,]+/).filter(Boolean);
+}
+
+/** Whether the settings keep a thread of this project from being sent. */
+export function excludes(settings: ExportSettings, projectId: string | null): boolean {
+  return projectId !== null && projectIds(settings.excludedProjects).includes(projectId);
+}
+
 /** Whether these setting values send anything: export turned on, with a DSN that reads. */
 export function sends(values: { enabled?: unknown; dsn?: unknown }): boolean {
   return values.enabled === true && parseDsn(typeof values.dsn === "string" ? values.dsn : undefined).ok;

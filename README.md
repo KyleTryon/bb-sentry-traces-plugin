@@ -45,19 +45,21 @@ unless the host is `localhost`: traces and the key would travel unencrypted.
 
 ### Settings
 
-![The plugin's settings in bb: Sentry DSN, Send traces to Sentry, Also send prompts, replies, tool arguments and outputs, and Environment label](docs/images/settings.png)
+![The plugin's settings in bb: Sentry DSN, Send traces to Sentry, Send conversation content, Environment, Projects not to send and Extra command programs, each with a line of help](docs/images/settings.png)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `dsn` | none | The Sentry project to send to. The plugin reports needs-configuration until it is set; export picks up a new DSN at once, and `bb plugin reload sentry-traces` clears the notice. |
+| `dsn` | none | The Sentry project to send to. A DSN that cannot send is refused when it is saved. The plugin reports needs-configuration until one is set; export picks up a new DSN at once, and `bb plugin reload sentry-traces` clears the notice. |
 | `enabled` | `false` | Send traces. |
-| `captureContent` | `false` | Also send prompts, replies, the model's thinking where the agent shows it, tool arguments and tool outputs. |
-| `environment` | none | A label for Sentry's environment filter, such as `laptop`. |
+| `captureContent` | `false` | Also send prompts, replies, the model's thinking where the agent shows it, tool arguments and outputs, error text, thread titles and branch names. See [What is sent](#what-is-sent). |
+| `environment` | none | A name for Sentry's environment filter, such as `laptop`. Sentry's rules apply: no spaces or slashes, not `None`, at most 64 characters. |
+| `excludedProjects` | none | bb project ids, comma or space separated, whose threads are never sent: nothing of them is read for export or leaves the machine. `bb project list` shows the ids. |
 | `commandPrograms` | none | More program names to report on command spans, comma or space separated, such as `deploy-tool, ship:deploy`. A name is a plain identifier without a path or spaces; `:category` sets its category, otherwise it is `custom`. See [Command programs](#command-programs). |
 
 Turning `enabled` on sends turns that finish from then on. It does not send a
 thread's earlier history, and the same goes for turning it back on after a
-pause or setting a DSN again: what happened in between is not sent.
+pause, setting a DSN again, or taking a project off `excludedProjects`: what
+happened in between is not sent.
 
 ## What you get in Sentry
 

@@ -22,10 +22,44 @@ afterEach(disposeHosts);
 
 describe("configuration", () => {
   it("says how to clear the notice, and checks a DSN changed later", async () => {
-    const { harness } = await setup({ settings: { dsn: "" } });
-    expect(harness.inspection.needsConfigurationMessages[0]).toContain("bb plugin reload sentry-traces");
-    await harness.behavior.setSettings({ dsn: "not a url" });
-    expect(harness.inspection.needsConfigurationMessages.at(-1)).toContain("The DSN is not a URL.");
+    const { harness } = await setup();
+    expect(harness.inspection.needsConfigurationMessages).toEqual([]);
+    await harness.behavior.setSettings({ dsn: "" });
+    expect(harness.inspection.needsConfigurationMessages.at(-1)).toContain("No DSN is set.");
+    expect(harness.inspection.needsConfigurationMessages.at(-1)).toContain("bb plugin reload sentry-traces");
+  });
+
+  it("refuses a DSN that cannot send when it is saved, without echoing its key", async () => {
+    const { harness } = await setup();
+    await expect(harness.behavior.setSettings({ dsn: "not a url" })).rejects.toThrow(/The DSN is not a URL\./);
+    const noProject = harness.behavior.setSettings({ dsn: "https://KEY-TEXT-heron@o1.ingest.sentry.io/" });
+    await expect(noProject).rejects.toThrow(/does not end with a project id/);
+    await expect(noProject).rejects.not.toThrow(/KEY-TEXT-heron/);
+  });
+
+  it.each([
+    ["my laptop", /spaces or slashes/],
+    ["dev/kyle", /spaces or slashes/],
+    ["None", /None/],
+    ["x".repeat(65), /at most 64/],
+  ])("refuses %j as an environment, as Sentry would", async (environment, message) => {
+    const { harness } = await setup();
+    await expect(harness.behavior.setSettings({ environment })).rejects.toThrow(message);
+    await harness.behavior.setSettings({ environment: " laptop " });
+  });
+
+  it("sends nothing of a thread whose project is not sent, and reads none of it", async () => {
+    const { harness, history, emit, sent } = await setup({ settings: { excludedProjects: "proj_x, proj_1" } });
+    history.turn();
+    await emit("thread.active");
+    await emit("thread.idle");
+    expect(sent).toHaveLength(0);
+    expect(harness.inspection.sdk.callsTo("threads.events.list")).toHaveLength(0);
+    await expect(harness.behavior.setSettings({ excludedProjects: "proj_1 ../secret" })).rejects.toThrow(
+      /Not a project id: \.\.\/secret/,
+    );
+    const status = await harness.behavior.runCli(["status"]);
+    expect(status.stdout).toContain("projects not sent: proj_x, proj_1");
   });
 
   it("reports needs-configuration until a DSN is set, and sends nothing", async () => {

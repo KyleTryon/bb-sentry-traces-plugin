@@ -14,6 +14,11 @@ export const STATS_KEY = "stats";
  * DSN set. What was remembered of a thread before then is from before the gap.
  */
 export const SENDING_SINCE_KEY = "sendingSince";
+/**
+ * When a project was last taken off the projects not to send. What a thread
+ * of such a project remembered before then is from before its gap.
+ */
+export const INCLUDED_SINCE_KEY = "includedSince";
 /** When storage was last pruned of threads long untouched. */
 export const PRUNED_AT_KEY = "prunedAt";
 /** Where 0.1.0 kept the same entries as one map per kind; moved over once. */

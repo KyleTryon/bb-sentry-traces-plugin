@@ -4,7 +4,7 @@
  * every other entry is stored under a key of its own.
  */
 import { queue } from "../core/queue.js";
-import { LEGACY_KEYS, SENDING_SINCE_KEY, STATS_KEY } from "./constants.js";
+import { INCLUDED_SINCE_KEY, LEGACY_KEYS, SENDING_SINCE_KEY, STATS_KEY } from "./constants.js";
 import { type ExportContext, type Stats, type ThreadState } from "./types.js";
 
 export function kv(ctx: ExportContext) {
@@ -12,8 +12,20 @@ export function kv(ctx: ExportContext) {
 }
 
 /** When sending last became possible after it was not, or null if it never did while loaded. */
-export async function sendingSince(ctx: ExportContext): Promise<number | null> {
+async function sendingSince(ctx: ExportContext): Promise<number | null> {
   return (await kv(ctx).get<number>(SENDING_SINCE_KEY)) ?? null;
+}
+
+/**
+ * When sending last became possible for this thread: as `sendingSince`, or
+ * later for a thread whose project was not sent until a project was taken off
+ * that list.
+ */
+export async function threadSendingSince(ctx: ExportContext, state: ThreadState | undefined): Promise<number | null> {
+  const since = await sendingSince(ctx);
+  if (!state?.excluded) return since;
+  const included = (await kv(ctx).get<number>(INCLUDED_SINCE_KEY)) ?? null;
+  return included === null ? since : Math.max(since ?? included, included);
 }
 
 /**

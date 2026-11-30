@@ -4,6 +4,7 @@
  */
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Exporter } from "./export/exporter.js";
+import { projectIds } from "./export/settings.js";
 import type { ExportSettings } from "./export/types.js";
 import { envelope, type OtlpSpan } from "./core/otlp.js";
 import { syntheticSpans } from "./synthetic.js";
@@ -69,6 +70,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               sending: settings.enabled && dsn.ok,
               captureContent: settings.captureContent,
               environment: settings.environment || null,
+              excludedProjects: projectIds(settings.excludedProjects),
               stats,
               pendingRetries: queues.retries,
               openTraces: queues.openTraces,
@@ -86,6 +88,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               ...(dsn.ok && dsn.warning ? [`  warning: ${dsn.warning}`] : []),
               `  content capture: ${settings.captureContent ? "on (prompts, replies, thinking, tool arguments and outputs are sent)" : "off (names, timing, status and token counts only)"}`,
               `  environment: ${settings.environment || "(none)"}`,
+              `  projects not sent: ${report.excludedProjects.join(", ") || "(none)"}`,
               `Sent: ${stats.turnsSent} turns, ${stats.spansSent} spans, ${stats.workflowsSent} workflow runs, ${stats.tracesSent} provider traces`,
               `  last success: ${ago(stats.lastSuccessAt, at)}`,
               `  failures: ${stats.failures}${stats.lastError ? ` (last ${ago(stats.lastFailureAt, at)}: ${stats.lastError})` : ""}`,

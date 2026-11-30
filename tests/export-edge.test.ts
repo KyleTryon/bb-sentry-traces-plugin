@@ -267,6 +267,45 @@ describe("turning sending off and on again", () => {
     expect(inputTokens(spans())).toEqual([100, 50]);
   });
 
+  it("sends only turns that finish after a project is sent again", async () => {
+    const { bb, history: h, clock, emit, spans, setSettings } = await setup({
+      settings: { excludedProjects: "proj_other proj_1" },
+    });
+    const later = (ms: number) => {
+      h.wait(Math.max(0, clock.now - h.now) + ms);
+      clock.now = h.now;
+    };
+    later(1_000);
+    await emit("thread.active");
+    h.turn();
+    h.usage(TOTAL);
+    await emit("thread.idle");
+    later(60_000);
+    h.turn();
+    await emit("thread.idle");
+    expect(spans()).toHaveLength(0);
+    expect(await bb.storage.kv.list("retry:")).toEqual([]);
+
+    later(60_000);
+    // Taking another project off the list leaves this one out still.
+    await setSettings({ excludedProjects: "proj_1" });
+    h.turn();
+    await emit("thread.idle");
+    expect(spans()).toHaveLength(0);
+
+    later(60_000);
+    await setSettings({ excludedProjects: "proj_other" });
+    later(1_000);
+    await emit("thread.active");
+    h.turn();
+    clock.now = h.now;
+    h.usage({ ...TOTAL, inputTokens: 150 });
+    await emit("thread.idle");
+    expect(turnIndexes(spans())).toEqual([4]);
+    // The turn carries only its own tokens, not those of the turns left out.
+    expect(inputTokens(spans())).toEqual([50]);
+  });
+
   it("does not send a turn of the gap left waiting for a retry", async () => {
     let status = 503;
     const { bb, history: h, emit, tick, clock, spans, setSettings } = await setup({ respond: () => status });
