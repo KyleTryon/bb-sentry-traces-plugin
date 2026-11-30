@@ -636,7 +636,7 @@ describe("TraceBuilder", () => {
     builder.apply(history.events);
     const turn = itemAt(builder.snapshot(history.now), 0);
     expect(turn.input).toBe(SECRETS.prompt);
-    expect(turn.replies).toEqual([SECRETS.reply]);
+    expect(turn.replies).toEqual([{ at: expect.any(Number) as number, text: SECRETS.reply }]);
     expect(itemAt(turn.spans, 0)).toMatchObject({
       name: "deploy-acme-prod.sh",
       args: SECRETS.command,

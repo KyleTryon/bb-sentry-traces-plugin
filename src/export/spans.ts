@@ -29,6 +29,7 @@ import {
   MAX_INPUT,
   MAX_REPLY,
   MAX_RESULT,
+  type Reply,
   type Span,
   type Turn,
 } from "../core/trace/types.js";
@@ -161,17 +162,36 @@ function messages(role: "user" | "assistant", texts: readonly string[]): string 
  * The replies that fit the cap, newest kept first: the last reply is the
  * answer. Each keeps its end, the way the trace already cut it.
  */
-function fitReplies(replies: readonly string[]): string[] {
+function fitReplies(replies: readonly Reply[]): string[] {
   const kept: string[] = [];
   let room = MAX_REPLY;
   for (let index = replies.length - 1; index >= 0 && room > 0; index--) {
-    const text = replies[index];
+    const text = replies[index]?.text;
     if (text === undefined) continue;
     const reply = rescrub(text, room, "end");
     kept.unshift(reply);
     room -= reply.length;
   }
   return kept;
+}
+
+/**
+ * The replies each model stretch wrote: a reply belongs to the last stretch
+ * that started before it finished, so text written between two tool calls
+ * goes with the model request that wrote it. One from before every stretch
+ * goes with the first.
+ */
+function repliesByStretch(replies: readonly Reply[], stretches: readonly ModelStretch[]): Reply[][] {
+  const groups = stretches.map((): Reply[] => []);
+  for (const reply of replies) {
+    let index = 0;
+    for (const [at, stretch] of stretches.entries()) {
+      if (stretch.start > reply.at) break;
+      index = at;
+    }
+    groups[index]?.push(reply);
+  }
+  return groups;
 }
 
 function toolSpanName(span: Span): string {
@@ -330,7 +350,6 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     (turn.fallback && end >= turn.fallback.at ? modelName(turn.fallback.model) : null) ?? model;
   const input = captureContent && turn.input ? rescrub(turn.input, MAX_INPUT) : null;
   const inputMessages = input ? messages("user", [input]) : undefined;
-  const outputMessages = captureContent ? messages("assistant", fitReplies(turn.replies)) : undefined;
   // The level the turn's own agent was asked to reason at: on its span and its
   // chat spans, where the cost is. A subagent may run at a level of its own,
   // and a tool call has none, so neither claims it.
@@ -345,6 +364,13 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   if (stretches.length === 0 && turnUsage) {
     stretches.push({ start: turn.start, end: turnEnd, phases: ["model"] });
   }
+  const replies = captureContent ? repliesByStretch(turn.replies, stretches) : [];
+  // The run's output is its answer: the last thing its agent wrote. Each
+  // message goes on the model request that wrote it; with none to carry
+  // them, the run keeps them all.
+  const outputMessages = captureContent
+    ? messages("assistant", fitReplies(stretches.length > 0 ? turn.replies.slice(-1) : turn.replies))
+    : undefined;
 
   // How full the context window got by the turn's end: on the agent's run and on its last model request.
   const context = contextAttributes(turn.context);
@@ -435,7 +461,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "bb.usage.turns": usage && usage.turns > 1 ? usage.turns : undefined,
         ...(last ? context : {}),
         "gen_ai.input.messages": last ? inputMessages : undefined,
-        "gen_ai.output.messages": last ? outputMessages : undefined,
+        "gen_ai.output.messages": messages("assistant", fitReplies(replies[index] ?? [])),
       },
     });
     if (usage) usageSpan = chat;
