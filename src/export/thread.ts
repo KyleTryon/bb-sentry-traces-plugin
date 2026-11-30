@@ -20,9 +20,9 @@ import { placeNow, placeThread } from "./location.js";
 import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
 import { clearRetry, scheduleCheck, scheduleRetry } from "./retries.js";
 import { noteTrace, noteWorkflow } from "./runs.js";
-import { resourceOf, stillSending, targetOf } from "./settings.js";
+import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
 import { type TurnUsage, turnSpans } from "./spans.js";
-import { fromBeforeGap, kv, recordFailure, recordSuccess, sendingSince } from "./store.js";
+import { fromBeforeGap, kv, recordFailure, recordSuccess, threadSendingSince } from "./store.js";
 import type { ExportContext, ExportOutcome, Folded, ThreadState } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import type { TraceContext } from "../integrations/providers/types.js";
@@ -121,8 +121,11 @@ function dueTurns(
  * A state from before sending was last turned on is read as a thread never
  * sent, still reading on from where it got to.
  */
-function afterGap(state: ThreadState | undefined, since: number | null): ThreadState | undefined {
-  if (!state || !fromBeforeGap(state, since)) return state;
+function afterGap(stored: ThreadState | undefined, since: number | null): ThreadState | undefined {
+  if (!stored) return stored;
+  // Sent again: what it was kept from is past.
+  const { excluded: _excluded, ...state } = stored;
+  if (!fromBeforeGap(state, since)) return state;
   return { ...state, sentTurn: null, usage: null, cost: null, usageKnown: false, usageTurns: 0, waiting: null, partial: null };
 }
 
@@ -394,6 +397,20 @@ async function usageToSend(
   return { usage, current, currentCost, usageWaitsForTurn };
 }
 
+/**
+ * A thread whose project is not sent: nothing is read or sent, and the thread
+ * is marked, so that when its project is sent again the turns that finished
+ * in between are not owed.
+ */
+async function exclude(ctx: ExportContext, thread: ThreadInfo, stored: ThreadState | undefined): Promise<ExportOutcome> {
+  if (!stored?.excluded) {
+    const base: ThreadState = stored ?? { sentTurn: null, resumeSeq: 0, turnsBefore: 0, usage: null, usageKnown: false, updatedAt: 0 };
+    await kv(ctx).set(THREAD_KEY + thread.id, { ...base, excluded: true, updatedAt: ctx.now() } satisfies ThreadState);
+  }
+  await clearRetry(ctx, thread.id);
+  return { kind: "excluded" };
+}
+
 export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Promise<ExportOutcome> {
   const settings = await ctx.settings();
   if (!settings.enabled) return { kind: "disabled" };
@@ -401,8 +418,10 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
   if ("reason" in resolved) return { kind: "not-configured" };
 
   const key = THREAD_KEY + thread.id;
-  const since = await sendingSince(ctx);
-  const start = afterGap(await kv(ctx).get<ThreadState>(key), since);
+  const stored = await kv(ctx).get<ThreadState>(key);
+  if (excludes(settings, thread.projectId)) return exclude(ctx, thread, stored);
+  const since = await threadSendingSince(ctx, stored);
+  const start = afterGap(stored, since);
   const caught = await catchUp(
     ctx,
     thread,

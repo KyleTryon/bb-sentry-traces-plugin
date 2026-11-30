@@ -18,6 +18,7 @@ import { HostInfoReader } from "./host-info.js";
 import { WorkflowsClient } from "../integrations/workflows/client.js";
 import {
   DISPOSE_WAIT_MS,
+  INCLUDED_SINCE_KEY,
   OPEN_RUN_KEEP_MS,
   PROVIDER_QUIET_MS,
   PRUNE_EVERY_MS,
@@ -33,7 +34,7 @@ import { readCostTotal, readUsage } from "./read.js";
 import { clearRetry, retries, scheduleRetry } from "./retries.js";
 import { previewThread, exportThread } from "./thread.js";
 import { sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./runs.js";
-import { resourceOf, targetOf } from "./settings.js";
+import { excludes, resourceOf, targetOf } from "./settings.js";
 import {
   emptyStats,
   fromBeforeGap,
@@ -41,7 +42,7 @@ import {
   migrate,
   recordFailure,
   recordSuccess,
-  sendingSince,
+  threadSendingSince,
 } from "./store.js";
 import type { ExportContext, ExportOutcome, ExporterDeps, ExportSettings, Stats, ThreadState } from "./types.js";
 import { type ResourceInfo } from "../core/otlp.js";
@@ -114,6 +115,20 @@ export class Exporter {
     return this.noting;
   }
 
+  /**
+   * Notes that a project was taken off the projects not to send: its threads
+   * send the turns that finish from then on, not those that finished before.
+   */
+  noteIncluded(): Promise<void> {
+    const at = this.ctx.now();
+    this.noting = this.noting
+      .then(() => kv(this.ctx).set(INCLUDED_SINCE_KEY, at))
+      .catch((cause: unknown) => {
+        this.ctx.bb.log.warn(`Could not note that a project is sent again: ${errorMessage(cause)}`);
+      });
+    return this.noting;
+  }
+
   /** Runs `work` after everything already queued for the thread. Never rejects. */
   private serialize<T>(threadId: string, work: () => Promise<T>): Promise<T> {
     return queue(this.chains, threadId, work);
@@ -141,15 +156,17 @@ export class Exporter {
    * never been exported, or not since sending was turned on, so the first
    * exported turn is not charged with the thread's history or the gap's.
    */
-  noteActive(threadId: string): Promise<void> {
+  noteActive(thread: ThreadInfo): Promise<void> {
+    const threadId = thread.id;
     return this.serialize(threadId, async () => {
       await this.noting;
       if (this.ctx.disposed) return;
       try {
         const settings = await this.ctx.settings();
         if (!settings.enabled || "reason" in targetOf(settings)) return;
+        if (excludes(settings, thread.projectId)) return;
         const state = await kv(this.ctx).get<ThreadState>(THREAD_KEY + threadId);
-        if (state && !fromBeforeGap(state, await sendingSince(this.ctx))) return;
+        if (state && !fromBeforeGap(state, await threadSendingSince(this.ctx, state))) return;
         // Where the read got to still holds: only what was sent is from before.
         await kv(this.ctx).set(THREAD_KEY + threadId, {
           sentTurn: null,
@@ -159,6 +176,8 @@ export class Exporter {
           usage: await readUsage(this.ctx, threadId),
           cost: await readCostTotal(this.ctx, threadId),
           usageKnown: true,
+          // Still owes nothing from before its project was sent again.
+          ...(state?.excluded ? { excluded: true } : {}),
           updatedAt: this.ctx.now(),
         } satisfies ThreadState);
       } catch (cause) {

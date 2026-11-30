@@ -19,6 +19,8 @@ export interface ExportSettings {
   environment: string;
   /** Program names added to the known ones for command spans, as the setting holds them. */
   commandPrograms?: string;
+  /** Project ids whose threads are not sent, as the setting holds them. */
+  excludedProjects?: string;
 }
 
 /** What is remembered about a thread between exports. */
@@ -49,6 +51,11 @@ export interface ThreadState {
    * the ids of the spans Sentry already has, so they are not sent twice.
    */
   partial?: { turnId: string; spanIds: string[] } | null;
+  /**
+   * Set while the thread's project is not sent. Once it is again, the turns
+   * that finished in between are not owed, as after export was turned off.
+   */
+  excluded?: boolean;
   updatedAt: number;
 }
 
@@ -103,7 +110,7 @@ export interface WorkflowEntry {
 }
 
 export type ExportOutcome =
-  | { kind: "disabled" | "not-configured" | "nothing" }
+  | { kind: "disabled" | "not-configured" | "excluded" | "nothing" }
   | { kind: "sent"; turns: number; spans: number; traceIds: string[] }
   | { kind: "failed"; message: string; retryable: boolean };
 

@@ -6,6 +6,18 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- New setting `excludedProjects`: bb project ids whose threads are never
+  sent. Taking a project off the list sends its turns that finish from then
+  on, not those that finished while it was left out.
+- The settings page has short labels with a line of help under each, and
+  the content capture switch names everything it sends: thinking, error
+  text, thread titles and branch names as well as prompts, replies and tool
+  calls.
+- A DSN that cannot send is refused when it is saved, instead of showing
+  only as a needs-configuration notice. An environment name Sentry would not
+  accept (spaces, slashes, `None`) is refused too.
+- `bb sentry-traces status` lists the projects not sent.
+
 - With `captureContent` on, the model's thinking is sent where the agent
   records it, as a reasoning item's text or its summary (Claude Code, Codex
   and some ACP agents do): each stretch of it goes on the `chat` span that

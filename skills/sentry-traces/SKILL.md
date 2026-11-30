@@ -31,10 +31,12 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `dsn` | none | Sentry DSN. Secret. |
+| `dsn` | none | Sentry DSN. Secret. A DSN that cannot send is refused. |
 | `enabled` | `false` | Send traces. |
-| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs. |
-| `environment` | none | Environment label in Sentry. |
+| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. |
+| `environment` | none | Environment name in Sentry: no spaces or slashes, at most 64 characters. |
+| `excludedProjects` | none | bb project ids (from `bb project list`) whose threads are never sent. |
+| `commandPrograms` | none | More program names to report on command spans. |
 
 ## Rules
 
