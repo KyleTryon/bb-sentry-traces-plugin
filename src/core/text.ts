@@ -92,6 +92,17 @@ export function modelId(value: string | null | undefined): string | null {
 }
 
 /**
+ * A model id as pricing tables know it. Claude Code marks a long context
+ * window with a suffix such as `[1m]`, which no model name has. Checked
+ * wherever a model is sent from: one a trace provider named, a workflow call
+ * named, or one kept in storage from before the check, is not sent unless it
+ * reads as a model id.
+ */
+export function modelName(model: string | null | undefined): string | null {
+  return modelId((model ?? "").replace(/\[[^\]]*\]\s*$/, ""));
+}
+
+/**
  * A tool's name as sent without content capture: `shell`, `Read`,
  * `mcp__docs__search`. Tool names come from providers and MCP servers, which
  * could put anything in one, so only a plain identifier passes: no `/`, no

@@ -7,8 +7,8 @@ import { scrub } from "../../core/scrub/cut.js";
 import { errorCode } from "../../core/text.js";
 import { MAX_ERROR } from "../../core/trace/types.js";
 import {
+  resanitizeContent,
   sanitizeAttributes,
-  sanitizeContent,
   sanitizeSharedAttributes,
   type ProviderSpan,
   type ProviderTrace,
@@ -90,6 +90,38 @@ export function keysToSend(trace: ProviderTrace, sent: ReadonlySet<string>, ende
 }
 
 /**
+ * Keys whose parent chain loops back on itself (including self-parenting).
+ * Only nodes on a cycle are marked; descendants pointing into a cycle keep
+ * their parent once the cycle's nodes fall back to `ROOT_KEY`.
+ */
+function cyclicKeys(spans: readonly ProviderSpan[]): Set<string> {
+  const rawParent = new Map<string, string>();
+  for (const span of spans) {
+    if (span.key !== ROOT_KEY && span.parentKey) rawParent.set(span.key, span.parentKey);
+  }
+  const state = new Map<string, "visiting" | "done">();
+  const cyclic = new Set<string>();
+  for (const start of rawParent.keys()) {
+    if (state.has(start)) continue;
+    const path: string[] = [];
+    let cursor: string | undefined = start;
+    while (cursor !== undefined) {
+      const seen = state.get(cursor);
+      if (seen === "visiting") {
+        for (const key of path.slice(path.indexOf(cursor))) cyclic.add(key);
+        break;
+      }
+      if (seen === "done") break;
+      state.set(cursor, "visiting");
+      path.push(cursor);
+      cursor = rawParent.get(cursor);
+    }
+    for (const key of path) state.set(key, "done");
+  }
+  return cyclic;
+}
+
+/**
  * A provider's trace as spans. Exactly one span is the root, with the key
  * `root`; a span whose parent is missing or unknown hangs under it.
  *
@@ -116,14 +148,16 @@ export function providerSpans(
     pipeline: trace.pipeline || ref.pipeline,
     traceAttributes: { ...ref.traceAttributes, ...sanitizeSharedAttributes(trace.attributes) },
   });
-  const keys = new Set(trace.spans.map((span) => span.key));
+  const unique = firstOfEachKey(trace);
+  const keys = new Set(unique.map((span) => span.key));
+  const cyclic = cyclicKeys(unique);
   const spans: OtlpSpan[] = [];
-  const empty = trace.spans.length === 0;
+  const empty = unique.length === 0;
   if (!keys.has(ROOT_KEY) && (!empty || seen) && (!only || only.has(ROOT_KEY))) {
     // The contract asks for a root; without one, everything would hang in the
     // air, the thread turns already sent into the trace included.
-    const from = empty && seen ? seen.from : Math.min(...trace.spans.map((span) => span.start));
-    const to = empty && seen ? Math.max(seen.from, seen.to) : Math.max(...trace.spans.map((span) => span.end));
+    const from = empty && seen ? seen.from : Math.min(...unique.map((span) => span.start));
+    const to = empty && seen ? Math.max(seen.from, seen.to) : Math.max(...unique.map((span) => span.end));
     spans.push(
       otlpSpan({
         traceId,
@@ -135,10 +169,11 @@ export function providerSpans(
       }),
     );
   }
-  for (const span of firstOfEachKey(trace)) {
+  for (const span of unique) {
     if (only && !only.has(span.key)) continue;
     const isRoot = span.key === ROOT_KEY;
-    const parentKey = span.parentKey && keys.has(span.parentKey) ? span.parentKey : ROOT_KEY;
+    const parentKey =
+      span.parentKey && keys.has(span.parentKey) && !cyclic.has(span.key) ? span.parentKey : ROOT_KEY;
     const failed = span.status === "error";
     // The contract asks for a short, fixed reason; anything else reads as free text.
     const errorType = errorCode(span.errorType) ?? "error";
@@ -153,7 +188,7 @@ export function providerSpans(
         end: span.end,
         attributes: {
           ...sanitizeAttributes(span.attributes),
-          ...(captureContent ? sanitizeContent(span.content) : {}),
+          ...(captureContent ? resanitizeContent(span.content) : {}),
           ...shared,
           ...(isRoot ? rootAttributes : {}),
           "sentry.op": span.op || `${ref.provider}.span`,

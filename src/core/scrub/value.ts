@@ -4,7 +4,7 @@
  * credential-named field is redacted even when its value is not a known shape.
  */
 import { head } from "../text.js";
-import { endMarker, SCRUB_MARGIN, scrub } from "./cut.js";
+import { endMarker, rescrub, SCRUB_MARGIN, scrub } from "./cut.js";
 import { CREDENTIAL_KEY, REDACTED, scrubSecrets } from "./secrets.js";
 
 const MAX_DEPTH = 64;
@@ -59,8 +59,7 @@ export function scrubValue(value: unknown, max: number): string {
   return `${head(clean, max)}${endMarker(over)}`;
 }
 
-/** Scrubs text that may itself be JSON, as a provider's message content is: then as `scrubValue` does. */
-export function scrubText(value: string, max: number): string {
+function scrubJsonText(value: string, max: number): string | null {
   const first = value.trimStart()[0];
   if (first === "{" || first === "[") {
     try {
@@ -69,6 +68,20 @@ export function scrubText(value: string, max: number): string {
       // Not JSON after all.
     }
   }
-  return scrub(value, max);
+  return null;
+}
+
+/** Scrubs text that may itself be JSON, as a provider's message content is: then as `scrubValue` does. */
+export function scrubText(value: string, max: number): string {
+  return scrubJsonText(value, max) ?? scrub(value, max);
+}
+
+/**
+ * Scrubs text that may itself be JSON on its way out: text already cut to `max`
+ * keeps its cut and marker, while fresh text or valid JSON is scrubbed as
+ * `scrubText` does.
+ */
+export function rescrubText(value: string, max: number): string {
+  return scrubJsonText(value, max) ?? rescrub(value, max);
 }
 

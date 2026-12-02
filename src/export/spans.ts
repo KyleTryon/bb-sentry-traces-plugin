@@ -28,7 +28,7 @@ import {
 import { sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, identifier, modelId, oneLine, plainId } from "../core/text.js";
+import { errorCode, identifier, modelName, oneLine, plainId } from "../core/text.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
   MAX_ARGS,
@@ -106,16 +106,6 @@ const VENDOR_NAMES: Record<string, string> = {
   azure: "azure.ai.openai",
   "azure-openai": "azure.ai.openai",
 };
-
-/**
- * A model id as pricing tables know it. Claude Code marks a long context
- * window with a suffix such as `[1m]`, which no model name has. Checked here
- * too, where every model is sent from: one a trace provider named, or one kept
- * in storage from before the check, is not sent unless it reads as a model id.
- */
-export function modelName(model: string | null | undefined): string | null {
-  return modelId((model ?? "").replace(/\[[^\]]*\]\s*$/, ""));
-}
 
 /**
  * The model vendor in OpenTelemetry's names. bb's provider id names the agent
@@ -362,7 +352,11 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     // A provider's own attributes first, so they cannot replace this plugin's.
     // Checked again for a context kept from before the check: they land on every span here.
     ...(trace
-      ? { ...sanitizeSharedAttributes(trace.attributes), ...traceAttributes(trace), "bb.agent.id": trace.agentId }
+      ? {
+          ...sanitizeSharedAttributes(trace.attributes),
+          ...traceAttributes(trace),
+          "bb.agent.id": trace.agentId ? oneLine(trace.agentId, MAX_AGENT_NAME) : undefined,
+        }
       : {}),
     ...(workflow ? workflowAttributes(workflow, !trace?.pipeline) : {}),
     "gen_ai.conversation.id": thread.id,

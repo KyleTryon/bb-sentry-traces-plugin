@@ -51,6 +51,22 @@ All notable changes to this plugin are listed here. Versions follow
 - Fixed: background subagent tasks whose follow-up progress or completion
   events omit `parentToolCallId` (or `taskType`) still finish their
   subagent span and record its token usage.
+- Fixed: a trace provider's thread claim now strips call-scoped attributes
+  before attribute count and size limits apply, and drops
+  `gen_ai.request.reasoning.level` from shared trace and thread attributes so
+  it cannot leak onto tools, waits or subagent runs (an individual provider
+  span can still set it).
+- Fixed: provider span content over 8,000 characters no longer rewrites its
+  cut count on export when `captureContent` is on.
+- Fixed: self-parenting and cyclic parent chains in a trace provider's
+  snapshot now fall back to the root span while keeping descendants pointed at
+  them.
+- Fixed: placing a workflow run in a provider's trace now prefers a span
+  matching its `workflowRunId` over an earlier span matching only its
+  `workflowName`.
+- Fixed: workflow call spans now strip context-window tags such as `[1m]`
+  from `gen_ai.request.model`, and `bb.agent.id` / `bb.agent.name` are capped
+  to a single 80-character line.
 
 - With `captureContent` on, the model's thinking is sent where the agent
   records it, as a reasoning item's text or its summary (Claude Code, Codex
