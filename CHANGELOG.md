@@ -40,6 +40,17 @@ All notable changes to this plugin are listed here. Versions follow
   is too long even for that.
 - Fixed: a provider trace that ended with no spans was sent no root, so the
   thread turns already sent into it had no parent in Sentry.
+- Fixed: POSIX shell `#` comments in command lines are skipped instead of
+  being read as a `#` program or hiding exit-code-1 programs such as `grep`
+  and `rg` at the end of a line.
+- Fixed: detached subagent turns no longer become the active turn, absorb
+  thread-scoped events, capture later detached subagent turns, or skew a
+  later top-level turn's startup span.
+- Fixed: repeated `item/completed` events for the same reply or reasoning
+  item no longer duplicate entries.
+- Fixed: background subagent tasks whose follow-up progress or completion
+  events omit `parentToolCallId` (or `taskType`) still finish their
+  subagent span and record its token usage.
 
 - With `captureContent` on, the model's thinking is sent where the agent
   records it, as a reasoning item's text or its summary (Claude Code, Codex

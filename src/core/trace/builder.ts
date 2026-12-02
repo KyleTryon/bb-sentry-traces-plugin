@@ -52,6 +52,7 @@ import {
   MAX_RESULT,
   type Activity,
   type ActivityKind,
+  type Reply,
   type Span,
   type SpanKind,
   type Status,
@@ -112,7 +113,9 @@ interface Request {
   at: number;
   matched: boolean;
 }
-type TurnState = Omit<Turn, "spans" | "activity"> & {
+type TurnState = Omit<Turn, "spans" | "activity" | "replies" | "thoughts"> & {
+  replies: Map<string, Reply>;
+  thoughts: Map<string, Reply>;
   spanIds: string[];
   activityIds: string[];
   /** When the turn last had an event, for turns that never finished. */
@@ -170,6 +173,8 @@ export class TraceBuilder {
   private readonly pendingTokens = new Map<string, number>();
   /** Subagents whose agent is still working after its tool call returned. */
   private readonly runningAgents = new Set<string>();
+  /** An agent background task's item id to the subagent tool call it belongs to. */
+  private readonly agentTaskParent = new Map<string, string>();
   /**
    * Calls that something ran under: a subagent turn, an agent task, or items
    * of their own. Whatever the tool is called, such a call handed work to
@@ -266,8 +271,8 @@ export class TraceBuilder {
           : { ...item, end: Math.max(item.start, end) };
       return {
         ...turn,
-        replies: turn.replies.map((reply) => ({ ...reply })),
-        thoughts: turn.thoughts.map((thought) => ({ ...thought })),
+        replies: [...turn.replies.values()].map((reply) => ({ ...reply })),
+        thoughts: [...turn.thoughts.values()].map((thought) => ({ ...thought })),
         end,
         status: turn.end === null && stale ? "interrupted" : turn.status,
         spans: spanIds.flatMap((id) => {
@@ -334,9 +339,10 @@ export class TraceBuilder {
       }
       case "turn/completed": {
         const turn = turnId ? this.turns.get(turnId) : undefined;
-        // A known subagent turn ending is not its top-level turn ending. An
-        // unknown turn is most likely the top-level turn the fold began inside.
-        if (turn || (turnId && !this.rootTurn.has(turnId))) {
+        // A known subagent turn ending (attached or detached) is not a top-level
+        // turn ending. An unknown turn is most likely the top-level turn the fold
+        // began inside.
+        if ((turn && !this.detached.has(turn.id)) || (turnId && !this.rootTurn.has(turnId))) {
           this.lastTurnEnd = Math.max(this.lastTurnEnd ?? event.createdAt, event.createdAt);
         }
         if (!turn) return;
@@ -442,10 +448,13 @@ export class TraceBuilder {
       return;
     }
     if (this.turns.has(turnId)) return;
-    if (parentToolCallId) this.detached.add(turnId);
-    else this.interruptRunning();
+    if (parentToolCallId) {
+      this.detached.add(turnId);
+    } else {
+      this.interruptRunning();
+      this.activeTurn = turnId;
+    }
     this.rootTurn.set(turnId, turnId);
-    this.activeTurn = turnId;
     this.turns.set(turnId, {
       id: turnId,
       index: this.indexOffset + this.turns.size + 1,
@@ -461,8 +470,8 @@ export class TraceBuilder {
       rateLimitStatus: null,
       context: null,
       input: null,
-      replies: [],
-      thoughts: [],
+      replies: new Map(),
+      thoughts: new Map(),
       start: event.createdAt,
       end: null,
       status: "running",
@@ -511,7 +520,9 @@ export class TraceBuilder {
     turn.source = request.source;
     turn.requestSeq = request.seq;
     this.touch(turn, request.seq, request.at);
-    const previous = [...this.turns.values()].find((other) => other.index === turn.index - 1);
+    const previous = [...this.turns.values()]
+      .filter((other) => other.index < turn.index && !this.detached.has(other.id))
+      .at(-1);
     const from = Math.max(request.at, previous?.end ?? -Infinity, turn.previousEnd ?? -Infinity);
     if (turn.start - from < MIN_STARTUP_MS) return;
     const id = `startup:${turn.id}`;
@@ -616,8 +627,9 @@ export class TraceBuilder {
     const id = text(item['id']);
     const type = text(item['type']);
     if (!id || SKIPPED_ITEMS.has(type)) return;
+    const knownAgentParent = type === "backgroundTask" ? this.agentTaskParent.get(id) : undefined;
     const parentToolCallId =
-      text(item['parentToolCallId']) || (turnId && this.turnParent.get(turnId)) || "";
+      text(item['parentToolCallId']) || (turnId && this.turnParent.get(turnId)) || knownAgentParent || "";
     // Background tasks report completion outside any turn; find their turn
     // through the span itself or the tool call that started it.
     const root = turnId
@@ -627,7 +639,10 @@ export class TraceBuilder {
     if (!turn) return;
     this.touch(turn, event.seq, event.createdAt);
 
-    const agentTask = type === "backgroundTask" && AGENT_TASK_TYPES.has(text(item['taskType']));
+    const agentTask =
+      type === "backgroundTask" &&
+      (AGENT_TASK_TYPES.has(text(item['taskType'])) || knownAgentParent !== undefined);
+    if (agentTask && parentToolCallId) this.agentTaskParent.set(id, parentToolCallId);
     // A command's own background task, such as a dev server, is not the work
     // of another agent; anything else that ran under a call is.
     if (parentToolCallId && (type !== "backgroundTask" || agentTask)) {
@@ -643,7 +658,7 @@ export class TraceBuilder {
         const written = type === "agentMessage" ? text(item['text']).trim() : thoughtText(item);
         if (written) {
           const kept = { at: event.createdAt, text: scrubTail(written, MAX_REPLY) };
-          (type === "agentMessage" ? turn.replies : turn.thoughts).push(kept);
+          (type === "agentMessage" ? turn.replies : turn.thoughts).set(id, kept);
         }
       }
       return;
