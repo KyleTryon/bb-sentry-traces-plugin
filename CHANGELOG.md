@@ -67,6 +67,16 @@ All notable changes to this plugin are listed here. Versions follow
 - Fixed: workflow call spans now strip context-window tags such as `[1m]`
   from `gen_ai.request.model`, and `bb.agent.id` / `bb.agent.name` are capped
   to a single 80-character line.
+- Fixed: finite attribute numbers outside JavaScript's safe integer range
+  (such as `1e19` or `1e25`) were serialized as OTLP `intValue`, causing
+  Sentry to reject the batch. They are now serialized as `doubleValue`.
+- Fixed: token usage that populates only `cacheReadInputTokens` or
+  `cacheWriteInputTokens` with `cachedInputTokens: 0` was dropped as empty
+  and missed by restart detection.
+- Fixed: turns exported before a token total arrived or advanced, skipped
+  turns during a long gap without new usage, and failed exports while usage
+  was pending could lose `bb.usage.turns` counts or prematurely lock a
+  usage baseline on a thread's first export.
 
 - With `captureContent` on, the model's thinking is sent where the agent
   records it, as a reasoning item's text or its summary (Claude Code, Codex

@@ -543,9 +543,10 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     .filter((turn) => turn.index <= lastDone && !done.has(turn.index))
     .map((turn) => turn.index)
     .slice(-MAX_WAITING_TURNS);
-  // The usage span goes last, so a turn that was cut short or refused never
-  // sent it: the next export counts it again from the same starting total.
-  const usageStays = usageWaitsForTurn || (usage.size > 0 && !usageSent);
+  // Usage stays with its starting total unless this export sent it, or
+  // finished at least one turn to set a baseline where none was known.
+  const usageStays = !usageSent && (usageWaitsForTurn || knownTotal || done.size === 0);
+  const skippedDone = lastDone > baseline ? skipped : 0;
   const point = resumePoint(ctx, folded, state, lastDone, new Set(waiting));
   await kv(ctx).set(key, {
     sentTurn: lastDone,
@@ -554,7 +555,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     usage: usageStays ? (state?.usage ?? null) : (current ?? state?.usage ?? null),
     cost: usageStays ? (state?.cost ?? null) : (currentCost ?? state?.cost ?? null),
     usageKnown: usageStays ? knownTotal : true,
-    usageTurns: usageStays ? usageTurns + done.size : 0,
+    usageTurns: usageStays ? (knownTotal ? usageTurns + done.size + skippedDone : usageTurns) : 0,
     partial: cut && cut.spanIds.length > 0 ? cut : null,
     updatedAt: now,
   } satisfies ThreadState);

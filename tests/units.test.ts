@@ -10,7 +10,7 @@ import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans } from "../src/sentry.js";
 import { syntheticSpans } from "../src/synthetic.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
-import { isEmptyUsage, parseRawUsage, toSentryUsage, usageDelta } from "../src/core/usage.js";
+import { isEmptyUsage, parseRawUsage, readTotal, toSentryUsage, usageDelta } from "../src/core/usage.js";
 import { toThreadInfo } from "../src/thread.js";
 import { VERSION } from "../src/version.js";
 import type { Span, Turn } from "../src/core/trace/types.js";
@@ -130,6 +130,32 @@ describe("attributes", () => {
       { key: "b", value: { intValue: "3" } },
       { key: "c", value: { doubleValue: 1.5 } },
       { key: "d", value: { boolValue: true } },
+    ]);
+  });
+
+  it("serializes safe integers as intValue, non-safe finite numbers as doubleValue, and drops infinities", () => {
+    expect(
+      attributes({
+        zero: 0,
+        neg: -42,
+        maxSafe: Number.MAX_SAFE_INTEGER,
+        minSafe: Number.MIN_SAFE_INTEGER,
+        aboveSafe: Number.MAX_SAFE_INTEGER + 1,
+        huge: 1e19,
+        exp: 1e25,
+        negExp: -1e25,
+        posInf: Number.POSITIVE_INFINITY,
+        negInf: Number.NEGATIVE_INFINITY,
+      }),
+    ).toEqual([
+      { key: "zero", value: { intValue: "0" } },
+      { key: "neg", value: { intValue: "-42" } },
+      { key: "maxSafe", value: { intValue: String(Number.MAX_SAFE_INTEGER) } },
+      { key: "minSafe", value: { intValue: String(Number.MIN_SAFE_INTEGER) } },
+      { key: "aboveSafe", value: { doubleValue: Number.MAX_SAFE_INTEGER + 1 } },
+      { key: "huge", value: { doubleValue: 1e19 } },
+      { key: "exp", value: { doubleValue: 1e25 } },
+      { key: "negExp", value: { doubleValue: -1e25 } },
     ]);
   });
 });
@@ -259,6 +285,68 @@ describe("token usage", () => {
     expect(delta.cacheReadInputTokens).toBeNull();
     expect(delta.cacheWriteInputTokens).toBeNull();
     expect(toSentryUsage(delta).cacheReadTokens).toBe(800);
+  });
+
+  it("counts split-only cache tokens in emptiness, latest size, and restart detection", () => {
+    const empty = parseRawUsage({
+      totalTokens: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 0,
+    })!;
+    expect(isEmptyUsage(empty)).toBe(true);
+
+    const splitOnly = parseRawUsage({
+      totalTokens: 600,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheReadInputTokens: 500,
+      cacheWriteInputTokens: 100,
+      outputTokens: 0,
+    })!;
+    expect(isEmptyUsage(splitOnly)).toBe(false);
+    expect(toSentryUsage(splitOnly)).toEqual({
+      inputTokens: 600,
+      outputTokens: 0,
+      totalTokens: 600,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 100,
+      reasoningTokens: 0,
+    });
+
+    const earlier = readTotal({
+      tokenUsage: {
+        total: splitOnly,
+        last: { inputTokens: 0, cachedInputTokens: 0, cacheReadInputTokens: 150, cacheWriteInputTokens: 50, outputTokens: 0 },
+      },
+    })!;
+    expect(earlier.latest).toBe(200);
+
+    const grown = readTotal({
+      tokenUsage: {
+        total: { totalTokens: 750, inputTokens: 0, cachedInputTokens: 0, cacheReadInputTokens: 650, cacheWriteInputTokens: 100, outputTokens: 0 },
+        last: { inputTokens: 0, cachedInputTokens: 0, cacheReadInputTokens: 150, cacheWriteInputTokens: 0, outputTokens: 0 },
+      },
+    })!;
+    expect(grown.latest).toBe(150);
+    const grownDelta = usageDelta(grown, earlier);
+    expect(isEmptyUsage(grownDelta)).toBe(false);
+    expect(grownDelta).toMatchObject({ totalTokens: 150, cacheReadInputTokens: 150, cacheWriteInputTokens: 0 });
+
+    const restarted = readTotal({
+      tokenUsage: {
+        total: { totalTokens: 750, inputTokens: 0, cachedInputTokens: 0, cacheReadInputTokens: 650, cacheWriteInputTokens: 100, outputTokens: 0 },
+        last: { inputTokens: 0, cachedInputTokens: 0, cacheReadInputTokens: 650, cacheWriteInputTokens: 100, outputTokens: 0 },
+      },
+    })!;
+    expect(restarted.latest).toBe(750);
+    expect(usageDelta(restarted, earlier)).toMatchObject({
+      totalTokens: 750,
+      cacheReadInputTokens: 650,
+      cacheWriteInputTokens: 100,
+    });
   });
 });
 

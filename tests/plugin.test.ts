@@ -614,7 +614,8 @@ describe("exporting a thread", () => {
     expect(usageOf()).toHaveLength(1);
     expect(attr(must(usageOf()[0], "span with usage"), "bb.turn.id")).toBe("slow");
     expect(attr(must(usageOf()[0], "span with usage"), "gen_ai.usage.input_tokens")).toBe(10_100);
-    expect(attr(must(usageOf()[0], "span with usage"), "bb.usage.turns")).toBe(2);
+    // Turn 1 exported before any usage arrived, turn 2 went out while `slow` waited, and `slow` carries the total for all 3.
+    expect(attr(must(usageOf()[0], "span with usage"), "bb.usage.turns")).toBe(3);
   });
 
   it("sends a new thread's first usage when its first export has to be retried", async () => {
