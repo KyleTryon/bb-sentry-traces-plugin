@@ -55,7 +55,7 @@ export function readTotal(data: unknown): RawUsage | null {
 
 /** Every token a usage counts, the same way whatever the provider's convention. */
 function sizeOf(usage: RawUsage): number {
-  return usage.inputTokens + usage.cachedInputTokens + usage.outputTokens;
+  return usage.inputTokens + cacheOf(usage) + usage.outputTokens;
 }
 
 export function parseRawUsage(value: Json): RawUsage | null {
@@ -113,7 +113,7 @@ export function usageDelta(current: RawUsage, previous: RawUsage | null): RawUsa
 }
 
 export function isEmptyUsage(usage: RawUsage): boolean {
-  return usage.inputTokens + usage.cachedInputTokens + usage.outputTokens === 0;
+  return sizeOf(usage) === 0;
 }
 
 /**

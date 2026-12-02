@@ -75,14 +75,14 @@ export function nanos(ms: number): string {
   return `${clamped}000000`;
 }
 
-/** Drops empty values; whole numbers become ints, the rest doubles. */
+/** Drops empty values; safe integers become ints, the rest doubles. */
 export function attributes(values: Record<string, AttributeValue>): Attribute[] {
   return Object.entries(values).flatMap(([key, value]): Attribute[] => {
     if (value === null || value === undefined || value === "") return [];
     if (typeof value === "boolean") return [{ key, value: { boolValue: value } }];
     if (typeof value === "number") {
       if (!Number.isFinite(value)) return [];
-      return Number.isInteger(value)
+      return Number.isSafeInteger(value)
         ? [{ key, value: { intValue: String(value) } }]
         : [{ key, value: { doubleValue: value } }];
     }

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_ENTRIES, MAX_RUN_ENTRIES } from "../src/export/constants.js";
 import { scheduleCheck } from "../src/export/retries.js";
 import { noteTrace } from "../src/export/runs.js";
-import type { ExportContext, RetryEntry, TraceEntry } from "../src/export/types.js";
+import type { ExportContext, RetryEntry, ThreadState, TraceEntry } from "../src/export/types.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { traceSchema } from "../src/integrations/providers/schema.js";
 import { ProviderStore } from "../src/integrations/providers/store.js";
@@ -146,6 +146,10 @@ function backgroundTurn(h: History, turnId: string) {
   const task = { type: "backgroundTask", id: `${turnId}-task`, taskType: "local_agent", parentToolCallId: call.id };
   h.push("item/backgroundTask/progress", { item: { ...task, status: "pending" } }, turnId);
   h.complete(turnId);
+  return () =>
+    h.push("item/backgroundTask/completed", {
+      item: { ...task, status: "completed", usage: { totalTokens: 99 } },
+    });
 }
 
 const TOTAL = {
@@ -668,5 +672,123 @@ describe("a long gap", () => {
     const withUsage = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") === 4_900);
     expect(withUsage).toHaveLength(1);
     expect(attr(withUsage[0]!, "bb.usage.turns")).toBe(30);
+  });
+});
+
+describe("usage accounting across exports", () => {
+  it("counts turns exported before any usage event arrives", async () => {
+    const { history: h, emit, spans } = await setup();
+    await emit("thread.active");
+    h.turn();
+    await emit("thread.idle");
+    h.turn();
+    h.usage(TOTAL);
+    await emit("thread.idle");
+
+    const withUsage = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") === 100);
+    expect(withUsage).toHaveLength(1);
+    expect(attr(withUsage[0]!, "bb.usage.turns")).toBe(2);
+  });
+
+  it("keeps accumulated usageTurns across a 503 failure with no usage update yet", async () => {
+    let status = 200;
+    const { bb, history: h, clock, emit, tick, spans } = await setup({ respond: () => status });
+    await emit("thread.active");
+    h.turn();
+    await emit("thread.idle");
+    const finish = backgroundTurn(h, "slow");
+    await emit("thread.idle");
+
+    const afterTurn1 = await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`);
+    expect(afterTurn1?.usageKnown).toBe(true);
+    expect(afterTurn1?.usageTurns).toBe(1);
+
+    finish();
+    status = 503;
+    clock.now += 20 * 60_000;
+    await tick();
+
+    const afterFail = await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`);
+    expect(afterFail?.usageKnown).toBe(true);
+    expect(afterFail?.usageTurns).toBe(1);
+
+    status = 200;
+    clock.now += 2 * 60_000;
+    await tick();
+
+    const afterRetry = await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`);
+    expect(afterRetry?.usageTurns).toBe(2);
+
+    h.turn();
+    h.usage(TOTAL);
+    await emit("thread.idle");
+
+    const withUsage = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") === 100);
+    expect(withUsage).toHaveLength(1);
+    expect(attr(withUsage[0]!, "bb.usage.turns")).toBe(3);
+  });
+
+  it("does not lock a usage baseline when the first export of an older thread fails", async () => {
+    let status = 503;
+    const { bb, history: h, clock, emit, tick, spans } = await setup({ respond: () => status });
+    h.turn();
+    h.turn();
+    h.usage(TOTAL);
+    await emit("thread.idle");
+
+    expect(spans()).toHaveLength(0);
+    const afterFail = await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`);
+    expect(afterFail?.usage).toBeNull();
+    expect(afterFail?.usageKnown).toBe(false);
+    expect(afterFail?.usageTurns ?? 0).toBe(0);
+
+    h.usage({ ...TOTAL, totalTokens: 1_500, inputTokens: 600 });
+    status = 200;
+    clock.now += 2 * 60_000;
+    await tick();
+
+    expect(turnIndexes(spans())).toEqual([2]);
+    expect(inputTokens(spans())).toEqual([]);
+    const afterBaseline = await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`);
+    expect(afterBaseline?.usage?.inputTokens).toBe(600);
+    expect(afterBaseline?.usageKnown).toBe(true);
+    expect(afterBaseline?.usageTurns).toBe(0);
+
+    h.turn();
+    h.usage({ ...TOTAL, totalTokens: 1_550, inputTokens: 650 });
+    await emit("thread.idle");
+
+    expect(inputTokens(spans())).toEqual([50]);
+  });
+
+  it("counts skipped turns when usage has not advanced, without double-counting a failed export", async () => {
+    let status = 200;
+    const { bb, history: h, clock, emit, tick, spans } = await setup({ respond: () => status });
+    await emit("thread.active");
+    h.turn();
+    h.usage(TOTAL);
+    await emit("thread.idle");
+
+    for (let n = 0; n < 30; n++) h.turn();
+    status = 503;
+    await emit("thread.idle");
+
+    const afterFail = await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`);
+    expect(afterFail?.usageTurns).toBe(0);
+
+    status = 200;
+    clock.now += 2 * 60_000;
+    await tick();
+
+    const afterGapSend = await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`);
+    expect(afterGapSend?.usageTurns).toBe(30);
+
+    h.turn();
+    h.usage({ ...TOTAL, inputTokens: 5_000 });
+    await emit("thread.idle");
+
+    const withUsage = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") === 4_900);
+    expect(withUsage).toHaveLength(1);
+    expect(attr(withUsage[0]!, "bb.usage.turns")).toBe(31);
   });
 });
