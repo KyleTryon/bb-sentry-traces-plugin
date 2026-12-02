@@ -524,6 +524,59 @@ describe("structured values", () => {
   });
 });
 
+describe("syntheticSpans", () => {
+  const { spans } = syntheticSpans(1_800_000_000_000, "nonce");
+  const byKey = (key: string) => {
+    const found = spans.find((s) => s.spanId === spanIdFor(`test/nonce/${key}`));
+    if (!found) throw new Error(`missing synthetic span ${key}`);
+    return found;
+  };
+  const root = byKey("turn");
+  const chat0 = byKey("chat:0");
+  const chat1 = byKey("chat:1");
+  const helper = byKey("helper");
+
+  it("puts input messages on the first chat span and output messages with usage on the last", () => {
+    expect(attr(chat0, "gen_ai.input.messages")).toBeTypeOf("string");
+    expect(attr(chat0, "gen_ai.output.messages")).toBeUndefined();
+    expect(chat0.attributes.some((a) => a.key.startsWith("gen_ai.usage."))).toBe(false);
+
+    expect(attr(chat1, "gen_ai.output.messages")).toBeTypeOf("string");
+    expect(attr(chat1, "gen_ai.usage.input_tokens")).toBe(1_200);
+    expect(attr(chat1, "gen_ai.usage.cache_read.input_tokens")).toBe(1_000);
+    expect(attr(chat1, "gen_ai.usage.output_tokens")).toBe(80);
+    expect(attr(chat1, "gen_ai.usage.total_tokens")).toBe(1_280);
+    expect(attr(chat1, "gen_ai.input.messages")).toBeUndefined();
+  });
+
+  it("sets bb.agent.role on invoke_agent spans only and gen_ai.response.model on root and chat spans", () => {
+    expect(root.name).toBe("invoke_agent bb-sentry-traces-test");
+    expect(attr(root, "bb.agent.role")).toBe("turn");
+    expect(attr(root, "gen_ai.response.model")).toBe("claude-sonnet-4-5");
+
+    expect(helper.name).toBe("invoke_agent bb-sentry-traces-test-helper");
+    expect(attr(helper, "gen_ai.agent.name")).toBe("bb-sentry-traces-test-helper");
+    expect(attr(helper, "bb.agent.role")).toBe("subagent");
+    expect(attr(helper, "gen_ai.response.model")).toBeUndefined();
+
+    expect(attr(chat0, "gen_ai.response.model")).toBe("claude-sonnet-4-5");
+    expect(attr(chat1, "gen_ai.response.model")).toBe("claude-sonnet-4-5");
+
+    const nonAgent = spans.filter((s) => !s.name.startsWith("invoke_agent "));
+    expect(nonAgent).toHaveLength(4);
+    for (const s of nonAgent) {
+      expect(attr(s, "bb.agent.role"), s.name).toBeUndefined();
+    }
+  });
+
+  it("marks every span as synthetic", () => {
+    expect(spans).toHaveLength(6);
+    for (const s of spans) {
+      expect(attr(s, "bb.synthetic"), s.name).toBe(true);
+    }
+  });
+});
+
 describe("sendSpans", () => {
   const target = (() => {
     const parsed = parseDsn(DSN);

@@ -37,6 +37,7 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
         "sentry.op": "gen_ai.chat",
         "gen_ai.operation.name": "chat",
         "gen_ai.request.model": model,
+        "gen_ai.response.model": model,
         "bb.inferred": true,
         ...(last
           ? {
@@ -44,10 +45,11 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
               "gen_ai.usage.cache_read.input_tokens": 1_000,
               "gen_ai.usage.output_tokens": 80,
               "gen_ai.usage.total_tokens": 1_280,
-              "gen_ai.input.messages": input,
               "gen_ai.output.messages": output,
             }
-          : {}),
+          : {
+              "gen_ai.input.messages": input,
+            }),
       },
     });
   return {
@@ -63,7 +65,9 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
           ...shared,
           "sentry.op": "gen_ai.invoke_agent",
           "gen_ai.operation.name": "invoke_agent",
+          "bb.agent.role": "turn",
           "gen_ai.request.model": model,
+          "gen_ai.response.model": model,
           "gen_ai.input.messages": input,
           "gen_ai.output.messages": output,
         },
@@ -115,6 +119,7 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
           "sentry.op": "gen_ai.invoke_agent",
           "gen_ai.operation.name": "invoke_agent",
           "gen_ai.agent.name": "bb-sentry-traces-test-helper",
+          "bb.agent.role": "subagent",
         },
       }),
       chat("chat:1", start + 2_500, now, true),
