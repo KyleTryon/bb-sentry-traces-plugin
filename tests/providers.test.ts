@@ -1,6 +1,8 @@
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { workflowSpan } from "../src/integrations/providers/placement.js";
+import { traceSchema } from "../src/integrations/providers/schema.js";
 import { providerSpanId, providerTraceId } from "../src/integrations/providers/spans.js";
 import { workflowCallSpanId } from "../src/integrations/workflows/ids.js";
 import { attr, History, SECRETS } from "./helpers.js";
@@ -474,6 +476,45 @@ describe("trace providers", () => {
       expect(answer.results).toEqual({ thr_big: "invalid", [THREAD]: "ok" });
     });
 
+    it("strips call-scoped attributes from claims before count and byte limits apply", async () => {
+      const { bb, history, emit, spans, claim } = await setup();
+      const callOnly = Object.fromEntries(
+        Array.from({ length: 64 }, (_, n) => [`gen_ai.usage.u${n}`, "x".repeat(2_000)]),
+      );
+      const answer = await claim({
+        [THREAD]: {
+          trace: {
+            key: KEY,
+            attributes: {
+              ...callOnly,
+              "gen_ai.request.reasoning.level": "minimal",
+              "example.run_id": KEY,
+            },
+          },
+          attributes: {
+            ...callOnly,
+            "gen_ai.operation.name": "chat",
+            "gen_ai.request.model": "fake-model",
+            "gen_ai.response.model": "fake-model",
+            "gen_ai.cost.total": 99,
+            "gen_ai.request.reasoning.level": "low",
+            "example.role": "coordinator",
+          },
+        },
+      });
+      expect(answer.results).toEqual({ [THREAD]: "ok" });
+      const stored = (await bb.storage.kv.get<{
+        context: { traceAttributes: Record<string, unknown>; attributes: Record<string, unknown> };
+      }>(`claim:${THREAD}`))!;
+      expect(stored.context.traceAttributes).toEqual({ "example.run_id": KEY });
+      expect(stored.context.attributes).toEqual({ "example.role": "coordinator" });
+      history.turn();
+      await emit("thread.idle");
+      const agent = must(spans().find((s) => s.name.startsWith("invoke_agent")), "agent span");
+      expect(attr(agent, "example.run_id")).toBe(KEY);
+      expect(attr(agent, "example.role")).toBe("coordinator");
+    });
+
     it("takes at most 5,000 claims from one provider", async () => {
       const { bb, claim } = await setup();
       for (let n = 0; n < 5_000; n++) {
@@ -718,6 +759,137 @@ describe("trace providers", () => {
       const posts = sent.length;
       await tick();
       expect(sent).toHaveLength(posts);
+    });
+
+    it("keeps the original cut count when provider content over 8,000 chars goes through storage to export", async () => {
+      const { history, emit, tick, sent, claim, report } = await setup({ settings: { captureContent: true } });
+      await claim({ [THREAD]: context() });
+      const plain = "a".repeat(13_000);
+      const json = JSON.stringify([{ role: "assistant", content: "b".repeat(13_000) }]);
+      await report(
+        trace(true, [
+          span("decision-1", {
+            content: {
+              "gen_ai.input.messages": plain,
+              "gen_ai.output.messages": json,
+            },
+          }),
+        ]),
+      );
+      history.turn();
+      await emit("thread.idle");
+      await tick();
+      const decision = must(
+        sent.flatMap((request) => request.spans).find((one) => one.name === "decision-1"),
+        "decision span",
+      );
+      expect(attr(decision, "gen_ai.input.messages")).toBe(`${"a".repeat(8_000)}\n[… 5000 more characters cut]`);
+      const output = String(attr(decision, "gen_ai.output.messages"));
+      expect(output.startsWith('[{"role":"assistant"')).toBe(true);
+      expect(output).toContain(`[… ${json.length - 8_000} more characters cut]`);
+      expect(output).not.toContain("29 more characters cut");
+    });
+
+    it("breaks self-parenting and cyclic parent chains while keeping descendants pointing into a cycle", async () => {
+      const { history, emit, tick, sent, claim, report } = await setup();
+      await claim({ [THREAD]: context() });
+      const cyclicSpans = [
+        span("self", { parentKey: "self" }),
+        span("c", { parentKey: "a", final: true }),
+        span("a", { parentKey: "b", final: true }),
+        span("b", { parentKey: "a" }),
+      ];
+      await report({ key: KEY, ended: false, spans: cyclicSpans });
+      history.turn();
+      await emit("thread.idle");
+      const before = sent.length;
+      await tick();
+      expect(sent).toHaveLength(before + 1);
+      const early = must(sent.at(-1), "early request").spans;
+      expect(names(early)).toEqual(["c", "a"]);
+      const earlyA = must(early.find((one) => one.name === "a"), "a span");
+      const earlyC = must(early.find((one) => one.name === "c"), "c span");
+      expect(earlyA.parentSpanId).toBe(providerSpanId(P, KEY, "root"));
+      expect(earlyC.parentSpanId).toBe(earlyA.spanId);
+
+      await report({ key: KEY, ended: true, spans: cyclicSpans });
+      await tick();
+      expect(sent).toHaveLength(before + 2);
+      const rest = must(sent.at(-1), "final request").spans;
+      const allProvider = [...early, ...rest];
+      const root = must(allProvider.find((one) => one.spanId === providerSpanId(P, KEY, "root")), "root span");
+      const selfSpan = must(allProvider.find((one) => one.name === "self"), "self span");
+      const bSpan = must(allProvider.find((one) => one.name === "b"), "b span");
+      expect(root.parentSpanId).toBeUndefined();
+      expect(selfSpan.parentSpanId).toBe(root.spanId);
+      expect(bSpan.parentSpanId).toBe(root.spanId);
+
+      const byId = new Map(allProvider.map((one) => [one.spanId, one]));
+      for (const one of allProvider) {
+        expect(one.parentSpanId).not.toBe(one.spanId);
+        const seen = new Set<string>();
+        let cur = one;
+        while (cur.parentSpanId) {
+          expect(seen.has(cur.spanId)).toBe(false);
+          seen.add(cur.spanId);
+          cur = must(byId.get(cur.parentSpanId), `parent ${cur.parentSpanId}`);
+        }
+        expect(cur.spanId).toBe(root.spanId);
+      }
+    });
+
+    it("prefers an exact workflowRunId match over an earlier workflowName match", () => {
+      const parsed = traceSchema.parse({
+        key: KEY,
+        ended: false,
+        spans: [
+          { key: "by-name", name: "by-name", start: 1, end: 2, workflowName: "review" },
+          { key: "by-id", name: "by-id", start: 3, end: 4, workflowRunId: "wf_2" },
+        ],
+      });
+      expect(workflowSpan(parsed, { runId: "wf_2", name: "review" })?.key).toBe("by-id");
+      expect(workflowSpan(parsed, { runId: "wf_other", name: "review" })?.key).toBe("by-name");
+      expect(workflowSpan(parsed, { runId: "wf_other", name: null })).toBeUndefined();
+    });
+
+    it("keeps shared reasoning levels off provider and thread spans while letting an individual provider span set one", async () => {
+      const { history, emit, tick, spans, sent, claim, report } = await setup();
+      await claim({
+        [THREAD]: context(
+          { attributes: { "gen_ai.request.reasoning.level": "low" } },
+          { attributes: { "example.run_id": KEY, "gen_ai.request.reasoning.level": "minimal" } },
+        ),
+      });
+      await report({
+        key: KEY,
+        ended: true,
+        attributes: { "example.run_id": KEY, "gen_ai.request.reasoning.level": "minimal" },
+        spans: [
+          span("root", { parentKey: null, name: "example.run feature" }),
+          span("decision-1", {
+            name: "decide",
+            op: "gen_ai.decide",
+            kind: "client",
+            attributes: { "gen_ai.request.reasoning.level": "xhigh" },
+          }),
+        ],
+      });
+      history.turn();
+      await emit("thread.idle");
+      const threadSpans = spans();
+      expect(threadSpans.length).toBeGreaterThan(0);
+      for (const one of threadSpans) {
+        const level = attr(one, "gen_ai.request.reasoning.level");
+        const turnOwn = one.name.startsWith("invoke_agent") || one.name.startsWith("chat ");
+        expect(level, one.name).toBe(turnOwn ? "high" : undefined);
+      }
+
+      await tick();
+      const providerOut = sent.at(-1)!.spans;
+      const providerRoot = must(providerOut.find((one) => one.name === "example.run feature"), "root span");
+      const decision = must(providerOut.find((one) => one.name === "decide"), "decision span");
+      expect(attr(providerRoot, "gen_ai.request.reasoning.level")).toBeUndefined();
+      expect(attr(decision, "gen_ai.request.reasoning.level")).toBe("xhigh");
     });
   });
 });

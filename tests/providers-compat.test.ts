@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { OtlpSpan } from "../src/core/otlp.js";
+import { modelName } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { unwrapCommand } from "../src/core/trace/shell.js";
 import { TRACE_EVENT_TYPES, type Span, type TraceEvent, type Turn } from "../src/core/trace/types.js";
@@ -19,7 +20,7 @@ import {
   usageDelta,
   type RawUsage,
 } from "../src/core/usage.js";
-import { genAiProvider, modelName, turnSpans, type TurnUsage } from "../src/export/spans.js";
+import { genAiProvider, turnSpans, type TurnUsage } from "../src/export/spans.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr } from "./helpers.js";
 

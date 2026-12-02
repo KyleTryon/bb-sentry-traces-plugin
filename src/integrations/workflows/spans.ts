@@ -4,7 +4,7 @@
  */
 import { span as otlpSpan, type AttributeValue, type OtlpSpan } from "../../core/otlp.js";
 import { scrub } from "../../core/scrub/cut.js";
-import { identifier, modelId, plainId } from "../../core/text.js";
+import { identifier, modelName, oneLine, plainId } from "../../core/text.js";
 import { MAX_ERROR } from "../../core/trace/types.js";
 import {
   workflowAttributes,
@@ -15,6 +15,9 @@ import {
 } from "./ids.js";
 import type { WorkflowPlacement } from "./placement.js";
 import type { WorkflowCall, WorkflowRunView } from "./schema.js";
+
+/** Agent names and ids are capped to one short line, matching turn spans. */
+const MAX_AGENT_NAME = 80;
 
 /**
  * A root for a workflow run Workflows no longer has, so the worker turns
@@ -122,10 +125,10 @@ export function workflowSpans(
         "bb.workflow.call.thread_id": plainId(call.childThreadId),
         "bb.workflow.call.provider_retries": call.providerRetryAttempts || undefined,
         "bb.workflow.call.repairs": call.repairAttempts || undefined,
-        "bb.agent.id": agent?.agentId,
-        "bb.agent.name": agent?.agentName,
+        "bb.agent.id": agent?.agentId ? oneLine(agent.agentId, MAX_AGENT_NAME) : undefined,
+        "bb.agent.name": agent?.agentName ? oneLine(agent.agentName, MAX_AGENT_NAME) : undefined,
         "bb.provider.id": plainId(call.provider),
-        "gen_ai.request.model": modelId(call.model),
+        "gen_ai.request.model": modelName(call.model),
         "gen_ai.request.reasoning.level": identifier(call.reasoningLevel),
         "error.type": callFailed ? "workflow_call_failed" : undefined,
       },

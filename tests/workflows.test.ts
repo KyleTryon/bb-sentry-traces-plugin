@@ -154,6 +154,25 @@ describe("workflow runs", () => {
     expect(JSON.stringify(spans())).not.toContain(SECRETS.workflowLabel);
   });
 
+  it("strips the context-window tag from a workflow call's model", async () => {
+    const { histories, emit, tick, sent } = await setup({
+      threads,
+      workflows: {
+        metadata,
+        view: () => view("succeeded", { phases: [], unphasedCalls: [call(0, { model: "claude-opus-4-6[1m]" })] }),
+      },
+    });
+    histories['thr_w1'] = new History();
+    must(histories['thr_w1'], "thr_w1").turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    const callSpan = must(
+      sent.at(-1)?.spans.find((one) => one.name.startsWith("workflow.call")),
+      "workflow call span",
+    );
+    expect(attr(callSpan, "gen_ai.request.model")).toBe("claude-opus-4-6");
+  });
+
   it("exports a worker on its own when Workflows cannot place it", async () => {
     const { histories, emit, spans } = await setup({
       threads,

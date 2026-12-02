@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { scrub } from "../../core/scrub/cut.js";
-import { scrubText } from "../../core/scrub/value.js";
+import { rescrubText, scrubText } from "../../core/scrub/value.js";
 import { MAX_TIME_MS, type AttributeValue } from "../../core/otlp.js";
 import { head } from "../../core/text.js";
 import { ROOT_KEY, type TraceContext } from "./types.js";
@@ -133,12 +133,14 @@ const RESERVED_KEY = /^(?:sentry\.|bb\.thread\.|bb\.turn\.|bb\.trace\.)|^gen_ai\
 const CONTENT_KEY =
   /^(?:gen_ai\.(?:input\.|output\.|tool\.call\.|prompt|completion|system_instructions$|request\.messages$|request\.available_tools$|response\.text$|response\.tool_calls$|tool\.(?:input|output|description|definitions)$)|bb\.environment\.branch$|bb\.span\.detail$)/i;
 /**
- * Keys that describe one model call: what it was, which model, what it used
- * and what it cost. A provider may set them on its own span for that call. On
- * a whole trace or thread they would land on every span, so Sentry would
- * count the tokens and cost once per span, the plugin's own chat spans too.
+ * Keys that describe one model call: what it was, which model, what it used,
+ * what it cost and how hard it reasoned. A provider may set them on its own
+ * span for that call. On a whole trace or thread they would land on every
+ * span, so Sentry would count the tokens and cost once per span, and tools or
+ * subagents would inherit them.
  */
-const CALL_KEY = /^gen_ai\.(?:usage\.|cost\.|operation\.name$|request\.model$|response\.model$)/i;
+const CALL_KEY =
+  /^gen_ai\.(?:usage\.|cost\.|operation\.name$|request\.model$|response\.model$|request\.reasoning\.level$)/i;
 const ATTRIBUTE_KEY = /^[A-Za-z][\w.-]{0,99}$/;
 
 /** Plain keys and scalar values, bounded in number and size, leaving out keys `drop` names. */
@@ -185,6 +187,22 @@ export function sanitizeSharedAttributes(
 
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
+function keepContent(
+  values: Record<string, unknown> | null | undefined,
+  clean: (value: string, max: number) => string,
+): Record<string, AttributeValue> {
+  const kept: Record<string, AttributeValue> = {};
+  let size = 2;
+  for (const [name, value] of Object.entries(keep(values, () => false, Number.POSITIVE_INFINITY))) {
+    if (typeof value !== "string") continue;
+    const text = clean(value, MAX_CONTENT_CHARS);
+    size += bytes(name) + bytes(text) + 2;
+    if (size > MAX_SPAN_CONTENT_BYTES) break;
+    kept[name] = text;
+  }
+  return kept;
+}
+
 /**
  * A provider's content attributes: text only, scrubbed whole and only then
  * capped, so a cut cannot leave the head of a secret that no longer looks
@@ -192,16 +210,15 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8
  * are dropped; the span itself is kept.
  */
 export function sanitizeContent(values: Record<string, unknown> | null | undefined) {
-  const kept: Record<string, AttributeValue> = {};
-  let size = 2;
-  for (const [name, value] of Object.entries(keep(values, () => false, Number.POSITIVE_INFINITY))) {
-    if (typeof value !== "string") continue;
-    const text = scrubText(value, MAX_CONTENT_CHARS);
-    size += bytes(name) + bytes(text) + 2;
-    if (size > MAX_SPAN_CONTENT_BYTES) break;
-    kept[name] = text;
-  }
-  return kept;
+  return keepContent(values, scrubText);
+}
+
+/**
+ * Checks a stored provider's content attributes again on export without
+ * rewriting cut markers already added on ingest.
+ */
+export function resanitizeContent(values: Record<string, unknown> | null | undefined) {
+  return keepContent(values, rescrubText);
 }
 
 /**
@@ -246,7 +263,7 @@ export function claimContext(provider: string, context: ThreadContextInput): Tra
     agentName: context.agent?.name || null,
     model: context.model || null,
     pipeline: context.trace.pipeline || null,
-    traceAttributes: sanitizeAttributes(context.trace.attributes),
-    attributes: sanitizeAttributes(context.attributes),
+    traceAttributes: sanitizeSharedAttributes(context.trace.attributes),
+    attributes: sanitizeSharedAttributes(context.attributes),
   };
 }

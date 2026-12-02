@@ -6,7 +6,7 @@ import { attributes, hexId, span as otlpSpan, spanIdFor, traceIdFor } from "../s
 import { Exporter } from "../src/export/exporter.js";
 import { recap, rescrub, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
-import { scrubText, scrubValue } from "../src/core/scrub/value.js";
+import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans } from "../src/sentry.js";
 import { syntheticSpans } from "../src/synthetic.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
@@ -521,6 +521,27 @@ describe("structured values", () => {
     // A secret past the cut is scrubbed before the cut, not split by it.
     const token = `ghp_${"a".repeat(36)}`;
     expect(scrubValue({ a: "x".repeat(3_980), b: token }, 4_000)).not.toContain("ghp_aaaa");
+  });
+
+  it("rescrubText keeps existing cut markers while scrubbing fresh text and valid JSON", () => {
+    const plainCut = scrubText("a".repeat(13_000), 8_000);
+    expect(plainCut).toBe(`${"a".repeat(8_000)}\n[… 5000 more characters cut]`);
+    expect(rescrubText(plainCut, 8_000)).toBe(plainCut);
+
+    const rawJson = JSON.stringify([{ role: "user", content: "b".repeat(13_000) }]);
+    const jsonCut = scrubText(rawJson, 8_000);
+    expect(jsonCut).toMatch(/\[… \d+ more characters cut\]$/);
+    expect(rescrubText(jsonCut, 8_000)).toBe(jsonCut);
+
+    const freshLong = `token ghp_abcdefghijklmnopqrstuvwxyz0123 ${"c".repeat(10_000)}`;
+    expect(rescrubText(freshLong, 8_000)).toBe(scrub(freshLong, 8_000));
+
+    const freshJson = JSON.stringify({ api_key: "abcd1234", text: "ok" });
+    expect(rescrubText(freshJson, 8_000)).toBe('{"api_key":"[redacted]","text":"ok"}');
+
+    expect(rescrubText("postgres://admin:hunter2@db.internal/app", 8_000)).toBe(
+      scrub("postgres://admin:hunter2@db.internal/app", 8_000),
+    );
   });
 });
 
@@ -1157,7 +1178,7 @@ describe("turn dimensions and rollups", () => {
     expect(spans.filter((s) => s.name.startsWith("chat")).length).toBeGreaterThan(0);
   });
 
-  it("does not let a trace provider's shared reasoning level reach a subagent's run", () => {
+  it("does not let a trace provider's shared reasoning level reach a subagent's run, tools or waits", () => {
     const trace = {
       provider: "example-provider",
       traceKey: "run_1",
@@ -1167,12 +1188,29 @@ describe("turn dimensions and rollups", () => {
       agentName: null,
       model: null,
       pipeline: null,
-      traceAttributes: {},
+      traceAttributes: { "gen_ai.request.reasoning.level": "minimal" },
       attributes: { "gen_ai.request.reasoning.level": "low" },
     };
     const all = turnSpans(turn, { thread, captureContent: false, now: T + 20_000, trace, usage });
+    for (const s of all) {
+      const turnOwn = s === all[0] || s.name.startsWith("chat ");
+      expect(attr(s, "gen_ai.request.reasoning.level"), s.name).toBe(turnOwn ? "high" : undefined);
+    }
     expect(attr(all.find((s) => s.name === "invoke_agent Explore")!, "gen_ai.request.reasoning.level")).toBeUndefined();
-    expect(attr(all[0]!, "gen_ai.request.reasoning.level")).toBe("high");
+    expect(attr(all.find((s) => s.name === "wait waiting")!, "gen_ai.request.reasoning.level")).toBeUndefined();
+    expect(attr(all.find((s) => s.name.startsWith("execute_tool"))!, "gen_ai.request.reasoning.level")).toBeUndefined();
+    expect(attr(all.find((s) => s.name === "compaction")!, "gen_ai.request.reasoning.level")).toBeUndefined();
+
+    const noLevel = turnSpans({ ...turn, reasoningLevel: null }, {
+      thread,
+      captureContent: false,
+      now: T + 20_000,
+      trace,
+      usage,
+    });
+    for (const s of noLevel) {
+      expect(attr(s, "gen_ai.request.reasoning.level"), s.name).toBeUndefined();
+    }
   });
 
   it("sums the turn up on its root span only", () => {

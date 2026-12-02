@@ -28,10 +28,11 @@ export function workflowSpan(
   trace: ProviderTrace | null | undefined,
   workflow: WorkflowRef,
 ): ProviderSpan | undefined {
-  return trace?.spans.find(
-    (span) =>
-      span.workflowRunId === workflow.runId ||
-      (workflow.name !== null && span.workflowName === workflow.name),
-  );
+  const spans = trace?.spans;
+  if (!spans) return undefined;
+  const byRunId = spans.find((span) => span.workflowRunId === workflow.runId);
+  if (byRunId) return byRunId;
+  if (workflow.name === null) return undefined;
+  return spans.find((span) => span.workflowName === workflow.name);
 }
 

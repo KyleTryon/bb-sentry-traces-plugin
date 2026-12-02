@@ -7,15 +7,15 @@ import { describe, expect, it } from "vitest";
 import { envelope, nanos, span as otlpSpan, attributes } from "../src/core/otlp.js";
 import { recap, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
-import { scrubText, scrubValue } from "../src/core/scrub/value.js";
-import { modelId, oneLine } from "../src/core/text.js";
+import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
+import { modelId, modelName, oneLine } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { programTable } from "../src/core/trace/programs.js";
 import type { Turn } from "../src/core/trace/types.js";
 import { HostInfoReader } from "../src/export/host-info.js";
 import { resourceOf } from "../src/export/settings.js";
-import { modelName, turnSpans } from "../src/export/spans.js";
-import { sanitizeAttributes, sanitizeContent, traceSchema } from "../src/integrations/providers/schema.js";
+import { turnSpans } from "../src/export/spans.js";
+import { resanitizeContent, sanitizeAttributes, sanitizeContent, traceSchema } from "../src/integrations/providers/schema.js";
 import { providerSpans } from "../src/integrations/providers/spans.js";
 import type { TraceContext } from "../src/integrations/providers/types.js";
 import { workflowSpans } from "../src/integrations/workflows/spans.js";
@@ -185,6 +185,24 @@ describe("provider attributes", () => {
     expect(String(out["b"])).not.toContain("AKIAIOSF");
     expect(String(out["c"]).startsWith("z".repeat(8_000))).toBe(true);
     expect(String(out["c"])).toContain("more characters cut");
+  });
+
+  it("resanitizeContent and rescrubText preserve cut markers and redact secrets on unsanitized text", () => {
+    const long = "z".repeat(13_000);
+    const preCut = sanitizeContent({ a: long });
+    expect(preCut["a"]).toBe(`${"z".repeat(8_000)}\n[… 5000 more characters cut]`);
+    expect(resanitizeContent(preCut)["a"]).toBe(preCut["a"]);
+
+    const fresh = resanitizeContent({
+      plain: "token ghp_abcdefghijklmnopqrstuvwxyz0123",
+      db: "postgres://admin:SuperSecretPw@db.internal/prod",
+      json: JSON.stringify({ api_key: "secret1234", note: "ok" }),
+    });
+    expect(fresh["plain"]).toBe("token [redacted]");
+    expect(String(fresh["db"])).not.toContain("SuperSecret");
+    expect(fresh["json"]).toBe('{"api_key":"[redacted]","note":"ok"}');
+
+    expect(rescrubText("token ghp_abcdefghijklmnopqrstuvwxyz0123", 8_000)).toBe("token [redacted]");
   });
 
   it("does not let a provider's free-text error type through", () => {
@@ -456,6 +474,20 @@ describe("free-text names", () => {
     expect(spans[0]!.name.startsWith("invoke_agent Senior Dev")).toBe(true);
     expect(String(attr(spans[0]!, "gen_ai.agent.name")).length).toBeLessThanOrEqual(80);
   });
+
+  it("caps a provider's agent id on one line", () => {
+    const history = new History();
+    history.turn();
+    const spans = spansFor(
+      oneTurn(history, false),
+      false,
+      context({ agentId: `agent\n${"x".repeat(200)}` }),
+    );
+    const id = String(attr(spans[0]!, "bb.agent.id"));
+    expect(id.length).toBeLessThanOrEqual(80);
+    expect(id).not.toMatch(/[\r\n]/);
+    expect(id.startsWith("agent ")).toBe(true);
+  });
 });
 
 describe("models a provider names outside a prompt", () => {
@@ -618,6 +650,54 @@ describe("workflow runs without content capture", () => {
       usage: new Map(),
     });
     expect(wire(spans)).not.toContain("TEXT");
+  });
+
+  it("caps workflow call agent names and ids and strips model context tags", () => {
+    const spans = workflowSpans(
+      run({
+        id: "wf_7",
+        name: "review-changes",
+        status: "succeeded",
+        phases: [
+          {
+            calls: [
+              {
+                ...call,
+                id: "call_0",
+                status: "succeeded",
+                provider: "claude-code",
+                model: "claude-opus-4-6[1m]",
+                reasoningLevel: "medium",
+                childThreadId: "thr_w1",
+              },
+            ],
+          },
+        ],
+      }),
+      "thr_one",
+      {
+        ...placement,
+        agents: new Map([
+          [
+            "thr_w1",
+            {
+              agentId: `id-line-1\n\tid-line-2-${"x".repeat(120)}`,
+              agentName: `Senior\nDev\t${"y".repeat(120)}`,
+            },
+          ],
+        ]),
+      },
+      false,
+      1_800_000_040_000,
+    );
+    const sent = spans.find((span) => span.name.startsWith("workflow.call"))!;
+    expect(attr(sent, "gen_ai.request.model")).toBe("claude-opus-4-6");
+    const agentId = String(attr(sent, "bb.agent.id"));
+    const agentName = String(attr(sent, "bb.agent.name"));
+    expect(agentId.length).toBeLessThanOrEqual(80);
+    expect(agentName.length).toBeLessThanOrEqual(80);
+    expect(agentId).not.toMatch(/[\r\n\t]/);
+    expect(agentName).not.toMatch(/[\r\n\t]/);
   });
 });
 
