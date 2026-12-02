@@ -17,6 +17,10 @@ All notable changes to this plugin are listed here. Versions follow
   only as a needs-configuration notice. An environment name Sentry would not
   accept (spaces, slashes, `None`) is refused too.
 - `bb sentry-traces status` lists the projects not sent.
+- Fixed: the synthetic trace sent by `bb sentry-traces test` now matches
+  real turn spans (`gen_ai.input.messages` on the first `chat` span,
+  `bb.agent.role` on `invoke_agent` spans, and `gen_ai.response.model` on
+  the root `invoke_agent` and `chat` spans).
 - Fixed: a model name that is not a model id, such as the path of a local
   model file, was sent as written, with content capture off too. A requested
   model, a fallback model and one a trace provider names are now sent only
