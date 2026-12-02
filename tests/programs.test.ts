@@ -3,8 +3,8 @@
  * setting that adds to it, and how a command line is read for its program.
  */
 import { describe, expect, it } from "vitest";
-import { commandProgram, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
-import { unwrapCommand } from "../src/core/trace/shell.js";
+import { commandProgram, exitOneIsAnswer, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
+import { simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
 
 const DEFAULTS = programTable(null);
 const program = (command: string, content = false, table = DEFAULTS) =>
@@ -101,6 +101,41 @@ describe("the program of a command", () => {
     expect(program("'my tool' --x", true)).toEqual({ name: "other", category: "other" });
     expect(program("git status", true)).toEqual({ name: "git", category: "vcs" });
     expect(program("ghp_abcdefghijklmnopqrstuvwxyz0123456789 --x", true)).toEqual({ name: "other", category: "other" });
+  });
+
+  it("skips POSIX shell # comments while keeping mid-word, quoted and escaped # intact", () => {
+    expect(program("# Check git status\ngit status")).toEqual({ name: "git", category: "vcs" });
+    expect(program("# step 1\n# step 2\ngit status")).toEqual({ name: "git", category: "vcs" });
+    expect(program("git status # trailing comment")).toEqual({ name: "git", category: "vcs" });
+    expect(simpleCommands("git status # done\nnpm test")).toEqual([
+      ["git", "status"],
+      ["npm", "test"],
+    ]);
+
+    for (const commentsOnly of ["# only a comment", "# line 1\n# line 2", "   # indented comment"]) {
+      expect(program(commentsOnly)).toEqual({ name: "other", category: "other" });
+      expect(program(commentsOnly, true)).toEqual({ name: "other", category: "other" });
+      expect(exitOneIsAnswer(commentsOnly, DEFAULTS)).toBe(false);
+    }
+
+    expect(simpleCommands("echo foo#bar")).toEqual([["echo", "foo#bar"]]);
+    expect(simpleCommands("git checkout issue#123")).toEqual([["git", "checkout", "issue#123"]]);
+    expect(program("git checkout issue#123")).toEqual({ name: "git", category: "vcs" });
+    expect(simpleCommands('echo "# not a comment" && git status')).toEqual([
+      ["echo", "# not a comment"],
+      ["git", "status"],
+    ]);
+    expect(program('echo "# not a comment" && git status')).toEqual({ name: "git", category: "vcs" });
+    expect(simpleCommands("echo '# not a comment' && git status")).toEqual([
+      ["echo", "# not a comment"],
+      ["git", "status"],
+    ]);
+    expect(program("echo '# not a comment' && git status")).toEqual({ name: "git", category: "vcs" });
+    expect(simpleCommands("echo \\#literal")).toEqual([["echo", "#literal"]]);
+    expect(simpleCommands("echo ${var#prefix}")).toEqual([["echo", "${var#prefix}"]]);
+
+    expect(exitOneIsAnswer("grep foo bar\n# done", DEFAULTS)).toBe(true);
+    expect(exitOneIsAnswer("grep foo bar # done", DEFAULTS)).toBe(true);
   });
 });
 

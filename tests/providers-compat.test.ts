@@ -175,6 +175,28 @@ describe("Claude Code delegation rows", () => {
     const turn = only(fold(claudeCodeDelegation(detail)), "turn");
     expect(spanById(turn, "i1").agent).toBe(kind);
   });
+
+  it("completes a delegation task whose follow-up events omit parentToolCallId and taskType", () => {
+    const delegation = { type: "delegation", id: "i1", childRef: "toolu_1", label: "LABEL", background: true };
+    const rows = events([
+      ...opening("claude-opus-5-5[1m]"),
+      [1_000, "item/started", { item: { ...delegation, status: "pending", presentation: presentation("general-purpose agent") } }, "t1"],
+      [1_100, "item/started", { item: { type: "backgroundTask", id: "i2", taskType: "local_agent", description: "LABEL", parentToolCallId: "i1", status: "pending" } }, "t1"],
+      [1_112, "item/delegation/completed", { item: { ...delegation, status: "completed", summary: "SUMMARY" } }],
+      [4_000, "turn/completed", { status: "completed" }, "t1"],
+      [480_000, "item/backgroundTask/progress", { item: { type: "backgroundTask", id: "i2", status: "pending", usage: { totalTokens: 158_296 } } }],
+      [480_500, "item/backgroundTask/completed", { item: { type: "backgroundTask", id: "i2", status: "completed", usage: { totalTokens: 159_194 } } }],
+    ]);
+    const turn = only(fold(rows), "turn");
+    expect(spanById(turn, "i1")).toMatchObject({
+      kind: "subagent",
+      background: true,
+      status: "completed",
+      end: T0 + 480_500,
+      tokens: 159_194,
+    });
+    expect(JSON.stringify(otlp(turn, "claude-code"))).not.toMatch(/LABEL|SUMMARY|PROMPT/);
+  });
 });
 
 describe("subagents by shape", () => {
@@ -315,6 +337,27 @@ describe("the model's thinking by shape", () => {
   it("reads Claude Code's content as one text", () => {
     const rows = reasoning({ summary: [], content: ["THOUGHT ", "IN PIECES"] });
     expect(only(fold(rows, true), "turn").thoughts.map((thought) => thought.text)).toEqual(["THOUGHT IN PIECES"]);
+  });
+
+  it("keeps only the latest completion when a provider emits item/completed twice for the same id", () => {
+    const rows = events([
+      ...opening("claude-opus-5-5"),
+      [1_000, "item/started", { item: { type: "reasoning", id: "r1", summary: [], content: [] } }, "t1"],
+      [1_500, "item/completed", { item: { type: "reasoning", id: "r1", summary: [], content: ["DRAFT THOUGHT"] } }, "t1"],
+      [1_800, "item/completed", { item: { type: "reasoning", id: "r1", summary: [], content: ["FINAL THOUGHT"] } }, "t1"],
+      [2_000, "item/started", { item: { type: "agentMessage", id: "m1", text: "" } }, "t1"],
+      [2_200, "item/completed", { item: { type: "agentMessage", id: "m1", text: "DRAFT REPLY" } }, "t1"],
+      [2_500, "item/completed", { item: { type: "agentMessage", id: "m1", text: "FINAL REPLY" } }, "t1"],
+      [3_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+    const withContent = only(fold(rows, true), "turn");
+    expect(withContent.thoughts).toEqual([{ at: T0 + 1_800, text: "FINAL THOUGHT" }]);
+    expect(withContent.replies).toEqual([{ at: T0 + 2_500, text: "FINAL REPLY" }]);
+
+    const withoutContent = only(fold(rows, false), "turn");
+    expect(withoutContent.thoughts).toEqual([]);
+    expect(withoutContent.replies).toEqual([]);
+    expect(JSON.stringify(otlp(withoutContent, "claude-code"))).not.toMatch(/DRAFT|FINAL|THOUGHT|REPLY|PROMPT/);
   });
 });
 

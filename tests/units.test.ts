@@ -737,6 +737,209 @@ describe("TraceBuilder", () => {
     expect(builder.earliestUnmatchedRequest(0)).toBe(queued.seq);
     expect(builder.earliestUnmatchedRequest(queued.createdAt + 1)).toBeNull();
   });
+
+  it("does not let detached subagent turns become active, absorb thread events, or skew startup", () => {
+    const history = new History();
+    history.push("turn/started", { parentToolCallId: "missing-1" }, "sub-1");
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    expect(builder.runningTurn).toBeNull();
+    expect(builder.isRunning("sub-1")).toBe(true);
+
+    history.push("provider/error", { message: "overloaded_error" });
+    history.push("thread/contextWindowUsage/updated", {
+      contextWindowUsage: { usedTokens: 500, modelContextWindow: 1_000 },
+    });
+    history.push("provider/rateLimits/updated", { rateLimits: { status: "warning" } });
+    history.push("provider/modelFallback", { fallbackModel: "claude-sonnet-5", reason: "overloaded" });
+    history.push("turn/started", { parentToolCallId: "missing-2" }, "sub-2");
+    history.item("sub-2", { type: "commandExecution", id: "sub2-cmd", command: "ls" }, 50);
+    builder.apply(history.events);
+    expect(builder.runningTurn).toBeNull();
+
+    const requestedAt = history.now;
+    history.request("req-1");
+    history.wait(1_000);
+    history.complete("sub-1");
+    history.complete("sub-2");
+    history.wait(100);
+    const startedAt = history.now;
+    history.start("turn-1", "req-1");
+    builder.apply(history.events);
+    expect(builder.runningTurn).toBe("turn-1");
+    expect(builder.isRunning("turn-1")).toBe(true);
+
+    history.complete("turn-1");
+    builder.apply(history.events);
+    expect(builder.runningTurn).toBeNull();
+
+    const turns = builder.snapshot(history.now);
+    expect(turns.map((turn) => [turn.id, turn.index])).toEqual([
+      ["sub-1", 1],
+      ["sub-2", 2],
+      ["turn-1", 3],
+    ]);
+    const [sub1, sub2, turn1] = turns;
+    expect(sub1).toMatchObject({
+      spans: [],
+      context: null,
+      rateLimitStatus: null,
+      fallback: null,
+    });
+    expect(sub2?.spans).toHaveLength(1);
+    expect(itemAt(sub2!.spans, 0).parentId).toBeNull();
+    expect(itemAt(turn1!.spans, 0)).toMatchObject({
+      id: "startup:turn-1",
+      kind: "startup",
+      start: requestedAt,
+      end: startedAt,
+    });
+    expect(turn1?.start).toBe(requestedAt);
+  });
+
+  it("ignores a detached subagent's completion when bounding a queued turn's startup after an earlier turn", () => {
+    const history = new History();
+    history.request("req-0").start("turn-0", "req-0");
+    history.wait(200);
+    const turn0End = history.now;
+    history.complete("turn-0");
+    // Prompt queued right as turn-0 ended, while a detached subagent finishes much later.
+    const requestedAt = history.now;
+    history.request("req-1");
+    history.push("turn/started", { parentToolCallId: "missing-1" }, "sub-1");
+    history.wait(2_000);
+    history.complete("sub-1");
+    history.wait(200);
+    const startedAt = history.now;
+    history.start("turn-1", "req-1").complete("turn-1");
+
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    const turns = builder.snapshot(history.now);
+    const turn1 = itemAt(turns, 2);
+    expect(turn1.id).toBe("turn-1");
+    expect(itemAt(turn1.spans, 0)).toMatchObject({
+      id: "startup:turn-1",
+      kind: "startup",
+      start: Math.max(requestedAt, turn0End),
+      end: startedAt,
+    });
+  });
+
+  it("deduplicates repeated item/completed events for replies and thoughts by item id", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.push("item/started", { item: { type: "reasoning", id: "r1", summary: [], content: [] } }, "turn-1");
+    history.push("item/completed", { item: { type: "reasoning", id: "r1", summary: [], content: ["draft thought"] } }, "turn-1");
+    const r1UpdatedAt = history.now;
+    history.push("item/completed", { item: { type: "reasoning", id: "r1", summary: [], content: ["final thought"] } }, "turn-1");
+    const r2At = history.now;
+    history.push("item/completed", { item: { type: "reasoning", id: "r2", summary: [], content: ["second thought"] } }, "turn-1");
+
+    history.push("item/started", { item: { type: "agentMessage", id: "m1", text: "" } }, "turn-1");
+    history.push("item/completed", { item: { type: "agentMessage", id: "m1", text: "draft reply" } }, "turn-1");
+    const m1UpdatedAt = history.now;
+    history.push("item/completed", { item: { type: "agentMessage", id: "m1", text: "final reply" } }, "turn-1");
+    const m2At = history.now;
+    history.push("item/completed", { item: { type: "agentMessage", id: "m2", text: "second reply" } }, "turn-1");
+    history.complete("turn-1");
+
+    const withContent = new TraceBuilder({ content: true });
+    withContent.apply(history.events);
+    const turn = itemAt(withContent.snapshot(history.now), 0);
+    expect(turn.thoughts).toEqual([
+      { at: r1UpdatedAt, text: "final thought" },
+      { at: r2At, text: "second thought" },
+    ]);
+    expect(turn.replies).toEqual([
+      { at: m1UpdatedAt, text: "final reply" },
+      { at: m2At, text: "second reply" },
+    ]);
+
+    const withoutContent = new TraceBuilder({ content: false });
+    withoutContent.apply(history.events);
+    const redacted = itemAt(withoutContent.snapshot(history.now), 0);
+    expect(redacted.thoughts).toEqual([]);
+    expect(redacted.replies).toEqual([]);
+  });
+
+  it.each([
+    ["local_agent", "item/started"],
+    ["local_subagent", "item/started"],
+    ["local_agent", "item/backgroundTask/progress"],
+    ["local_subagent", "item/backgroundTask/progress"],
+  ] as const)(
+    "completes a %s backgroundTask (%s) when later events omit parentToolCallId and taskType",
+    (taskType, startEvent) => {
+      const history = new History();
+      history.request("req-1").start("t1", "req-1");
+      history.push(
+        "item/started",
+        { item: { type: "toolCall", id: "agent-1", tool: "Agent", arguments: { subagent_type: "Explore" }, status: "pending" } },
+        "t1",
+      );
+      history.push(
+        startEvent,
+        { item: { type: "backgroundTask", id: "task-1", taskType, parentToolCallId: "agent-1", status: "pending" } },
+        "t1",
+      );
+      history.push(
+        "item/completed",
+        { item: { type: "toolCall", id: "agent-1", tool: "Agent", arguments: {}, status: "completed" } },
+        "t1",
+      );
+      history.complete("t1");
+      history.wait(5_000);
+      history.push("item/backgroundTask/progress", {
+        item: { type: "backgroundTask", id: "task-1", status: "pending", usage: { totalTokens: 800 } },
+      });
+      history.wait(5_000);
+      const completedAt = history.now;
+      history.push("item/backgroundTask/completed", {
+        item: { type: "backgroundTask", id: "task-1", status: "completed", usage: { totalTokens: 1_500 } },
+      });
+
+      const builder = new TraceBuilder({ content: false });
+      builder.apply(history.events);
+      const turn = itemAt(builder.snapshot(history.now), 0);
+      expect(turn.spans).toHaveLength(1);
+      expect(itemAt(turn.spans, 0)).toMatchObject({
+        id: "agent-1",
+        kind: "subagent",
+        background: true,
+        status: "completed",
+        end: completedAt,
+        tokens: 1_500,
+      });
+    },
+  );
+
+  it("keeps a non-agent backgroundTask as its own background span without promoting its command", () => {
+    const history = new History();
+    history.request("req-1").start("t1", "req-1");
+    history.push("item/started", { item: { type: "commandExecution", id: "cmd-1", command: "npm run dev", status: "pending" } }, "t1");
+    history.push(
+      "item/started",
+      { item: { type: "backgroundTask", id: "bg-1", taskType: "local_bash", parentToolCallId: "cmd-1", status: "pending" } },
+      "t1",
+    );
+    history.push("item/completed", { item: { type: "commandExecution", id: "cmd-1", command: "npm run dev", status: "completed" } }, "t1");
+    history.complete("t1");
+    history.wait(1_000);
+    const doneAt = history.now;
+    history.push("item/backgroundTask/completed", { item: { type: "backgroundTask", id: "bg-1", status: "completed" } });
+
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    const turn = itemAt(builder.snapshot(history.now), 0);
+    expect(turn.spans.find((span) => span.id === "cmd-1")).toMatchObject({ kind: "command" });
+    expect(turn.spans.find((span) => span.id === "bg-1")).toMatchObject({
+      kind: "background",
+      parentId: null,
+      status: "completed",
+      end: doneAt,
+    });
+  });
 });
 
 describe("export stats", () => {

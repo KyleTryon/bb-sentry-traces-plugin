@@ -60,7 +60,8 @@ function writesFile(words: readonly string[]): boolean {
 /**
  * Splits a command line into simple commands, each a list of words, the way a
  * shell would: quotes, `$(…)`, backticks, and line continuations keep their
- * contents together, and `&&`, `||`, `|`, `;`, `&`, and newlines separate.
+ * contents together, `#` comments run to the end of the line, and `&&`, `||`,
+ * `|`, `;`, `&`, and newlines separate.
  */
 function shellCommands(command: string): string[][] {
   const commands: string[][] = [];
@@ -122,6 +123,12 @@ function shellCommands(command: string): string[][] {
       if ((char === "&" || char === "|") && next === char) index++;
     } else if (/\s/.test(char)) {
       endWord();
+    } else if (char === "#" && !inWord) {
+      // A shell comment runs to the end of the line; mid-word `#` (e.g. `foo#bar`) is not one.
+      endCommand();
+      const end = command.indexOf("\n", index + 1);
+      if (end === -1) break;
+      index = end;
     } else if (char === "{" && next === "}" && !inWord) {
       // `xargs -I {} cp {} out/`: a placeholder, not a group.
       word += "{}";
