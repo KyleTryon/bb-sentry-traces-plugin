@@ -7,6 +7,8 @@
  * Charpentier. See THIRD_PARTY_NOTICES.md.
  */
 
+import { scrubSecrets } from "./scrub/secrets.js";
+
 export type Json = Record<string, unknown>;
 
 export function record(value: unknown): Json {
@@ -84,12 +86,20 @@ export function plainId(value: string | null | undefined): string | null {
  * `zai-coding-plan/glm-5.4`, `hf.co/acme/coder:q4`. Anything else may be free
  * text or a path to a local model file, so it is not a model: each part
  * between slashes starts with a letter or digit, which refuses `/abs/path`,
- * `./rel`, `../up` and `~/home`.
+ * `./rel`, `../up` and `~/home`; a drive, a home or system folder at the
+ * start, a model file's extension, or more than four parts is a path too.
  */
 export function modelId(value: string | null | undefined): string | null {
   const id = (value ?? "").trim();
-  return id.length <= 100 && /^[A-Za-z0-9][\w.:@[\]-]*(?:\/[A-Za-z0-9][\w.:@[\]-]*)*$/.test(id) ? id : null;
+  if (id.length > 100 || !/^[A-Za-z0-9][\w.:@[\]-]*(?:\/[A-Za-z0-9][\w.:@[\]-]*)*$/.test(id)) return null;
+  // A path that starts at a drive (`C:/…`) or a home or system folder
+  // (`home/me/…`), or that names a model file (`…/coder.gguf`), is a path.
+  if (/^[A-Za-z]:/.test(id) || MODEL_FILE.test(id) || PATH_ROOT.test(id)) return null;
+  return id.split("/").length <= 4 ? id : null;
 }
+
+const MODEL_FILE = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile)$/i;
+const PATH_ROOT = /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc|srv|usr)\//i;
 
 /**
  * A model id as pricing tables know it. Claude Code marks a long context
@@ -100,6 +110,19 @@ export function modelId(value: string | null | undefined): string | null {
  */
 export function modelName(model: string | null | undefined): string | null {
   return modelId((model ?? "").replace(/\[[^\]]*\]\s*$/, ""));
+}
+
+/**
+ * A span name another plugin chose, such as `example.step develop#1` or
+ * `decide example/decider-1`: at most three words of id characters and no
+ * secret. Longer text reads as a sentence, which is content.
+ */
+export function spanLabel(value: string | null | undefined): string | null {
+  const name = (value ?? "").trim();
+  if (name.length > 120) return null;
+  const words = name.split(" ");
+  if (words.length > 3 || !words.every((word) => /^[\w.:@#/-]{1,80}$/.test(word))) return null;
+  return scrubSecrets(name) === name ? name : null;
 }
 
 /**
@@ -121,5 +144,10 @@ export function toolName(value: string | null | undefined): string | null {
  */
 export function errorCode(value: string | null | undefined): string | null {
   const code = (value ?? "").trim();
-  return /^[A-Za-z][\w.-]{0,63}$/.test(code) ? code : null;
+  // No dots: a host name (`db01.prod.acme.com`) or a file name reads as one word too.
+  if (!/^[A-Za-z][\w-]{0,63}$/.test(code)) return null;
+  // Nor a token, a key or a random id: a known token shape, or a long run of
+  // letters and digits with no separator, which no error code has.
+  if (scrubSecrets(code) !== code) return null;
+  return code.split(/[_-]/).some((part) => part.length >= 16 && /\d/.test(part)) ? null : code;
 }

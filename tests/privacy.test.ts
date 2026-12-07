@@ -8,7 +8,7 @@ import { envelope, nanos, span as otlpSpan, attributes } from "../src/core/otlp.
 import { recap, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
-import { modelId, modelName, oneLine } from "../src/core/text.js";
+import { errorCode, modelId, modelName, oneLine } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { programTable } from "../src/core/trace/programs.js";
 import type { Turn } from "../src/core/trace/types.js";
@@ -16,7 +16,7 @@ import { HostInfoReader } from "../src/export/host-info.js";
 import { resourceOf } from "../src/export/settings.js";
 import { turnSpans } from "../src/export/spans.js";
 import { resanitizeContent, sanitizeAttributes, sanitizeContent, traceSchema } from "../src/integrations/providers/schema.js";
-import { providerSpans } from "../src/integrations/providers/spans.js";
+import { deletedTraceSpans, providerSpans } from "../src/integrations/providers/spans.js";
 import type { TraceContext } from "../src/integrations/providers/types.js";
 import { workflowSpans } from "../src/integrations/workflows/spans.js";
 import { parseDsn, sendSpans } from "../src/sentry.js";
@@ -174,6 +174,55 @@ describe("provider attributes", () => {
     expect(wire(spans)).not.toContain("secret");
   });
 
+  it("sends a provider's key, pipeline, span names, ops and run ids only when they read as names", () => {
+    const named = providerSpans(
+      context({ traceKey: "run_42" }),
+      traceSchema.parse({
+        key: "run_42",
+        pipeline: "feature-dev",
+        ended: true,
+        spans: [
+          { key: "root", name: "example.run feature-dev", op: "example.run", start: 1, end: 10 },
+          { key: "s1", name: "decide example/decider-1", op: "example.decide", start: 2, end: 3, workflowRunId: "wfr_1" },
+        ],
+      }),
+      false,
+    );
+    const root = named.find((span) => span.name === "example.run feature-dev")!;
+    expect(attr(root, "bb.trace.key")).toBe("run_42");
+    expect(attr(root, "gen_ai.pipeline.name")).toBe("feature-dev");
+    const step = named.find((span) => span.name === "decide example/decider-1")!;
+    expect(attr(step, "sentry.op")).toBe("example.decide");
+    expect(attr(step, "bb.workflow.run_id")).toBe("wfr_1");
+
+    const text = `${SECRETS.prompt} for ACME ${SECRETS.path}`;
+    const ref = context({ traceKey: text, pipeline: text });
+    const trace = traceSchema.parse({
+      key: text,
+      pipeline: text,
+      ended: true,
+      spans: [
+        { key: "s1", name: `plan: ${SECRETS.prompt} the merger`, op: text, start: 2, end: 3, workflowRunId: SECRETS.path },
+        { key: "s2", name: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", start: 3, end: 4 },
+      ],
+    });
+    for (const spans of [providerSpans(ref, trace, false), providerSpans(ref, trace, true), deletedTraceSpans(ref, { from: 1, to: 5 })]) {
+      expect(wire(spans)).not.toContain("TEXT");
+      expect(wire(spans)).not.toContain("ghp_");
+      for (const span of spans) {
+        expect(attr(span, "bb.trace.key")).toBeUndefined();
+        expect(attr(span, "gen_ai.pipeline.name")).toBeUndefined();
+        expect(attr(span, "bb.workflow.run_id")).toBeUndefined();
+      }
+      expect(spans.map((span) => span.name)).toContain("example-provider.trace trace");
+    }
+    expect(providerSpans(ref, trace, false).map((span) => span.name)).toEqual([
+      "example-provider.trace trace",
+      "example-provider.span",
+      "example-provider.span",
+    ]);
+  });
+
   it("scrubs provider content before cutting it, and caps it at the contract's 8,000 characters", () => {
     const out = sanitizeContent({
       a: `${"x".repeat(1_975)}postgres://admin:SuperSecretPw@db.internal/prod`,
@@ -264,6 +313,34 @@ describe("error text without content capture", () => {
     const spans = spansFor(oneTurn(history, false), false);
     expect(spans[0]!.status).toEqual({ code: 2, message: "overloaded_error" });
     expect(attr(spans[0]!, "bb.model_fallback.reason")).toBe("rate_limit_error");
+  });
+
+  it("takes no token, key, host or file name for an error code", () => {
+    for (const code of ["overloaded_error", "rate_limit_error", "manual-stop", "ENOENT", "invalid_request_error"]) {
+      expect(errorCode(code), code).toBe(code);
+    }
+    const secrets = [
+      "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      "AKIAIOSFODNN7EXAMPLE",
+      "xoxb-1234567890-abcdefghij",
+      "sk-ant-api03-abcdefghijklmnop1234567890",
+      "db01.prod.acme-internal.com",
+      "secret-plan.md",
+      "session_9f8e7d6c5b4a39281706",
+    ];
+    for (const secret of secrets) expect(errorCode(secret), secret).toBeNull();
+
+    // On the wire: a turn error and a fallback reason that are secrets go out as neither.
+    for (const secret of secrets) {
+      const history = new History();
+      history.request("req-1").start("turn-1", "req-1");
+      history.push("provider/modelFallback", { fallbackModel: "claude-sonnet", reason: secret }, "turn-1");
+      history.push("provider/error", { message: secret }, "turn-1");
+      history.complete("turn-1", "failed", secret);
+      const spans = spansFor(oneTurn(history, false), false);
+      expect(wire(spans), secret).not.toContain(secret);
+      expect(attr(spans[0]!, "bb.model_fallback.reason")).toBeUndefined();
+    }
   });
 
   it("sends the context window as numbers only", () => {
@@ -508,10 +585,29 @@ describe("models a provider names outside a prompt", () => {
 
 describe("model names", () => {
   // Read like free text or a file, not a model id: a custom agent's model can be a local file.
-  const NOT_MODELS = [SECRETS.path, `run ${SECRETS.prompt}`, "~/models/PATH-TEXT.gguf", "../PATH-TEXT/model", "a//PATH-TEXT"];
+  const NOT_MODELS = [
+    SECRETS.path,
+    `run ${SECRETS.prompt}`,
+    "~/models/PATH-TEXT.gguf",
+    "../PATH-TEXT/model",
+    "a//PATH-TEXT",
+    "C:/Users/me/models/PATH-TEXT.gguf",
+    "C:PATH-TEXT",
+    "home/me/models/PATH-TEXT",
+    "Users/me/PATH-TEXT",
+    "models/PATH-TEXT-finetune.safetensors",
+    "a/b/c/d/PATH-TEXT",
+  ];
 
   it("sends a model id as it is, with a vendor or a tag", () => {
-    for (const id of ["claude-fable-5-2", "zai-coding-plan/glm-5.4", "hf.co/acme/coder:q4", "llama3:8b"]) {
+    for (const id of [
+      "claude-fable-5-2",
+      "zai-coding-plan/glm-5.4",
+      "hf.co/acme/coder:q4",
+      "llama3:8b",
+      "openrouter/anthropic/claude-opus-5-5",
+      "gpt-5.5",
+    ]) {
       expect(modelId(id), id).toBe(id);
       expect(modelName(`${id}[1m]`), id).toBe(id);
     }

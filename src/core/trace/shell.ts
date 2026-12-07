@@ -39,8 +39,10 @@ function withoutHeredocs(command: string): string {
       continue;
     }
     kept.push(line.slice(0, start.index) + HEREDOC_WORD + line.slice(start.index + start[0].length));
-    const end = lines.findIndex((body, at) => at > index && body.trim() === start[2]);
-    if (end === -1) break;
+    // Searched from the next line on, never from the top: each line is looked at once.
+    let end = index + 1;
+    while (end < lines.length && lines[end]?.trim() !== start[2]) end++;
+    if (end === lines.length) break;
     index = end;
   }
   return kept.join("\n");

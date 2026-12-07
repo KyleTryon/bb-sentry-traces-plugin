@@ -4,7 +4,7 @@
  */
 import { span as otlpSpan, spanIdFor, traceIdFor, type AttributeValue, type OtlpSpan } from "../../core/otlp.js";
 import { scrub } from "../../core/scrub/cut.js";
-import { errorCode } from "../../core/text.js";
+import { errorCode, identifier, spanLabel } from "../../core/text.js";
 import { MAX_ERROR } from "../../core/trace/types.js";
 import {
   resanitizeContent,
@@ -25,7 +25,9 @@ export function providerSpanId(provider: string, traceKey: string, spanKey: stri
 /**
  * The attributes every span of a provider's trace carries. The provider's own
  * are checked again here, so a context kept from before a check was added
- * cannot put text or token counts on every span.
+ * cannot put text or token counts on every span. The key and the pipeline are
+ * sent only when they read as ids: the contract asks for ids there, and
+ * nothing else stops a provider putting a prompt in them.
  */
 export function traceAttributes(context: {
   provider: string;
@@ -36,10 +38,15 @@ export function traceAttributes(context: {
   return {
     ...sanitizeSharedAttributes(context.traceAttributes),
     "bb.trace.provider": context.provider,
-    "bb.trace.key": context.traceKey,
+    "bb.trace.key": identifier(context.traceKey),
     // Left out entirely when unknown, so it cannot blank another source's value.
-    ...(context.pipeline ? { "gen_ai.pipeline.name": context.pipeline } : {}),
+    ...(identifier(context.pipeline) ? { "gen_ai.pipeline.name": identifier(context.pipeline) } : {}),
   };
+}
+
+/** The root's name: the pipeline, else the key, when either reads as an id. */
+function rootName(provider: string, pipeline: string | null, traceKey: string): string {
+  return `${provider}.trace ${identifier(pipeline) ?? identifier(traceKey) ?? "trace"}`;
 }
 
 type TraceRef = Pick<TraceContext, "provider" | "traceKey" | "pipeline" | "traceAttributes">;
@@ -53,7 +60,7 @@ export function deletedTraceSpans(ref: TraceRef, seen: { from: number; to: numbe
     otlpSpan({
       traceId: providerTraceId(ref.provider, ref.traceKey),
       spanId: providerSpanId(ref.provider, ref.traceKey, ROOT_KEY),
-      name: `${ref.provider}.trace ${ref.pipeline ?? ref.traceKey}`,
+      name: rootName(ref.provider, ref.pipeline, ref.traceKey),
       start: seen.from,
       end: Math.max(seen.from, seen.to),
       attributes: {
@@ -162,7 +169,7 @@ export function providerSpans(
       otlpSpan({
         traceId,
         spanId: id(ROOT_KEY),
-        name: `${ref.provider}.trace ${trace.pipeline || ref.pipeline || ref.traceKey}`,
+        name: rootName(ref.provider, trace.pipeline || ref.pipeline, ref.traceKey),
         start: from,
         end: to,
         attributes: { ...shared, ...rootAttributes, "sentry.op": `${ref.provider}.trace`, "bb.inferred": true },
@@ -177,12 +184,14 @@ export function providerSpans(
     const failed = span.status === "error";
     // The contract asks for a short, fixed reason; anything else reads as free text.
     const errorType = errorCode(span.errorType) ?? "error";
+    const op = identifier(span.op) ?? `${ref.provider}.span`;
     spans.push(
       otlpSpan({
         traceId,
         spanId: id(span.key),
         parentSpanId: isRoot ? null : id(parentKey),
-        name: span.name,
+        // The contract asks for a small set of names; one that reads as text gives way to the op.
+        name: spanLabel(span.name) ?? op,
         client: span.kind === "client",
         start: span.start,
         end: span.end,
@@ -191,8 +200,8 @@ export function providerSpans(
           ...(captureContent ? resanitizeContent(span.content) : {}),
           ...shared,
           ...(isRoot ? rootAttributes : {}),
-          "sentry.op": span.op || `${ref.provider}.span`,
-          "bb.workflow.run_id": span.workflowRunId || undefined,
+          "sentry.op": op,
+          "bb.workflow.run_id": identifier(span.workflowRunId) ?? undefined,
           "error.type": failed ? errorType : undefined,
         },
         error: failed

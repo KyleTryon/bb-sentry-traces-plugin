@@ -131,9 +131,9 @@ Input: at most 200 threads per call.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `trace.key` | yes | Your id for the trace. Threads with the same key share one trace. |
+| `trace.key` | yes | Your id for the trace. Threads with the same key share one trace. Sent as `bb.trace.key` only when it is a plain name (up to 80 letters, digits, `_`, `.`, `:`, `@`, `#` and `-`). |
 | `trace.endedAt` | optional | When the trace ended. `null` while it can still grow. See [After a trace ends](#after-a-trace-ends). |
-| `trace.pipeline` | optional | The workflow or pipeline the trace belongs to. Sent as `gen_ai.pipeline.name`. |
+| `trace.pipeline` | optional | The workflow or pipeline the trace belongs to. Sent as `gen_ai.pipeline.name` only when it is a plain name, as for `trace.key`. |
 | `trace.attributes` | optional | Attributes for every span of the trace, including spans the plugin builds itself. |
 | `parent` | optional | The `key` of the span this thread's turns hang under. `null` means the root. |
 | `agent.id`, `agent.name` | optional | The agent the thread runs as. `name` (one line, cut to 80 characters) becomes `gen_ai.agent.name`, the name Sentry lists agents by; `id` is sent as `bb.agent.id`. Without either, the thread is named by its bb provider, such as `claude-code`. |
@@ -269,16 +269,16 @@ Output:
 | `pipeline`, `attributes` | optional | As in the thread context; they apply to every span. |
 | `spans[].key` | yes | Your id for the span, unique in the trace. Thread contexts and other spans refer to it. |
 | `spans[].parentKey` | optional | The parent span's key. Missing or unknown means the root. |
-| `spans[].name` | yes | The span's name. Keep it to a small set of values; put ids in attributes. |
-| `spans[].op` | optional | The span's operation, such as `example.step` or `gen_ai.decide`. |
+| `spans[].name` | yes | The span's name. Keep it to a small set of values; put ids in attributes. A name of more than three words, or with characters other than letters, digits, `_`, `.`, `:`, `@`, `#`, `/` and `-`, or holding a secret, is sent as the span's `op` instead. |
+| `spans[].op` | optional | The span's operation, such as `example.step` or `gen_ai.decide`. A plain name; anything else, or none, is sent as `<your plugin id>.span`. |
 | `spans[].start`, `.end` | yes | The span's times. |
 | `spans[].status` | optional | `ok` or `error`. |
-| `spans[].errorType` | optional | A short, fixed reason for an error, such as `verify_failed`: up to 64 letters, digits, `_`, `.` and `-`, starting with a letter. Anything else is sent as `error`. |
+| `spans[].errorType` | optional | A short, fixed reason for an error, such as `verify_failed`: up to 64 letters, digits, `_` and `-`, starting with a letter, and not a token or key. Anything else is sent as `error`. |
 | `spans[].errorMessage` | optional | Free text about the error. Kept and sent only as [content](#content), cut to 300 characters. |
 | `spans[].kind` | optional | `client` for a call to a model, else `internal`. |
 | `spans[].attributes` | optional | The span's attributes. |
 | `spans[].content` | optional | Attributes that hold user or model text. See [Content](#content). |
-| `spans[].workflowName`, `.workflowRunId` | optional | The bb Workflows run this span started, by the name its script declares or by its run id. See [Workflow runs](#workflow-runs). |
+| `spans[].workflowName`, `.workflowRunId` | optional | The bb Workflows run this span started, by the name its script declares or by its run id. See [Workflow runs](#workflow-runs). The run id is sent as `bb.workflow.run_id` only when it is a plain name. |
 | `spans[].final` | optional | `true` when the span will not change again, so it can be sent before the trace ends. See [When the trace is sent](#when-the-trace-is-sent). |
 
 ### Limits

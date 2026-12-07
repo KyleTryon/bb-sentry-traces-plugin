@@ -397,6 +397,8 @@ export class TraceBuilder {
         return;
       }
       case "provider/modelFallback": {
+        // A subagent's model is its own: it says nothing of the turn that started it.
+        if (this.isSubagentTurn(turnId)) return;
         const turn = this.turnFor(turnId);
         const model = modelId(text(data['fallbackModel']));
         if (turn && model) {
@@ -413,6 +415,8 @@ export class TraceBuilder {
         return;
       }
       case "thread/contextWindowUsage/updated": {
+        // A subagent runs in a context window of its own, on a model of its own.
+        if (this.isSubagentTurn(turnId)) return;
         const turn = this.turnFor(turnId);
         if (!turn) return;
         turn.context = mergeContext(turn.context, readContextWindow(data));
@@ -428,6 +432,12 @@ export class TraceBuilder {
     // Background work reporting after the turn ended does not stretch it.
     if (turn.end === null) turn.lastSeq = Math.max(turn.lastSeq, seq);
     turn.lastAt = Math.max(turn.lastAt, at);
+  }
+
+  /** Whether `turnId` is a subagent's turn inside another, rather than a turn of its own. */
+  private isSubagentTurn(turnId: string | undefined): boolean {
+    const root = turnId ? this.rootTurn.get(turnId) : undefined;
+    return root !== undefined && root !== turnId;
   }
 
   /** The top-level turn an event belongs to, by its scope or by what was running. */

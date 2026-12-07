@@ -230,6 +230,13 @@ describe("a wrapper's options and a project's own files", () => {
     expect(program("cat <<A x\n".repeat(40_000))).toBeDefined();
     expect(Date.now() - started).toBeLessThan(1_000);
   });
+
+  it("reads a command line of many finished heredocs in one pass", () => {
+    const started = Date.now();
+    // 50,000 heredocs that each end: looking for each end from the top took seconds.
+    expect(simpleCommands("cat <<A\nbody\nA\n".repeat(50_000) + "npm test").at(-1)).toEqual(["npm", "test"]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
 });
 
 describe("the programs setting", () => {

@@ -84,8 +84,16 @@ export interface TraceRef {
 }
 
 /** A provider trace whose own spans still have to be sent when it ends. */
+/** Failed sends of a trace or workflow run: how many, and when to try again. */
+interface RunFailures {
+  attempts: number;
+  nextAt: number;
+}
+
 export interface TraceEntry extends TraceRef {
   firstSeenAt: number;
+  /** Set while sending its spans fails, so the sweep backs off. */
+  failures?: RunFailures | null;
   /** When the rest of its spans were sent, at its end. */
   sentAt: number | null;
   /** The keys of the spans already sent before the trace ended, because its provider said they were final. */
@@ -101,6 +109,8 @@ export interface TraceEntry extends TraceRef {
 export interface WorkflowEntry {
   originThreadId: string;
   firstSeenAt: number;
+  /** Set while sending its spans fails, so the sweep backs off. */
+  failures?: RunFailures | null;
   sentAt: number | null;
   /**
    * The provider trace the workflow belongs to, when it belongs to one, and

@@ -8,11 +8,11 @@
   "author": "Kyle Tryon",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/KyleTryon/bb-sentry-traces-plugin-unofficial.git"
+    "url": "git+https://github.com/KyleTryon/bb-sentry-traces-plugin.git"
   },
-  "homepage": "https://github.com/KyleTryon/bb-sentry-traces-plugin-unofficial#readme",
+  "homepage": "https://github.com/KyleTryon/bb-sentry-traces-plugin#readme",
   "bugs": {
-    "url": "https://github.com/KyleTryon/bb-sentry-traces-plugin-unofficial/issues"
+    "url": "https://github.com/KyleTryon/bb-sentry-traces-plugin/issues"
   },
   "keywords": [
     "bb-plugin",
