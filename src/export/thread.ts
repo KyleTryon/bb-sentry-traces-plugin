@@ -6,7 +6,7 @@
 import type { OtlpSpan, ResourceInfo } from "../core/otlp.js";
 import { errorMessage } from "../core/text.js";
 import type { Turn } from "../core/trace/types.js";
-import { costDelta, isEmptyUsage, type RawUsage, toSentryUsage, usageDelta } from "../core/usage.js";
+import { costDelta, isEmptyUsage, type RawUsage, toSentryUsage, usageDelta, usageReported, type UsageReported } from "../core/usage.js";
 import {
   BACKGROUND_AGENT_WAIT_MS,
   MAX_CATCH_UP_READS,
@@ -68,17 +68,17 @@ export async function previewThread(
   const picked = options.turns === "all" ? eligible : eligible.slice(-options.turns);
   const usage = new Map<string, TurnUsage>();
   const newest = picked.at(-1);
+  const total = newest ? await readUsage(ctx, thread.id) : null;
+  const cost = newest && (!total || isEmptyUsage(total)) ? await readCostTotal(ctx, thread.id) : null;
   // The total is the whole thread's: it only fits turns that are the whole thread.
   if (newest && whole && picked.length === turns.length) {
-    const total = await readUsage(ctx, thread.id);
     if (total && !isEmptyUsage(total)) {
       usage.set(newest.id, {
         usage: toSentryUsage(total, thread.providerId),
         turns: picked.length,
       });
-    } else {
-      const cost = await readCostTotal(ctx, thread.id);
-      if (cost) usage.set(newest.id, { usage: null, turns: picked.length, costUsd: cost });
+    } else if (cost) {
+      usage.set(newest.id, { usage: null, turns: picked.length, costUsd: cost });
     }
   }
   const { workflow, trace } = await placeNow(ctx, thread);
@@ -91,6 +91,7 @@ export async function previewThread(
       captureContent: options.captureContent,
       now,
       usage,
+      usageReported: usageReported(total, cost),
     }),
   );
   return {
@@ -307,6 +308,7 @@ interface Plan {
   workflow: WorkflowContext | null;
   trace: TraceContext | null;
   usage: ReadonlyMap<string, TurnUsage>;
+  usageReported: UsageReported;
   partial: { turnId: string; spanIds: string[] } | null;
   baseline: number;
   now: number;
@@ -366,6 +368,7 @@ async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
         captureContent: plan.captureContent,
         now,
         usage,
+        usageReported: plan.usageReported,
       });
     } catch (cause) {
       // The same turn would fail the same way every time: give it up so the turns after it still go.
@@ -546,6 +549,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     workflow,
     trace,
     usage,
+    usageReported: usageReported(current, currentCost),
     partial: state?.partial ?? null,
     baseline,
     now,

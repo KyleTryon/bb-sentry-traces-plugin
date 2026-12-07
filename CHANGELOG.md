@@ -6,6 +6,14 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- New on the turn span: `bb.usage.reported` says whether the thread's agent
+  reports tokens (`tokens`), only a running cost (`cost`), or nothing
+  (`none`), so a dashboard can tell a turn that cost nothing from one whose
+  cost Sentry never learned, as for Antigravity and Grok over ACP.
+- Fixed: a context window reading of more tokens than the window holds, as
+  Grok sends (the input it billed for the turn), no longer sends a
+  `gen_ai.context.utilization` above 1 or its `bb.context.used`; only the
+  window goes.
 - The README is a shorter guide. Every span attribute, the command program
   list and example Sentry queries moved to `docs/attributes.md`.
 - Fixed: with content capture off, an error code or fallback reason that was

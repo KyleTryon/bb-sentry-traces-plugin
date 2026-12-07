@@ -18,6 +18,7 @@ import {
   readTotal,
   toSentryUsage,
   usageDelta,
+  usageReported,
   type RawUsage,
 } from "../src/core/usage.js";
 import { genAiProvider, turnSpans, type TurnUsage } from "../src/export/spans.js";
@@ -629,6 +630,15 @@ describe("ACP cost", () => {
     }
   });
 
+  it("tells tokens from a cost alone and from nothing", () => {
+    const total = parseRawUsage({ totalTokens: 15, inputTokens: 10, outputTokens: 5 });
+    expect(usageReported(total, null)).toBe("tokens");
+    expect(usageReported(total, 0.5)).toBe("tokens");
+    expect(usageReported(null, 0)).toBe("cost");
+    expect(usageReported(null, null)).toBe("none");
+    expect(usageReported(parseRawUsage({ totalTokens: 0, inputTokens: 0, outputTokens: 0 }), null)).toBe("none");
+  });
+
   it("reads OpenCode's running cost in USD only", () => {
     const update = (cost: unknown) => ({ contextWindowUsage: { usedTokens: 81_191, modelContextWindow: 1_048_576, estimated: false, cost } });
     expect(readCost(update({ amount: 0.42, currency: "USD" }))).toBe(0.42);
@@ -695,6 +705,18 @@ describe("context window", () => {
     });
     expect(contextAttributes({ usedTokens: 12, windowTokens: null })["gen_ai.context.utilization"]).toBeUndefined();
     expect(contextAttributes(null)).toEqual({});
+  });
+
+  it("drops a reading of more tokens than the window holds, as Grok sends", () => {
+    // acp-grok sends the input it billed for the turn as the tokens in use (get-bb/bb#7560).
+    const grok = { providerThreadId: "p", contextWindowUsage: { usedTokens: 618_064, modelContextWindow: 256_000, estimated: false } };
+    expect(contextAttributes(readContextWindow(grok))).toEqual({
+      "bb.context.used": undefined,
+      "gen_ai.context.window_size": 256_000,
+      "gen_ai.context.utilization": undefined,
+    });
+    // A full window is still a reading.
+    expect(contextAttributes({ usedTokens: 256_000, windowTokens: 256_000 })["gen_ai.context.utilization"]).toBe(1);
   });
 });
 

@@ -40,7 +40,7 @@ import {
   type Span,
   type Turn,
 } from "../core/trace/types.js";
-import { contextAttributes, costAttributes, usageAttributes, type SentryUsage } from "../core/usage.js";
+import { contextAttributes, costAttributes, usageAttributes, type SentryUsage, type UsageReported } from "../core/usage.js";
 import {
   workflowAttributes,
   workflowCallSpanId,
@@ -71,6 +71,8 @@ export interface TurnSpanOptions {
   workflow?: WorkflowContext | null;
   /** Usage for the turns that have one, by turn id. */
   usage: ReadonlyMap<string, TurnUsage>;
+  /** What the thread's agent reports of its usage, sent on each turn as `bb.usage.reported`. */
+  usageReported?: UsageReported;
 }
 
 /**
@@ -452,6 +454,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "bb.rate_limit.window_status": plainId(turn.rateLimit?.window?.status),
         "bb.rate_limit.resets_in_ms": turn.rateLimit?.window?.resetsInMs ?? undefined,
         ...context,
+        "bb.usage.reported": options.usageReported,
         "bb.turn.sender": plainId(turn.sender),
         "bb.turn.running": turn.end === null ? true : undefined,
         "bb.thread.parent_id": thread.parentThreadId,

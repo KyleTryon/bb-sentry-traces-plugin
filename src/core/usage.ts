@@ -263,10 +263,19 @@ function positive(value: unknown): number | null {
  * scrubbing leaves alone. A key with `token` in it that is not one of
  * Sentry's own is dropped by it, so the tokens in use go as `bb.context.used`.
  * The utilization is a fraction, 1 when the window is full.
+ *
+ * A context cannot hold more than its window. Grok over ACP sends the input
+ * it billed for the turn (every model call added up, cache included) as the
+ * tokens in use, which grows past the window after a few tool calls. Such a
+ * reading says nothing about how full the context is, so only the window goes.
  */
 export function contextAttributes(context: ContextWindow | null): Record<string, number | undefined> {
   if (!context) return {};
-  const { usedTokens, windowTokens } = context;
+  const { windowTokens } = context;
+  const usedTokens =
+    context.usedTokens !== null && windowTokens !== null && context.usedTokens > windowTokens
+      ? null
+      : context.usedTokens;
   return {
     "bb.context.used": usedTokens ?? undefined,
     "gen_ai.context.window_size": windowTokens ?? undefined,
@@ -275,6 +284,19 @@ export function contextAttributes(context: ContextWindow | null): Record<string,
         ? Math.round((usedTokens / windowTokens) * 10_000) / 10_000
         : undefined,
   };
+}
+
+/**
+ * What a thread's agent reports of its usage: token counts, only a running
+ * cost (as OpenCode does), or neither (as Grok and Antigravity over ACP do).
+ * Sent on each turn, so a dashboard can tell a turn that cost nothing from
+ * one whose cost Sentry never learned.
+ */
+export type UsageReported = "tokens" | "cost" | "none";
+
+export function usageReported(total: RawUsage | null, cost: number | null): UsageReported {
+  if (total && !isEmptyUsage(total)) return "tokens";
+  return cost !== null ? "cost" : "none";
 }
 
 /**

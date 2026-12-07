@@ -1,7 +1,7 @@
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OtlpSpan } from "../src/core/otlp.js";
-import { attr, SECRETS } from "./helpers.js";
+import { attr, type History, SECRETS } from "./helpers.js";
 import {
   agentTurns,
   backgroundTurn,
@@ -1189,6 +1189,41 @@ describe("bb details", () => {
       expect(attr(span, "gen_ai.context.utilization")).toBe(0.2875);
     }
     for (const span of chats.slice(0, -1)) expect(attr(span, "gen_ai.context.window_size")).toBeUndefined();
+  });
+
+  it("sends no context fill a reading cannot have, as Grok's turn bill over its window", async () => {
+    const { history, emit, stored } = await setup({ threads: { [THREAD]: { providerId: "acp-grok" } } });
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
+    history.push(
+      "thread/contextWindowUsage/updated",
+      { contextWindowUsage: { usedTokens: 618_064, modelContextWindow: 256_000, estimated: false } },
+      "turn-1",
+    );
+    history.complete("turn-1");
+    await emit("thread.idle");
+    for (const span of stored().filter((s) => s.name.startsWith("invoke_agent") || s.name.startsWith("chat"))) {
+      expect(attr(span, "bb.context.used")).toBeUndefined();
+      expect(attr(span, "gen_ai.context.utilization")).toBeUndefined();
+    }
+    expect(attr(must(stored()[0], "agent span"), "gen_ai.context.window_size")).toBe(256_000);
+  });
+
+  it("says on each turn whether its agent reports tokens, only a cost, or nothing", async () => {
+    const reported = async (providerId: string, report: (history: History) => void) => {
+      const { history, emit, stored } = await setup({ threads: { [THREAD]: { providerId } } });
+      history.request("req-1").start("turn-1", "req-1");
+      history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
+      history.complete("turn-1");
+      report(history);
+      await emit("thread.idle");
+      return attr(must(stored()[0], "agent span"), "bb.usage.reported");
+    };
+    expect(await reported("claude-code", (history) => history.usage(CLAUDE_TOTAL))).toBe("tokens");
+    expect(await reported("acp-opencode", (history) => history.cost(0.0123))).toBe("cost");
+    // A subscription plan's cost is 0: still a cost the agent reports.
+    expect(await reported("acp-opencode", (history) => history.cost(0))).toBe("cost");
+    expect(await reported("acp-agy", () => {})).toBe("none");
   });
 
   it("waits for a context window reading that comes in just after the turn ends", async () => {
