@@ -1,0 +1,65 @@
+# What is sent
+
+What leaves your machine, with the `captureContent` setting off and on, and
+how content is scrubbed before it goes. [What each span carries](attributes.md)
+lists every attribute.
+
+## With content capture off
+
+With `captureContent` off (the default), a span carries only:
+
+- the tool's own name (`shell`, `Read`, `mcp__docs__search`), never the
+  command line, file name, query or arguments. A tool or subagent name that
+  is not a plain identifier is sent as `tool` or `subagent`.
+- for a command, the program it ran when that program is on the list of
+  [command programs](attributes.md#command-programs), and `other` when
+  it is not
+- start and end times, status, exit code, and a fixed error type
+- error messages only when they are a short code (`overloaded_error`,
+  `ENOENT`). Free-text error messages are content.
+- the model, reasoning level, token counts or cost, and the thread, turn and
+  project ids
+- how full the context window was, and the provider's rate limit statuses,
+  kind, window key and time to reset when each reads as an id
+
+It does not carry prompts, replies, the model's thinking, command lines, tool
+arguments, tool outputs, file paths, error text, the thread title, or the
+task a subagent was given. Without the first prompt, Sentry lists each
+conversation as untitled.
+
+## With content capture on
+
+With `captureContent` on, spans also carry the prompt and replies
+(`gen_ai.input.messages`, `gen_ai.output.messages`), each call's arguments
+and result, error text, and the thread title.
+
+- **The transcript reads in order.** The prompt goes on the turn's first
+  `chat` span and each reply on the `chat` span of the model time that wrote
+  it. The turn's `invoke_agent` span carries the prompt and the final answer.
+- **Thinking is included where the agent shows it.** Claude Code, Codex and
+  some ACP agents record their model's thinking or its summary; each stretch
+  goes on its `chat` span as a `reasoning` part, which Sentry shows as a
+  collapsed row.
+- **Long messages are cut safely.** A message too long for one attribute
+  loses thinking first, then its oldest replies, so it always stays valid
+  JSON.
+
+## Secret scrubbing
+
+All content first passes a scrubber that replaces common secret shapes, and
+is cut only after that, so a cut cannot split a secret into a piece that no
+longer looks like one. It covers, among others:
+
+- API keys and tokens: Anthropic, OpenAI, GitHub, GitLab, Slack (and webhook
+  URLs), Stripe, npm, Google, AWS, Sentry, JWTs
+- PEM and PGP private keys
+- credentials in URLs and connection strings, `Authorization`, `Cookie` and
+  `X-API-Key` headers, `curl -u`, Azure account keys
+- dotenv and YAML lines, and quoted fields, whose name says they hold a
+  secret (`API_KEY=`, `DB_PASS:`, `"api-key": …`)
+
+Where it cannot tell whether text is a secret, it redacts: a command that only
+names a credential in quotes, such as `grep 'API_KEY=' src && echo done`,
+loses the rest of that line. The scrubber is a best effort, not a guarantee,
+so only turn content on for a Sentry project you would trust with the
+transcript.

@@ -2,8 +2,7 @@
 
 This page lists the attributes the plugin puts on its spans, for building
 Sentry dashboards, queries and alerts. For what leaves the machine with
-content capture off, see [What is sent](../README.md#what-is-sent) in the
-README.
+content capture off, see [What is sent](privacy.md).
 
 Values that come from bb as words (a status, a mode, an id) are sent only
 when they read as a plain word; anything else is left out. The exceptions are
@@ -189,13 +188,13 @@ A subagent is named by its kind (`Explore`, `general-purpose`,
 
 ## Workflow runs and trace providers
 
-Every span of a [workflow run](../README.md#workflow-runs) carries
+Every span of a [workflow run](how-it-works.md#workflow-runs) carries
 `bb.workflow.run_id`, `bb.workflow.name` and `bb.workflow.origin_thread_id`
 (the thread that started the workflow), and `gen_ai.pipeline.name` is the
 workflow's name. Calls carry `bb.workflow.call_id` and
 `bb.workflow.call.index`.
 
-Every span of a [trace provider's](../README.md#trace-providers) trace
+Every span of a [trace provider's](how-it-works.md#trace-providers) trace
 carries `bb.trace.provider`, `bb.trace.key` and the provider's own
 attributes, and `gen_ai.pipeline.name` when the provider names a pipeline.
 A thread a provider names an agent for carries `gen_ai.agent.name` and

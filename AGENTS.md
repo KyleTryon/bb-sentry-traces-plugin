@@ -1,8 +1,10 @@
 # Working on this plugin
 
 A bb plugin that turns bb thread events into OpenTelemetry traces and posts
-them to Sentry's OTLP endpoint. Read [README.md](README.md) for what it sends,
+them to Sentry's OTLP endpoint. Read [README.md](README.md) for an overview,
+[docs/privacy.md](docs/privacy.md) for what it sends,
 [docs/attributes.md](docs/attributes.md) for every attribute on its spans,
+[docs/limits.md](docs/limits.md) for what it cannot do,
 and [docs/trace-provider-contract.md](docs/trace-provider-contract.md) for the
 contract other plugins use to report traces to it.
 
