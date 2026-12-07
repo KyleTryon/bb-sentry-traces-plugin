@@ -21,6 +21,9 @@ other plugin. This is a community plugin, not made by Sentry.
   reporting them to this one, through a small open contract.
 - **Where it ran.** Each agent run carries its environment, machine, thread
   origin, permission mode and any model fallback.
+- **Limits and context.** Each agent run says how full the context window
+  got, and where the provider stood on its rate limits: which window ran
+  short, whether it warned or blocked, and when it resets.
 
 ## Off until you turn it on
 

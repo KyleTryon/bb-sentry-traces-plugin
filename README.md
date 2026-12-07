@@ -136,6 +136,22 @@ they count in `bb.turn.tool_calls` but not in `bb.turn.tool_ms`; the time the
 agent spends waiting on a subagent is in none of the three, including a
 question or permission prompt the subagent itself waits on.
 
+### Rate limits and context window
+
+The rate limit and context window attributes are on every turn span, so
+Sentry can chart them and alert on them like any other span attribute. Some
+queries over `bb.agent.role:turn` spans:
+
+| To see | Query |
+| --- | --- |
+| Turns that ran into a limit | `bb.rate_limit.window_status:[warning,blocked]`, grouped by `bb.rate_limit.window` |
+| Turns a limit stopped | `bb.rate_limit.window_status:blocked` |
+| How long until a window resets | min of `bb.rate_limit.resets_in_ms` |
+| How full the context gets | p95 of `gen_ai.context.utilization`, grouped by `gen_ai.response.model` |
+
+Each value is the latest the provider reported during the turn. A provider
+that reports no rate limits to bb, as most ACP agents do, sends none.
+
 Every request also names the bb it came from: `service.version` is bb's
 version and `bb.install_kind` how it was installed (`desktop`, `npm` or
 `source`). Both are left out when bb does not say.
@@ -208,6 +224,9 @@ With `captureContent` off (the default), a span carries only:
   `ENOENT`). Free-text error messages are content.
 - the model, reasoning level, token counts or cost, and the thread, turn and
   project ids
+- how full the context window was, and the provider's rate limit statuses,
+  kind, window key and time to reset when each reads as an id. A window's
+  label is never sent.
 
 It does not carry prompts, replies, the model's thinking, command lines, tool
 arguments, tool outputs, file paths, error text, the thread title, or the task a subagent was
@@ -358,6 +377,11 @@ A thread no provider claimed exports as one trace per turn, at once.
   when bb or the agent's session restarts; the turn after a restart is
   charged with what was counted since, and what was used between the last
   export and the restart is lost.
+- **No share of a rate limit used, and no metrics.** bb reports where a
+  provider stands on its limits (allowed, warning, blocked) and when each
+  window resets, not how much of it is used, so no percentage is sent. The
+  readings are span attributes, not Sentry metrics: Sentry does not take
+  metrics over OTLP, and a reading is only made when a turn ends.
 - **Claude Code subagents are not in the usage.** bb's total for a Claude Code
   thread counts the main agent's model calls only. The tokens of subagents it
   starts (Task or Agent) are left out, and for a background agent bb records

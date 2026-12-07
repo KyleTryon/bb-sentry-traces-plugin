@@ -80,11 +80,16 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
    removed, or its metadata is unreadable, each worker exports on its own at
    once. If Workflows fails for a moment, a worker's turns wait for it, for up
    to 30 minutes. The run's own spans are sent when the run ends.
-9. Threads join another plugin's trace only when that plugin claims them by
-   calling this plugin's `report_threads` RPC, before the thread's turn ends.
-   `status` lists each provider that reported in the last 30 days, with the
-   threads it claims and its open traces. A provider's own spans are sent
-   from what it reports with `report_trace`: final spans within a minute or
-   so, the rest once it reports the trace ended. Otherwise each turn is its
-   own trace. The contract is in the plugin's
-   `docs/trace-provider-contract.md`.
+9. Rate limit attributes (`bb.rate_limit.*`) are on a turn only when its
+   provider reported rate limits to bb during the turn. The window ones
+   (`bb.rate_limit.window`, `.window_status`, `.resets_in_ms`) are set only
+   while a window is in warning or blocked. bb reports no share of a limit
+   used, so there is none to send.
+10. Threads join another plugin's trace only when that plugin claims them by
+    calling this plugin's `report_threads` RPC, before the thread's turn ends.
+    `status` lists each provider that reported in the last 30 days, with the
+    threads it claims and its open traces. A provider's own spans are sent
+    from what it reports with `report_trace`: final spans within a minute or
+    so, the rest once it reports the trace ended. Otherwise each turn is its
+    own trace. The contract is in the plugin's
+    `docs/trace-provider-contract.md`.

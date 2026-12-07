@@ -33,7 +33,7 @@ contract other plugins use to report traces to it.
 
 | Path | What it holds |
 | --- | --- |
-| `src/core/` | Pure event-to-trace logic: folding events into turns (`trace/`), OTLP building, token usage, scrubbing. Imports nothing outside `core/` but Node builtins. |
+| `src/core/` | Pure event-to-trace logic: folding events into turns (`trace/`), OTLP building, token usage, rate limits, scrubbing. Imports nothing outside `core/` but Node builtins. |
 | `src/integrations/` | What other plugins report: trace providers (`providers/`, the RPC methods this plugin serves) and bb Workflows (`workflows/`). Never imports `export/`. |
 | `src/export/` | The export loop: what to send and when, storage, retries, sweeps. |
 | `src/server.ts`, `src/cli.ts` | Settings, event wiring, background service, the `bb sentry-traces` CLI. |
