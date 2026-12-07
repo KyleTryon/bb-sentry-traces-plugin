@@ -12,7 +12,7 @@ This is a community plugin. It is not made or supported by Sentry.
 ## Install
 
 ```sh
-bb plugin install git:https://github.com/KyleTryon/bb-sentry-traces-plugin-unofficial.git
+bb plugin install git:https://github.com/KyleTryon/bb-sentry-traces-plugin.git
 ```
 
 To stay on a release line instead of the default branch, add a version range,
@@ -452,8 +452,8 @@ follow redirects, so the key never goes anywhere but the DSN's host.
 ## Development
 
 ```sh
-git clone https://github.com/KyleTryon/bb-sentry-traces-plugin-unofficial.git
-cd bb-sentry-traces-plugin-unofficial
+git clone https://github.com/KyleTryon/bb-sentry-traces-plugin.git
+cd bb-sentry-traces-plugin
 npm install
 npm run check          # typecheck, lint, unused-code check, tests
 bb plugin install .    # install from this checkout
