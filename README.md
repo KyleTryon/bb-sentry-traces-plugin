@@ -268,11 +268,15 @@ full.
   only one token count with no input, output or cache split
   (`bb.subagent.tokens`), which no cost can be worked out from. A thread that
   delegates a lot shows less usage and cost in Sentry than it ran up.
-- **Agents that report no tokens.** ACP agents report no token usage to bb.
+- **Agents that report no tokens.** bb records no token usage for ACP agents
+  yet, though most send it ([get-bb/bb#6968](https://github.com/get-bb/bb/issues/6968)).
   OpenCode reports its own running cost in USD, which is sent as
   `gen_ai.cost.total_tokens`, and Sentry keeps it as the cost. Grok and
   Antigravity report only how full the context window is, which is not what
-  was used, so their threads show no tokens and no cost.
+  was used, so their threads show no tokens and no cost; their turns say so
+  with `bb.usage.reported:none`. Once bb records an ACP agent's tokens, the
+  plugin sends them like any other provider's, with no update needed, and
+  Sentry prices them in place of OpenCode's own cost.
 - **Sentry prices the tokens.** With token counts, Sentry looks the model id
   (`gen_ai.request.model`, sent without a suffix such as `[1m]`) up on
   [models.dev](https://models.dev) and OpenRouter at its list prices, with no

@@ -618,6 +618,52 @@ describe("token usage conventions", () => {
   });
 });
 
+describe("ACP prompt usage, as bb would record it (get-bb/bb#6968)", () => {
+  // bb's proposed bridge (get-bb/bb#7153) turns an ACP prompt's `usage` into
+  // bb's usual breakdown: input without its cache, the cache on its own, and
+  // thinking added to the output when the agent's total says it was outside.
+  // These are the breakdowns it would store for each kind of agent.
+  const raw = (value: Record<string, number>): RawUsage => parseRawUsage(value)!;
+
+  it("reads an agent whose input holds its cache (GLM)", () => {
+    // ACP: totalTokens 2,482, inputTokens 2,432 (cache included), outputTokens 50, cachedReadTokens 2,000, thoughtTokens 20.
+    const glm = raw({ totalTokens: 2_482, inputTokens: 432, cachedInputTokens: 2_000, cacheReadInputTokens: 2_000, cacheWriteInputTokens: 0, outputTokens: 50, reasoningOutputTokens: 20 });
+    expect(toSentryUsage(glm, "acp-glm")).toEqual({
+      inputTokens: 2_432,
+      outputTokens: 50,
+      totalTokens: 2_482,
+      cacheReadTokens: 2_000,
+      cacheWriteTokens: 0,
+      reasoningTokens: 20,
+    });
+  });
+
+  it("reads an agent that counts neither its cache in its input nor its thinking in its output (Antigravity)", () => {
+    const expected = {
+      inputTokens: 9_500,
+      outputTokens: 400,
+      totalTokens: 9_900,
+      cacheReadTokens: 9_000,
+      cacheWriteTokens: 0,
+      reasoningTokens: 300,
+    };
+    // ACP: inputTokens 500, cachedReadTokens 9,000, outputTokens 100, thoughtTokens 300, totalTokens 9,900.
+    // bb sees the thinking outside the output and adds it there.
+    const whole = raw({ totalTokens: 9_900, inputTokens: 500, cachedInputTokens: 9_000, cacheReadInputTokens: 9_000, cacheWriteInputTokens: 0, outputTokens: 400, reasoningOutputTokens: 300 });
+    expect(toSentryUsage(whole, "acp-antigravity")).toEqual(expected);
+    // The same turn with a total that leaves the cache out: bb cannot tell
+    // the thinking was outside the output, so it is added here.
+    const noCache = raw({ totalTokens: 900, inputTokens: 500, cachedInputTokens: 9_000, cacheReadInputTokens: 9_000, cacheWriteInputTokens: 0, outputTokens: 100, reasoningOutputTokens: 300 });
+    expect(toSentryUsage(noCache, "acp-antigravity")).toEqual({ ...expected, totalTokens: 9_900 });
+  });
+
+  it("adds no thinking to an output that a total with no cache shows already holds it", () => {
+    // ACP: inputTokens 500, cachedReadTokens 9,000, outputTokens 400 (thinking included), thoughtTokens 300, totalTokens 900.
+    const inside = raw({ totalTokens: 900, inputTokens: 500, cachedInputTokens: 9_000, cacheReadInputTokens: 9_000, cacheWriteInputTokens: 0, outputTokens: 400, reasoningOutputTokens: 300 });
+    expect(toSentryUsage(inside, "acp-antigravity")).toMatchObject({ inputTokens: 9_500, outputTokens: 400, reasoningTokens: 300 });
+  });
+});
+
 describe("ACP cost", () => {
   it("finds no tokens or cost on Grok's and Antigravity's context window updates", () => {
     // All acp-grok and acp-agy threads report only how full the context window is.

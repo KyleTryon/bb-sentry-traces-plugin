@@ -66,9 +66,9 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 4. A turn is sent when its thread goes idle or fails, not while it runs.
 5. Token usage is missing on a thread's first exported turn when the thread
    already had history, on the first turn after export was turned back on,
-   and for providers that report no usage to bb. ACP agents (OpenCode,
-   Antigravity, Grok) report no tokens; where one reports its own cost in
-   USD, that is sent as the cost instead. Each turn's `bb.usage.reported`
+   and for providers that report no usage to bb. bb records no tokens for
+   ACP agents (OpenCode, Antigravity, Grok) yet (get-bb/bb#6968); where one
+   reports its own cost in USD, that is sent as the cost instead. Each turn's `bb.usage.reported`
    (`tokens`, `cost` or `none`) says which; `none` means the agent sent bb
    nothing to report.
 6. Conversations show as untitled while `captureContent` is off, since the
