@@ -4,7 +4,7 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
-## Unreleased
+## 0.2.0
 
 - Ready for ACP token usage: when bb records an ACP agent's prompt usage
   (get-bb/bb#6968), its tokens are sent per turn like any other provider's,
