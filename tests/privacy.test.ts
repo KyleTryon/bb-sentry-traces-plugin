@@ -295,6 +295,29 @@ describe("error text without content capture", () => {
     expect(wire(spans)).not.toContain("PROMPT-TEXT");
   });
 
+  it("sends what the agent reports of its usage as one fixed word, on the turn's own span", () => {
+    const history = new History();
+    history.request("req-1", SECRETS.prompt).start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
+    history.complete("turn-1");
+    const turn = oneTurn(history, false);
+    for (const reported of ["tokens", "cost", "none"] as const) {
+      const spans = turnSpans(turn, {
+        thread: THREAD,
+        captureContent: false,
+        now: turn.start + 60_000,
+        trace: null,
+        usage: new Map(),
+        usageReported: reported,
+      });
+      expect(spans.filter((span) => attr(span, "bb.usage.reported") !== undefined).map((span) => span.name)).toEqual([
+        spans[0]!.name,
+      ]);
+      expect(attr(spans[0]!, "bb.usage.reported")).toBe(reported);
+      expect(wire(spans)).not.toContain(SECRETS.reply);
+    }
+  });
+
   it("guards the turn error even when the trace kept it", () => {
     // A turn folded with content on, sent with it off.
     const spans = spansFor(failing(true), false);

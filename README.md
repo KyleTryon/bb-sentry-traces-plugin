@@ -112,7 +112,8 @@ Each turn's `invoke_agent` span also says where and how it ran:
 | `bb.rate_limit.status` | The provider's rate limit status during the turn. |
 | `bb.rate_limit.kind`, `bb.rate_limit.overage_status` | What the limit is (`subscription-window`, `credits`, `spend-control`), and whether the provider lets usage run over it. |
 | `bb.rate_limit.window`, `bb.rate_limit.window_status`, `bb.rate_limit.resets_in_ms` | The tightest limit window that is not `allowed` (blocked before warning, then the soonest reset): the provider's key for it, such as `five_hour`, its status, and the milliseconds from the provider's report until it resets. Unset while every window is allowed. bb reports no share of a window used, so none is sent. |
-| `bb.context.used`, `gen_ai.context.window_size`, `gen_ai.context.utilization` | How full the context window got by the turn's end: the tokens in it, the model's window in tokens, and the fraction used (1 is full). Also on the turn's last `chat` span. |
+| `bb.context.used`, `gen_ai.context.window_size`, `gen_ai.context.utilization` | How full the context window got by the turn's end: the tokens in it, the model's window in tokens, and the fraction used (1 is full). Also on the turn's last `chat` span. A reading of more tokens than the window holds, as Grok sends (its session's running total), says nothing about how full the context is: only the window is sent. |
+| `bb.usage.reported` | What the thread's agent reports of its usage: `tokens`, `cost` (a running cost and no tokens, as OpenCode), or `none` (as Antigravity and Grok over ACP). A turn with `none` has no cost in Sentry because it was never reported, not because it cost nothing. |
 
 The turn's own span also sums the turn up, so a widget over root spans
 (`bb.agent.role:turn`) counts each turn once. They are plain counts and
@@ -148,6 +149,7 @@ queries over `bb.agent.role:turn` spans:
 | Turns a limit stopped | `bb.rate_limit.window_status:blocked` |
 | How long until a window resets | min of `bb.rate_limit.resets_in_ms` |
 | How full the context gets | p95 of `gen_ai.context.utilization`, grouped by `gen_ai.response.model` |
+| Turns whose cost Sentry never learned | `bb.usage.reported:none`, grouped by `bb.provider.id` |
 
 Each value is the latest the provider reported during the turn. A provider
 that reports no rate limits to bb, as most ACP agents do, sends none.

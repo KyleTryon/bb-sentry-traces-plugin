@@ -68,7 +68,9 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
    already had history, on the first turn after export was turned back on,
    and for providers that report no usage to bb. ACP agents (OpenCode,
    Antigravity, Grok) report no tokens; where one reports its own cost in
-   USD, that is sent as the cost instead.
+   USD, that is sent as the cost instead. Each turn's `bb.usage.reported`
+   (`tokens`, `cost` or `none`) says which; `none` means the agent sent bb
+   nothing to report.
 6. Conversations show as untitled while `captureContent` is off, since the
    title comes from the first prompt, which is content. Do not turn it on to
    fix that unless the user asks.
