@@ -800,6 +800,35 @@ describe("sendSpans", () => {
 });
 
 describe("TraceBuilder", () => {
+  it("keeps a subagent turn's context window, model and fallback off the turn that started it", () => {
+    const history = new History();
+    const snapshot = (usedTokens: number, model: string) => ({
+      contextWindowUsage: { snapshot: { usedTokens, contextWindowTokens: 200_000, model } },
+    });
+    history.start("t1");
+    history.push("thread/contextWindowUsage/updated", snapshot(150_000, "claude-opus-5-5"), "t1");
+    history.push("item/started", { item: { type: "toolCall", id: "c1", tool: "spawn_agent", status: "pending" } }, "t1");
+    history.push("turn/started", { parentToolCallId: "c1" }, "sub");
+    history.push("thread/contextWindowUsage/updated", snapshot(5_000, "claude-haiku-4-5"), "sub");
+    history.push("provider/modelFallback", { fallbackModel: "claude-sonnet-5", reason: "overloaded" }, "sub");
+    history.push("provider/rateLimits/updated", { rateLimits: { status: "warning" } }, "sub");
+    history.complete("sub");
+    history.push("item/completed", { item: { type: "toolCall", id: "c1", tool: "spawn_agent", status: "completed" } }, "t1");
+    history.complete("t1");
+    history.start("t2");
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    const [t1, t2] = builder.snapshot(history.now);
+    expect(t1).toMatchObject({
+      model: "claude-opus-5-5",
+      context: { usedTokens: 150_000, windowTokens: 200_000 },
+      fallback: null,
+      // A rate limit is the account's, whichever agent ran into it.
+      rateLimit: { status: "warning" },
+    });
+    expect(t2?.model).toBe("claude-opus-5-5");
+  });
+
   it("folds a turn with its model, calls and timing", () => {
     const history = new History();
     history.turn();

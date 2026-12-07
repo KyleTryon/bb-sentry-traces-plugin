@@ -6,6 +6,27 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- Fixed: with content capture off, an error code or fallback reason that was
+  a token, a key, a host or a file name (`ghp_…`, `AKIA…`,
+  `db01.prod.acme.com`) was sent as it was. Error codes may no longer hold a
+  `.`; a trace provider's `errorType` follows the same rule.
+- Fixed: a model given as a Windows or relative path (`C:/Users/…`,
+  `home/me/…`) or naming a model file (`….gguf`) was sent as the model.
+- Fixed: a trace provider's `trace.key`, `pipeline`, span `op` and
+  `workflowRunId` were sent as written. Each is now sent only when it reads as
+  an id, and a span name of more than three words, or holding a secret, gives
+  way to its op.
+- Fixed: when something failed part way through an export, turns Sentry had
+  already taken were sent again. A turn that cannot be built is now skipped
+  like one Sentry refuses.
+- Fixed: a provider trace or workflow run Sentry could not take was tried
+  again every minute without end. It now backs off as a thread does, stops
+  the sweep, and is given up after 8 tries.
+- Fixed: a command line with tens of thousands of heredocs could hold up bb's
+  server for seconds.
+- Fixed: a subagent's context window, model and model fallback, when its
+  provider reports them on the subagent's own turn, replaced those of the
+  turn that started it.
 - The turn span says more about the provider's rate limit:
   `bb.rate_limit.kind`, `bb.rate_limit.overage_status`, and for the tightest
   window that is not allowed, `bb.rate_limit.window`,

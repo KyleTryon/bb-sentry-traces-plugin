@@ -352,6 +352,56 @@ describe("trace providers", () => {
     expect(sent).toHaveLength(before + 1);
   });
 
+  it("backs off a trace Sentry cannot take, and gives it up after 8 tries", async () => {
+    let status = 200;
+    let posts = 0;
+    const { bb, history, emit, tick, clock, claim, report } = await setup({
+      respond: () => {
+        posts++;
+        return status;
+      },
+    });
+    await claim({ [THREAD]: context() });
+    await report(trace(true, [span("step-1")]));
+    history.turn();
+    await emit("thread.idle");
+    status = 503;
+    const before = posts;
+    await tick();
+    expect(posts).toBe(before + 1);
+    // Not again at the next ticks: it waits a minute, then two, then four.
+    await tick();
+    await tick();
+    expect(posts).toBe(before + 1);
+    const entry = `trace:${P}/${KEY}`;
+    expect(await bb.storage.kv.get(entry)).toMatchObject({ sentAt: null, failures: { attempts: 1 } });
+    for (let round = 0; round < 12; round++) {
+      clock.now += 61 * 60_000;
+      await tick();
+    }
+    expect(posts).toBe(before + 8);
+    expect(await bb.storage.kv.get(entry)).toMatchObject({ sentAt: expect.any(Number) as unknown, failures: null });
+  });
+
+  it("sends a trace once Sentry takes it again, after backing off", async () => {
+    let status = 503;
+    const { bb, history, emit, tick, clock, sent, claim, report } = await setup({ respond: () => status });
+    await claim({ [THREAD]: context() });
+    await report(trace(true, [span("step-1")]));
+    status = 200;
+    history.turn();
+    await emit("thread.idle");
+    const before = sent.length;
+    status = 503;
+    await tick();
+    status = 200;
+    clock.now += 2 * 60_000;
+    await tick();
+    expect(sent).toHaveLength(before + 1);
+    expect(sent.at(-1)!.spans.map((one) => one.spanId)).toContain(providerSpanId(P, KEY, "root"));
+    expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ failures: null });
+  });
+
   it("drops a trace's snapshot with its entry, a day after it was sent", async () => {
     const { bb, history, emit, tick, clock, claim, report } = await setup();
     await claim({ [THREAD]: context() });

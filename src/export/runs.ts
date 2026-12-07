@@ -5,7 +5,10 @@
  */
 import { errorMessage } from "../core/text.js";
 import {
+  MAX_RETRY_ATTEMPTS,
   MAX_RUN_ENTRIES,
+  RETRY_BASE_MS,
+  RETRY_MAX_MS,
   MAX_SENT_KEYS_BYTES,
   OPEN_RUN_KEEP_MS,
   SENT_RUN_KEEP_MS,
@@ -40,13 +43,15 @@ function dropFirst(a: { firstSeenAt: number; sentAt: number | null }, b: typeof 
  * each, and the sweep stops once they no longer send to `target`. An entry
  * that throws is skipped, so it cannot hold back the others every tick.
  */
-async function sweep<T>(
+async function sweep<T extends { failures?: { nextAt: number } | null }>(
   ctx: ExportContext,
   prefix: string,
   target: SentryTarget,
   one: (id: string, entry: T, settings: ExportSettings) => Promise<Swept>,
 ): Promise<void> {
   for (const [id, entry] of Object.entries(await entries<T>(ctx, prefix))) {
+    // Backing off after a failed send.
+    if (entry.failures && entry.failures.nextAt > ctx.now()) continue;
     const settings = await stillSending(ctx, target);
     if (!settings) return;
     try {
@@ -71,21 +76,38 @@ async function settle(ctx: ExportContext, key: string, value: TraceEntry | Workf
   }
 }
 
-/** A failed send of a run: whether the sweep goes on. A payload Sentry refused is given up. */
-async function failedRun(
+/**
+ * A failed send of a run: whether the sweep goes on. A payload Sentry refused
+ * is given up. Otherwise the run backs off as a thread's retries do, and is
+ * given up after as many attempts; the sweep stops, since Sentry being down
+ * or limiting this plugin fails the other runs too.
+ */
+async function failedRun<T extends TraceEntry | WorkflowEntry>(
   ctx: ExportContext,
   label: string,
   key: string,
   result: SendResult,
-  done: TraceEntry | WorkflowEntry,
+  entry: T,
+  done: T,
 ): Promise<Swept> {
   ctx.bb.log.warn(`Could not send ${label}: ${result.message}`);
   await recordFailure(ctx, result.message);
   // Refused as it is: it would be refused again, so it is given up.
-  if (result.payloadRejected) await settle(ctx, key, done);
+  if (result.payloadRejected) {
+    await settle(ctx, key, done);
+    return "next";
+  }
   // A refused key refuses everything else too: try again next time.
-  else if (!result.retryable) return "stop";
-  return "next";
+  if (!result.retryable) return "stop";
+  const attempts = (entry.failures?.attempts ?? 0) + 1;
+  if (attempts >= MAX_RETRY_ATTEMPTS) {
+    ctx.bb.log.warn(`Giving up on ${label} after ${attempts} failed sends.`);
+    await settle(ctx, key, done);
+  } else {
+    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempts - 1));
+    await settle(ctx, key, { ...entry, failures: { attempts, nextAt: ctx.now() + delay } });
+  }
+  return "stop";
 }
 
 export function traceEntries(ctx: ExportContext): Promise<Record<string, TraceEntry>> {
@@ -188,10 +210,10 @@ async function sweepTrace(
           seen: { from: entry.firstSeenAt, to: now },
         });
   const done: TraceEntry = ended
-    ? { ...entry, sentAt: now, sentKeys: null, seenVersion }
-    : { ...entry, sentKeys: [...sent, ...keys], seenVersion };
+    ? { ...entry, sentAt: now, sentKeys: null, seenVersion, failures: null }
+    : { ...entry, sentKeys: [...sent, ...keys], seenVersion, failures: null };
   const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch);
-  if (!result.ok) return failedRun(ctx, `trace ${id}`, key, result, done);
+  if (!result.ok) return failedRun(ctx, `trace ${id}`, key, result, entry, done);
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0 });
   return "next";
@@ -250,9 +272,9 @@ async function sweepWorkflow(
           to: now,
         })
       : workflowSpans(view, entry.originThreadId, placement, settings.captureContent, now);
-  const done: WorkflowEntry = { ...entry, sentAt: now };
+  const done: WorkflowEntry = { ...entry, sentAt: now, failures: null };
   const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch);
-  if (!result.ok) return failedRun(ctx, `workflow run ${runId}`, key, result, done);
+  if (!result.ok) return failedRun(ctx, `workflow run ${runId}`, key, result, entry, done);
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1 });
   return "next";

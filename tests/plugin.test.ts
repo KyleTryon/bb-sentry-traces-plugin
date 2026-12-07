@@ -844,6 +844,31 @@ describe("content capture", () => {
 });
 
 describe("failures", () => {
+  it("never sends a turn twice when saving a failure fails part way through an export", async () => {
+    let request = 0;
+    const statuses = [200, 200, 413];
+    const { bb, history, emit, spans } = await setup({ respond: () => statuses[request++] ?? 200 });
+    history.turn();
+    await emit("thread.idle");
+    history.turn();
+    history.turn();
+    // Sentry takes turn 2 and refuses turn 3, and the failure cannot be counted.
+    const set = bb.storage.kv.set.bind(bb.storage.kv);
+    let full = true;
+    bb.storage.kv.set = async (key: string, value: unknown) => {
+      if (full && key === "stats") throw new Error("disk full");
+      return set(key, value);
+    };
+    await emit("thread.idle");
+    full = false;
+    history.turn();
+    await emit("thread.idle");
+    const sent = spans()
+      .filter((span) => attr(span, "bb.agent.role") === "turn")
+      .map((span) => attr(span, "bb.turn.index"));
+    expect(sent).toEqual([1, 2, 4]);
+  });
+
   it("stops retrying once Sentry refuses the key, instead of every minute", async () => {
     let status = 503;
     let posts = 0;
