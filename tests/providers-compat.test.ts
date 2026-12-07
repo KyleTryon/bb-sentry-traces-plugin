@@ -708,7 +708,7 @@ describe("context window", () => {
   });
 
   it("drops a reading of more tokens than the window holds, as Grok sends", () => {
-    // acp-grok sends its session's running total as the tokens in use.
+    // acp-grok sends the input it billed for the turn as the tokens in use (get-bb/bb#7560).
     const grok = { providerThreadId: "p", contextWindowUsage: { usedTokens: 618_064, modelContextWindow: 256_000, estimated: false } };
     expect(contextAttributes(readContextWindow(grok))).toEqual({
       "bb.context.used": undefined,

@@ -264,10 +264,10 @@ function positive(value: unknown): number | null {
  * Sentry's own is dropped by it, so the tokens in use go as `bb.context.used`.
  * The utilization is a fraction, 1 when the window is full.
  *
- * A context cannot hold more than its window. Some ACP agents (Grok) send a
- * session's running total of tokens as the tokens in use, which grows past
- * the window: such a reading says nothing about how full the context is, so
- * only the window goes.
+ * A context cannot hold more than its window. Grok over ACP sends the input
+ * it billed for the turn (every model call added up, cache included) as the
+ * tokens in use, which grows past the window after a few tool calls. Such a
+ * reading says nothing about how full the context is, so only the window goes.
  */
 export function contextAttributes(context: ContextWindow | null): Record<string, number | undefined> {
   if (!context) return {};

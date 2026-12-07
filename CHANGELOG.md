@@ -11,7 +11,7 @@ All notable changes to this plugin are listed here. Versions follow
   (`none`), so a dashboard can tell a turn that cost nothing from one whose
   cost Sentry never learned, as for Antigravity and Grok over ACP.
 - Fixed: a context window reading of more tokens than the window holds, as
-  Grok sends (its session's running total), no longer sends a
+  Grok sends (the input it billed for the turn), no longer sends a
   `gen_ai.context.utilization` above 1 or its `bb.context.used`; only the
   window goes.
 - The turn span says more about the provider's rate limit:

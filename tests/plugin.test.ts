@@ -1166,7 +1166,7 @@ describe("bb details", () => {
     for (const span of chats.slice(0, -1)) expect(attr(span, "gen_ai.context.window_size")).toBeUndefined();
   });
 
-  it("sends no context fill a reading cannot have, as Grok's running total over its window", async () => {
+  it("sends no context fill a reading cannot have, as Grok's turn bill over its window", async () => {
     const { history, emit, stored } = await setup({ threads: { [THREAD]: { providerId: "acp-grok" } } });
     history.request("req-1").start("turn-1", "req-1");
     history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
