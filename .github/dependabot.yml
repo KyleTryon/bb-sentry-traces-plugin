@@ -13,6 +13,10 @@ updates:
       # The SDK is pinned to the version engines.bbPluginSdk names, the oldest
       # bb this plugin is built against. Raise both on purpose, not by a bot.
       - dependency-name: "@get-bb/plugin-sdk"
+      # The SDK names these types as a peer at the major it was built with;
+      # a newer major cannot be installed beside it.
+      - dependency-name: "@types/better-sqlite3"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
