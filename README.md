@@ -16,7 +16,7 @@ bb plugin install git:https://github.com/KyleTryon/bb-sentry-traces-plugin.git
 ```
 
 Requires bb 0.50.0 or later. To stay on a release line instead of the default
-branch, add a version range to the URL, such as `….git@^0.1.0`.
+branch, add a version range to the URL, such as `….git@^0.2.0`.
 
 ## Set up
 
