@@ -6,6 +6,11 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- Ready for ACP token usage: when bb records an ACP agent's prompt usage
+  (get-bb/bb#6968), its tokens are sent per turn like any other provider's,
+  and Sentry prices them in place of the agent's own running cost. A total
+  that leaves the cache out, as Antigravity may send, still counts the
+  model's thinking in the output.
 - New on the turn span: `bb.usage.reported` says whether the thread's agent
   reports tokens (`tokens`), only a running cost (`cost`), or nothing
   (`none`), so a dashboard can tell a turn that cost nothing from one whose

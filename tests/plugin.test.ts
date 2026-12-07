@@ -1226,6 +1226,39 @@ describe("bb details", () => {
     expect(await reported("acp-agy", () => {})).toBe("none");
   });
 
+  it("sends an ACP agent's tokens per turn once bb records them, over its running cost", async () => {
+    const { history, emit, stored } = await setup({ threads: { [THREAD]: { providerId: "acp-opencode" } } });
+    // What bb's ACP bridge would store after each prompt (get-bb/bb#7153).
+    const turnOne = { totalTokens: 2_482, inputTokens: 432, cachedInputTokens: 2_000, cacheReadInputTokens: 2_000, cacheWriteInputTokens: 0, outputTokens: 50, reasoningOutputTokens: 20 };
+    const turnTwo = { totalTokens: 2_553, inputTokens: 453, cachedInputTokens: 2_050, cacheReadInputTokens: 2_050, cacheWriteInputTokens: 0, outputTokens: 50, reasoningOutputTokens: 0 };
+    const sum = (a: Record<string, number>, b: Record<string, number>) =>
+      Object.fromEntries(Object.keys(a).map((key) => [key, (a[key] ?? 0) + (b[key] ?? 0)]));
+
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
+    history.cost(0.01);
+    history.usage(turnOne);
+    history.complete("turn-1");
+    await emit("thread.idle");
+
+    history.request("req-2").start("turn-2", "req-2");
+    history.item("turn-2", { type: "agentMessage", id: "m2", text: SECRETS.reply });
+    history.cost(0.02);
+    history.usage(sum(turnOne, turnTwo));
+    history.complete("turn-2");
+    await emit("thread.idle");
+
+    const usageSpans = stored().filter((span) => attr(span, "gen_ai.usage.input_tokens") !== undefined);
+    expect(usageSpans.map((span) => [attr(span, "bb.turn.id"), attr(span, "gen_ai.usage.input_tokens"), attr(span, "gen_ai.usage.output_tokens")])).toEqual([
+      ["turn-1", 2_432, 50],
+      ["turn-2", 2_503, 50],
+    ]);
+    // Sentry prices the tokens; the agent's own cost is not sent beside them.
+    expect(stored().some((span) => attr(span, "gen_ai.cost.total_tokens") !== undefined)).toBe(false);
+    const turns = stored().filter((span) => attr(span, "bb.agent.role") === "turn");
+    expect(turns.map((span) => attr(span, "bb.usage.reported"))).toEqual(["tokens", "tokens"]);
+  });
+
   it("waits for a context window reading that comes in just after the turn ends", async () => {
     const { history, clock, emit, stored } = await setup();
     history.request("req-1").start("turn-1", "req-1");

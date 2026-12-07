@@ -9,9 +9,11 @@
  * input), then from the bb provider where its convention is known, then from
  * the numbers themselves: `totalTokens` says which parts were already counted.
  *
- * ACP agents report no tokens at all, but some (OpenCode) report a running
- * cost in USD with their context window usage; Sentry takes that as
- * `gen_ai.cost.total_tokens`.
+ * ACP agents report no tokens to bb yet (get-bb/bb#6968), but some (OpenCode)
+ * report a running cost in USD with their context window usage; Sentry takes
+ * that as `gen_ai.cost.total_tokens`. Once bb records an ACP prompt's usage,
+ * it arrives as the same `thread/tokenUsage/updated` total and is read here
+ * like any other provider's, with nothing to change.
  */
 import { modelId, record, text, type Json } from "./text.js";
 
@@ -175,7 +177,12 @@ export function toSentryUsage(raw: RawUsage, providerId?: string | null): Sentry
       total === input + (excludesCached ? cached : 0) + output + (excludesReasoning ? reasoning : 0),
   );
   const inputExcludesCached = settled ?? match?.[0] ?? false;
-  const outputExcludesReasoning = match?.[1] ?? false;
+  // A total that leaves the cache out, as some ACP agents send (Antigravity
+  // counts neither its cache in its input nor its thinking in its output),
+  // matches none of those; it still says whether the reasoning is outside the
+  // output.
+  const outputExcludesReasoning =
+    match?.[1] ?? (inputExcludesCached && cached > 0 && reasoning > 0 && total === input + output + reasoning);
 
   const inputTokens = input + (inputExcludesCached ? cached : 0);
   const outputTokens = output + (outputExcludesReasoning ? reasoning : 0);
