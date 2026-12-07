@@ -54,7 +54,7 @@
     "better-sqlite3": "^13.2.0",
     "cron-parser": "^5.10.7",
     "hono": "^4.13.23",
-    "knip": "^6.51.0",
+    "knip": "^6.51.1",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2007",
     "typescript": "^7.0.2",
