@@ -1,0 +1,203 @@
+# What each span carries
+
+This page lists the attributes the plugin puts on its spans, for building
+Sentry dashboards, queries and alerts. For what leaves the machine with
+content capture off, see [What is sent](../README.md#what-is-sent) in the
+README.
+
+Values that come from bb as words (a status, a mode, an id) are sent only
+when they read as a plain word; anything else is left out. The exceptions are
+listed with their attribute.
+
+No attribute this plugin names has `token`, `auth` or another word Sentry's
+default data scrubbing looks for in a key, since Sentry would drop it.
+Sentry's own `gen_ai.usage.*` token counts are exempt.
+
+## Every request
+
+| Attribute | Meaning |
+| --- | --- |
+| `service.name` | Always `bb`. |
+| `service.version` | bb's version. Left out when bb does not say. |
+| `bb.install_kind` | How bb was installed: `desktop`, `npm` or `source`. Left out when bb does not say. |
+| `deployment.environment.name`, `deployment.environment`, `sentry.environment` | The `environment` setting, when set. |
+
+## Every span of a turn
+
+Every span of a turn carries what kind of turn it was, the `chat` span with
+the turn's cost included. A dashboard widget can split cost, tokens or tool
+calls by any of these without joining spans.
+
+| Attribute | Meaning |
+| --- | --- |
+| `gen_ai.conversation.id`, `bb.thread.id` | The thread. Sentry groups a thread's turns into one conversation. |
+| `bb.project.id`, `bb.provider.id` | The bb project, and the agent provider, such as `claude-code`. |
+| `bb.turn.id`, `bb.turn.index` | The turn, and its place in the thread. |
+| `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
+| `bb.turn.initiator`, `bb.turn.source` | Who started the turn (`user`, `agent`, `system`) and how the prompt arrived (such as `spawn`). |
+| `bb.permission_mode` | The permission mode the turn ran with. |
+| `bb.service_tier` | The service tier the turn was requested with. |
+| `bb.thread.origin`, `bb.thread.hidden` | How the thread came to be, and whether it is hidden. |
+| `bb.environment.provider`, `bb.environment.workspace_kind` | The environment provider's id (a local checkout, a container, a cloud or custom provider; `custom` when the id is not a plain word), and the workspace kind: `managed-worktree`, `unmanaged-worktree` or `other`. |
+
+`gen_ai.request.reasoning.level`, the level the turn was requested with, is
+on the turn's `invoke_agent` span and its `chat` spans, where the cost is. It
+is not on tool calls or a subagent's run, which may reason at a level of its
+own.
+
+## The turn's own span
+
+The turn's `invoke_agent` span also says where and how it ran.
+
+| Attribute | Meaning |
+| --- | --- |
+| `bb.agent.role` | `turn` on the turn's own span, `subagent` on a subagent's run. Every `invoke_agent` span has one, so a widget can count turns with `bb.agent.role:turn`. |
+| `gen_ai.request.model`, `gen_ai.response.model` | The model the turn was requested with, and the one that answered. |
+| `bb.model_fallback.reason` | Why the provider fell back to another model mid-turn. A short code, or nothing, without content capture. |
+| `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. |
+| `bb.environment.branch` | The branch. Only with content capture, because bb names branches after the thread's title. |
+| `bb.thread.parent_id`, `bb.thread.owner_id` | The parent thread, and the thread this one's life is tied to. |
+| `bb.thread.origin_plugin` | The plugin that started the thread. |
+| `bb.thread.source_id` | The thread a fork came from. |
+| `bb.turn.sender` | The thread that sent the prompt, when another thread did. |
+| `bb.turn.running` | `true` on a turn sent before it ended. |
+
+### Turn totals
+
+The turn's own span also sums the turn up, so a widget over
+`bb.agent.role:turn` spans counts each turn once. They are plain counts and
+milliseconds. None uses a `gen_ai.usage.*` or `gen_ai.cost.*` name, which
+Sentry adds up across a trace.
+
+| Attribute | Meaning |
+| --- | --- |
+| `bb.turn.tool_calls` | Every `execute_tool` span of the turn except subagent handoffs: the turn's agent's calls, the calls its subagents made, and work left running in the background. |
+| `bb.turn.tool_errors` | Those calls that failed. An interrupted call is not an error. A command that exited with a code above 0 failed, even when its agent called it completed, except exit code 1 when the line's last command is a program that answers with it (`grep`, `diff`, `test`). An agent that marks such a command failed itself is taken at its word, so agents can differ there. |
+| `bb.turn.edits`, `bb.turn.commands` | Those calls that edited a file, or ran a command. |
+| `bb.turn.subagents`, `bb.turn.compactions` | Subagent runs started, and context compactions. |
+| `bb.turn.model_ms` | The model's own time: the sum of the turn's `chat` spans. A turn with no model time of its own still gets one `chat` span, spanning the turn, to carry its usage; it counts as none. |
+| `bb.turn.tool_ms` | Wall-clock time the turn's agent spent in tool calls. Calls that run in parallel count once. |
+| `bb.turn.wait_ms` | Wall-clock time the turn waited on the user, such as for a permission or a question. |
+| `bb.usage.turns` | On the turn that carries token usage for more than one turn: how many it covers. |
+
+The three times never overlap and never add up to more than the turn: where
+two things happen at once, waiting counts before tools, and tools before the
+model. Background work and a subagent's own calls run alongside the agent, so
+they count in `bb.turn.tool_calls` but not in `bb.turn.tool_ms`. The time the
+agent spends waiting on a subagent is in none of the three, including a
+question or permission prompt the subagent itself waits on.
+
+### Rate limits and context window
+
+| Attribute | Meaning |
+| --- | --- |
+| `bb.rate_limit.status` | The provider's rate limit status during the turn. |
+| `bb.rate_limit.kind`, `bb.rate_limit.overage_status` | What the limit is (`subscription-window`, `credits`, `spend-control`), and whether the provider lets usage run over it. |
+| `bb.rate_limit.window`, `bb.rate_limit.window_status`, `bb.rate_limit.resets_in_ms` | The tightest limit window that is not `allowed` (blocked before warning, then the soonest reset): the provider's key for it, such as `five_hour`, its status, and the milliseconds from the provider's report until it resets. Unset while every window is allowed. |
+| `bb.context.used`, `gen_ai.context.window_size`, `gen_ai.context.utilization` | How full the context window got by the turn's end: the tokens in it, the model's window in tokens, and the fraction used (1 is full). Also on the turn's last `chat` span. A reading of more tokens than the window holds, as Grok sends (the input it billed for the turn, every model call added up), says nothing about how full the context is: only the window is sent. |
+| `bb.usage.reported` | What the thread's agent reports of its usage: `tokens`, `cost` (a running cost and no tokens, as OpenCode), or `none` (as Antigravity and Grok over ACP). A turn with `none` has no cost in Sentry because it was never reported, not because it cost nothing. |
+
+Each value is the latest the provider reported during the turn. A provider
+that reports no rate limits to bb, as most ACP agents do, sends none. bb
+reports no share of a rate limit window used, so none is sent. A window's
+label (the provider's display text) is never sent.
+
+Claude Code reports a turn's context window just after the turn ends, so an
+export waits up to 3 seconds for it when the turn has none yet.
+
+Some queries over `bb.agent.role:turn` spans:
+
+| To see | Query |
+| --- | --- |
+| Turns that ran into a limit | `bb.rate_limit.window_status:[warning,blocked]`, grouped by `bb.rate_limit.window` |
+| Turns a limit stopped | `bb.rate_limit.window_status:blocked` |
+| How long until a window resets | min of `bb.rate_limit.resets_in_ms` |
+| How full the context gets | p95 of `gen_ai.context.utilization`, grouped by `gen_ai.response.model` |
+| Turns whose cost Sentry never learned | `bb.usage.reported:none`, grouped by `bb.provider.id` |
+
+## Model time
+
+`chat <model>` spans are the model's time between calls, inferred from the
+gaps between events and marked `bb.inferred`. One `chat` span of each turn
+carries the turn's token usage (`gen_ai.usage.*`) or the agent's own cost
+(`gen_ai.cost.total_tokens`), so Sentry counts it once. `bb.phases` says what
+the model was doing in that time: `model`, `thinking`, `writing`.
+
+## Tool calls
+
+Every call is an `execute_tool <tool>` span, named by the tool's own name
+(`shell`, `Read`, `mcp__docs__search`). A tool name that is not a plain
+identifier is sent as `tool`.
+
+| Attribute | Meaning |
+| --- | --- |
+| `gen_ai.tool.name`, `gen_ai.tool.call.id` | The tool, and bb's id for the call. |
+| `bb.span.kind`, `bb.span.status` | What the call was (`command`, `tool`, `read`, `edit`, `search`, …) and how it ended. |
+| `process.exit.code` | A command's exit code. |
+| `bb.command.program`, `bb.command.category` | For a command, the program it ran. See [Command programs](#command-programs). |
+| `bb.span.running` | `true` on background work still running when its turn ended, closed at the turn's end. |
+
+### Command programs
+
+Every command span is `execute_tool shell`. To tell which programs are slow
+or failing, command spans also carry `bb.command.program` and
+`bb.command.category`:
+
+| Category | Programs, for example |
+| --- | --- |
+| `vcs` | `git`, `gh`, `glab`, `jj`, `hg`, `svn` |
+| `package` | `npm`, `pnpm`, `yarn`, `bun`, `npx`, `pip`, `uv`, `poetry`, `cargo`, `go`, `gem`, `brew`, `apt-get`, `mvn`, `gradle`, `dotnet` |
+| `runtime` | `node`, `python3`, `ruby`, `php`, `perl`, `java`, `deno`, `tsx` |
+| `build` | `make`, `cmake`, `bazel`, `tsc`, `vite`, `webpack`, `esbuild`, `turbo`, `xcodebuild`, `gcc`, `clang`, `rustc` |
+| `test` | `jest`, `vitest`, `pytest`, `mocha`, `playwright`, `cypress`, `rspec`, `phpunit` |
+| `lint` | `eslint`, `prettier`, `biome`, `ruff`, `black`, `mypy`, `pyright`, `shellcheck`, `knip` |
+| `search` | `rg`, `grep`, `find`, `fd`, `ag`, `fzf` |
+| `file` | `ls`, `cat`, `head`, `sed`, `awk`, `cp`, `mv`, `rm`, `mkdir`, `diff`, `tar`, `jq` |
+| `network` | `curl`, `wget`, `ssh`, `rsync`, `dig`, `psql` |
+| `cloud` | `docker`, `podman`, `kubectl`, `helm`, `terraform`, `aws`, `gcloud`, `az`, `vercel`, `wrangler` |
+| `system` | `ps`, `kill`, `env`, `which`, `echo`, `sleep`, `open`, `osascript`, `launchctl`, `sudo` |
+| `shell` | `bash`, `sh`, `zsh`, `fish` |
+| `agent` | `bb`, `sentry`, `claude`, `codex` |
+
+The full list is in
+[src/core/trace/programs.ts](../src/core/trace/programs.ts). The program is
+the first command that matters on the line, past `cd dir &&`, `VAR=value`,
+a printed label and the shell a provider wrapped it in. A wrapper such as
+`npx`, `pnpm exec`, `uv run`, `python -m`, `sudo`, `env` or `timeout` is
+looked through to the program it runs when that one is on the list. Paths
+and Windows extensions are dropped, and a versioned name such as
+`python3.12` reports as `python`.
+
+With content capture off, only a name on the list (or in the
+`commandPrograms` setting) is sent; any other program, a script path such as
+`./deploy.sh`, and a shell loop are `other`. Nothing else of the command line
+is kept. With content capture on, a program not on the list is sent by its
+file name when that is a plain identifier, with category `other`.
+
+## Subagents
+
+A subagent shows as a handoff: the `execute_tool` span of the call that
+started it (`Agent`, or the tool itself, such as `Skill`) records the
+handoff in `gen_ai.transfer.target.name` and `gen_ai.transfer.mode`, with
+the subagent's own `invoke_agent <kind>` span and its tool calls nested
+under it.
+
+A subagent is named by its kind (`Explore`, `general-purpose`,
+`code-review`) when bb records one, and `subagent` when it does not. Its
+`invoke_agent` span carries `bb.agent.role: subagent`, and
+`bb.subagent.usage.total`, the tokens it used, when its agent reports them.
+
+## Workflow runs and trace providers
+
+Every span of a [workflow run](../README.md#workflow-runs) carries
+`bb.workflow.run_id`, `bb.workflow.name` and `bb.workflow.origin_thread_id`
+(the thread that started the workflow), and `gen_ai.pipeline.name` is the
+workflow's name. Calls carry `bb.workflow.call_id` and
+`bb.workflow.call.index`.
+
+Every span of a [trace provider's](../README.md#trace-providers) trace
+carries `bb.trace.provider`, `bb.trace.key` and the provider's own
+attributes, and `gen_ai.pipeline.name` when the provider names a pipeline.
+A thread a provider names an agent for carries `gen_ai.agent.name` and
+`bb.agent.id`. See the
+[trace provider contract](trace-provider-contract.md) for the rest.

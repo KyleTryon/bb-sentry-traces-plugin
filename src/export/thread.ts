@@ -4,6 +4,7 @@
  */
 
 import type { OtlpSpan, ResourceInfo } from "../core/otlp.js";
+import { errorMessage } from "../core/text.js";
 import type { Turn } from "../core/trace/types.js";
 import { costDelta, isEmptyUsage, type RawUsage, toSentryUsage, usageDelta, usageReported, type UsageReported } from "../core/usage.js";
 import {
@@ -352,19 +353,33 @@ async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
       lastDone = Math.max(lastDone, turn.index);
       continue;
     }
-    if (!(await stillSending(ctx, plan.target))) {
+    // Nothing in this loop may throw once a turn has gone: the state is saved
+    // after it, and a throw would send the turns before this one again.
+    if (!(await stillSending(ctx, plan.target).catch(() => null))) {
       stopped = true;
       break;
     }
-    const all = turnSpans(turn, {
-      thread,
-      trace: contextForTurn(turn, trace),
-      workflow,
-      captureContent: plan.captureContent,
-      now,
-      usage,
-      usageReported: plan.usageReported,
-    });
+    let all: OtlpSpan[];
+    try {
+      all = turnSpans(turn, {
+        thread,
+        trace: contextForTurn(turn, trace),
+        workflow,
+        captureContent: plan.captureContent,
+        now,
+        usage,
+        usageReported: plan.usageReported,
+      });
+    } catch (cause) {
+      // The same turn would fail the same way every time: give it up so the turns after it still go.
+      const message = `Could not build turn ${turn.index} of ${thread.id}, which is skipped: ${errorMessage(cause)}`;
+      ctx.bb.log.warn(message);
+      await recordFailure(ctx, message).catch(() => undefined);
+      refused = { ok: false, status: null, message, retryable: false, payloadRejected: true, spans: 0 };
+      done.add(turn.index);
+      lastDone = Math.max(lastDone, turn.index);
+      continue;
+    }
     const already = partial?.turnId === turn.id ? new Set(partial.spanIds) : null;
     const spans = already ? all.filter((span) => !already.has(span.spanId)) : all;
     const result = await sendSpans(plan.target, spans, plan.resource, ctx.fetch);
@@ -381,7 +396,7 @@ async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
     if (result.payloadRejected) {
       // Sentry would refuse these spans again: give the turn up so the turns after it still go.
       ctx.bb.log.warn(`Sentry refused turn ${turn.index} of ${thread.id}, which is skipped: ${result.message}`);
-      await recordFailure(ctx, result.message);
+      await recordFailure(ctx, result.message).catch(() => undefined);
       refused = result;
       done.add(turn.index);
       lastDone = Math.max(lastDone, turn.index);
