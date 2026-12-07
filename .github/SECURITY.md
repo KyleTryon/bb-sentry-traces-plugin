@@ -16,7 +16,7 @@ it to Sentry.
 ## What counts
 
 - Anything the plugin sends with `captureContent` off beyond what the README's
-  [What is sent](README.md#what-is-sent) section lists.
+  [What is sent](../README.md#what-is-sent) section lists.
 - A secret that survives the scrubber with `captureContent` on, in a shape the
   README says it covers.
 - The DSN appearing in logs, CLI output, span data or error messages.

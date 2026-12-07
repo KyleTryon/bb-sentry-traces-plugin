@@ -6,6 +6,8 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- The README is a shorter guide. Every span attribute, the command program
+  list and example Sentry queries moved to `docs/attributes.md`.
 - Fixed: with content capture off, an error code or fallback reason that was
   a token, a key, a host or a file name (`ghp_…`, `AKIA…`,
   `db01.prod.acme.com`) was sent as it was. Error codes may no longer hold a
