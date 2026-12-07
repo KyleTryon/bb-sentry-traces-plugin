@@ -110,6 +110,8 @@ Each turn's `invoke_agent` span also says where and how it ran:
 | `bb.thread.source_id` | The thread a fork came from. |
 | `gen_ai.response.model`, `bb.model_fallback.reason` | The model that answered: the requested one, or the one the provider fell back to mid-turn. |
 | `bb.rate_limit.status` | The provider's rate limit status during the turn. |
+| `bb.rate_limit.kind`, `bb.rate_limit.overage_status` | What the limit is (`subscription-window`, `credits`, `spend-control`), and whether the provider lets usage run over it. |
+| `bb.rate_limit.window`, `bb.rate_limit.window_status`, `bb.rate_limit.resets_in_ms` | The tightest limit window that is not `allowed` (blocked before warning, then the soonest reset): the provider's key for it, such as `five_hour`, its status, and the milliseconds from the provider's report until it resets. Unset while every window is allowed. bb reports no share of a window used, so none is sent. |
 | `bb.context.used`, `gen_ai.context.window_size`, `gen_ai.context.utilization` | How full the context window got by the turn's end: the tokens in it, the model's window in tokens, and the fraction used (1 is full). Also on the turn's last `chat` span. |
 
 The turn's own span also sums the turn up, so a widget over root spans

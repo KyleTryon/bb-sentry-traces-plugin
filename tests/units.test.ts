@@ -10,6 +10,7 @@ import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans } from "../src/sentry.js";
 import { syntheticSpans } from "../src/synthetic.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
+import { readRateLimit } from "../src/core/rate-limit.js";
 import { isEmptyUsage, parseRawUsage, readTotal, toSentryUsage, usageDelta } from "../src/core/usage.js";
 import { toThreadInfo } from "../src/thread.js";
 import { VERSION } from "../src/version.js";
@@ -347,6 +348,49 @@ describe("token usage", () => {
       cacheReadInputTokens: 650,
       cacheWriteInputTokens: 100,
     });
+  });
+});
+
+describe("readRateLimit", () => {
+  const AT = 1_000_000;
+  const window = (status: string, providerKey: string | null, resetsAtMs: number | null) => ({
+    label: null,
+    providerKey,
+    resetsAtMs,
+    status,
+  });
+
+  it("names the tightest window that is not allowed: blocked first, then the soonest reset", () => {
+    const read = (windows: unknown[]) =>
+      readRateLimit({ rateLimits: { status: "warning", kind: "subscription-window", overageStatus: null, windows } }, AT);
+    expect(
+      read([window("allowed", "seven_day", AT + 10), window("warning", "five_hour", AT + 5_000), window("warning", "weekly_opus", AT + 2_000)]),
+    ).toEqual({
+      status: "warning",
+      kind: "subscription-window",
+      overageStatus: null,
+      window: { key: "weekly_opus", status: "warning", resetsInMs: 2_000 },
+    });
+    expect(read([window("warning", "five_hour", AT + 1_000), window("blocked", "seven_day", AT + 90_000)])?.window).toEqual({
+      key: "seven_day",
+      status: "blocked",
+      resetsInMs: 90_000,
+    });
+    // A reset that has passed is 0, and a window without a reset or a key still counts.
+    expect(read([window("warning", null, AT - 500)])?.window).toEqual({ key: null, status: "warning", resetsInMs: 0 });
+    expect(read([window("blocked", "credits", null)])?.window).toEqual({ key: "credits", status: "blocked", resetsInMs: null });
+    expect(read([window("allowed", "five_hour", AT + 1_000), window("unknown", "x", AT)])?.window).toBeNull();
+  });
+
+  it("reads a status with nothing else, and nothing without a status", () => {
+    expect(readRateLimit({ rateLimits: { status: "allowed" } }, AT)).toEqual({
+      status: "allowed",
+      kind: null,
+      overageStatus: null,
+      window: null,
+    });
+    expect(readRateLimit({ rateLimits: { windows: [window("blocked", "five_hour", AT)] } }, AT)).toBeNull();
+    expect(readRateLimit(null, AT)).toBeNull();
   });
 });
 
@@ -945,7 +989,7 @@ describe("TraceBuilder", () => {
     expect(sub1).toMatchObject({
       spans: [],
       context: null,
-      rateLimitStatus: null,
+      rateLimit: null,
       fallback: null,
     });
     expect(sub2?.spans).toHaveLength(1);
@@ -1195,7 +1239,7 @@ describe("turn dimensions and rollups", () => {
     initiator: "user",
     source: "spawn",
     fallback: null,
-    rateLimitStatus: null,
+    rateLimit: null,
     context: null,
     input: null,
     replies: [],

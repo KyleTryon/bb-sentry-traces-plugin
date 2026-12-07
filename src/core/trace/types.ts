@@ -2,6 +2,7 @@
  * The shapes a trace is built from: its turns, their spans and activity, and
  * the event rows the builder reads. The folding logic is in `builder.ts`.
  */
+import type { RateLimit } from "../rate-limit.js";
 import type { ContextWindow } from "../usage.js";
 import type { CommandProgram, ProgramTable } from "./programs.js";
 
@@ -151,8 +152,8 @@ export interface Turn {
   source: string | null;
   /** The model the provider switched to mid-turn, when it did. */
   fallback: { model: string; reason: string | null; at: number } | null;
-  /** The provider's latest rate limit status during the turn, such as `allowed` or `warning`. */
-  rateLimitStatus: string | null;
+  /** The provider's latest rate limit reading during the turn. */
+  rateLimit: RateLimit | null;
   /** The latest context window reading during the turn. */
   context: ContextWindow | null;
   /** The prompt. Null unless content capture is on. */

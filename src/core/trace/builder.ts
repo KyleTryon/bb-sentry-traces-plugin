@@ -66,6 +66,7 @@ import { unwrapCommand } from "./shell.js";
 import { scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
 import { modelId, record, text, type Json } from "../text.js";
+import { readRateLimit } from "../rate-limit.js";
 import { mergeContext, readContextModel, readContextWindow } from "../usage.js";
 
 // Shorter startups are just the provider's own latency.
@@ -407,8 +408,8 @@ export class TraceBuilder {
       }
       case "provider/rateLimits/updated": {
         const turn = this.turnFor(turnId);
-        const status = text(record(data['rateLimits'])['status']);
-        if (turn && status) turn.rateLimitStatus = status;
+        const rateLimit = readRateLimit(data, event.createdAt);
+        if (turn && rateLimit) turn.rateLimit = rateLimit;
         return;
       }
       case "thread/contextWindowUsage/updated": {
@@ -467,7 +468,7 @@ export class TraceBuilder {
       initiator: null,
       source: null,
       fallback: null,
-      rateLimitStatus: null,
+      rateLimit: null,
       context: null,
       input: null,
       replies: new Map(),

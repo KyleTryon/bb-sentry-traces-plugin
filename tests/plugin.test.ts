@@ -1124,7 +1124,21 @@ describe("bb details", () => {
     history.request("req-1").start("turn-1", "req-1");
     history.item("turn-1", { type: "commandExecution", id: "c1", command: "ls" });
     history.item("turn-1", { type: "agentMessage", id: "m1", text: SECRETS.reply });
-    history.push("provider/rateLimits/updated", { rateLimits: { status: "warning" } });
+    history.push("provider/rateLimits/updated", { rateLimits: { status: "allowed" } });
+    history.push("provider/rateLimits/updated", {
+      rateLimits: {
+        status: "warning",
+        kind: "subscription-window",
+        overageStatus: "rejected",
+        overageReason: null,
+        providerId: "claude-code",
+        reachedReason: null,
+        windows: [
+          { label: "5-hour limit", providerKey: "five_hour", resetsAtMs: history.now + 1_800_000, status: "warning" },
+          { label: "Weekly limit", providerKey: "seven_day", resetsAtMs: history.now + 86_400_000, status: "allowed" },
+        ],
+      },
+    });
     history.push("thread/contextWindowUsage/updated", {
       contextWindowUsage: { usedTokens: null, modelContextWindow: null },
     });
@@ -1135,6 +1149,13 @@ describe("bb details", () => {
     await emit("thread.idle");
     const agent = must(spans()[0], "agent span");
     expect(attr(agent, "bb.rate_limit.status")).toBe("warning");
+    expect(attr(agent, "bb.rate_limit.kind")).toBe("subscription-window");
+    expect(attr(agent, "bb.rate_limit.overage_status")).toBe("rejected");
+    expect(attr(agent, "bb.rate_limit.window")).toBe("five_hour");
+    expect(attr(agent, "bb.rate_limit.window_status")).toBe("warning");
+    expect(attr(agent, "bb.rate_limit.resets_in_ms")).toBe(1_800_000);
+    // A window's label is the provider's own words: not sent.
+    expect(JSON.stringify(spans())).not.toContain("5-hour limit");
     const chats = spans().filter((span) => span.name.startsWith("chat"));
     // On the agent's run and on its last model request, where Sentry looks for it.
     for (const span of [agent, must(chats.at(-1), "last chat span")]) {

@@ -445,7 +445,12 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           : undefined,
         // A provider's word for it, and a sender read from the prompt's own
         // first line: neither is sent unless it reads as an id.
-        "bb.rate_limit.status": plainId(turn.rateLimitStatus),
+        "bb.rate_limit.status": plainId(turn.rateLimit?.status),
+        "bb.rate_limit.kind": plainId(turn.rateLimit?.kind),
+        "bb.rate_limit.overage_status": plainId(turn.rateLimit?.overageStatus),
+        "bb.rate_limit.window": plainId(turn.rateLimit?.window?.key),
+        "bb.rate_limit.window_status": plainId(turn.rateLimit?.window?.status),
+        "bb.rate_limit.resets_in_ms": turn.rateLimit?.window?.resetsInMs ?? undefined,
         ...context,
         "bb.turn.sender": plainId(turn.sender),
         "bb.turn.running": turn.end === null ? true : undefined,

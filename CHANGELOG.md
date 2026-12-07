@@ -6,6 +6,11 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- The turn span says more about the provider's rate limit:
+  `bb.rate_limit.kind`, `bb.rate_limit.overage_status`, and for the tightest
+  window that is not allowed, `bb.rate_limit.window`,
+  `bb.rate_limit.window_status` and `bb.rate_limit.resets_in_ms`. Each word
+  is sent only when it reads as an id; a window's label is not sent.
 - New setting `excludedProjects`: bb project ids whose threads are never
   sent. Taking a project off the list sends its turns that finish from then
   on, not those that finished while it was left out.
