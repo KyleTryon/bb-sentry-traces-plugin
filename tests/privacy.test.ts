@@ -1124,21 +1124,42 @@ describe("turn dimensions, rollups and agent roles without content capture", () 
     }
   });
 
-  it("sends a sender, a fork source and a rate limit status only when they read as ids", () => {
+  it("sends a sender, a fork source and rate limit words only when they read as ids", () => {
     const spansOf = (turn: Turn, thread: ThreadInfo) =>
       turnSpans(turn, { thread, captureContent: false, now: turn.start + 60_000, trace: null, usage: new Map() });
-    const plain = spansOf(turnWith({ sender: "thr_abc123", rateLimitStatus: "allowed_warning" }), {
+    const plain = spansOf(turnWith({
+        sender: "thr_abc123",
+        rateLimit: {
+          status: "allowed_warning",
+          kind: "subscription-window",
+          overageStatus: "rejected",
+          window: { key: "five_hour", status: "warning", resetsInMs: 3_600_000 },
+        },
+      }), {
       ...THREAD,
       sourceThreadId: "thr_source",
       environmentProviderId: "git-worktree",
     })[0]!;
     expect(attr(plain, "bb.turn.sender")).toBe("thr_abc123");
     expect(attr(plain, "bb.rate_limit.status")).toBe("allowed_warning");
+    expect(attr(plain, "bb.rate_limit.kind")).toBe("subscription-window");
+    expect(attr(plain, "bb.rate_limit.overage_status")).toBe("rejected");
+    expect(attr(plain, "bb.rate_limit.window")).toBe("five_hour");
+    expect(attr(plain, "bb.rate_limit.window_status")).toBe("warning");
+    expect(attr(plain, "bb.rate_limit.resets_in_ms")).toBe(3_600_000);
     expect(attr(plain, "bb.thread.source_id")).toBe("thr_source");
     expect(attr(plain, "bb.environment.provider")).toBe("git-worktree");
 
     // A prompt can start with its own `[bb message from thread:…]`, so a sender may be anything typed there.
-    const spans = spansOf(turnWith({ sender: "someone@example.com", rateLimitStatus: `${SECRETS.prompt} ${SECRETS.path}` }), {
+    const spans = spansOf(turnWith({
+        sender: "someone@example.com",
+        rateLimit: {
+          status: `${SECRETS.prompt} ${SECRETS.path}`,
+          kind: SECRETS.path,
+          overageStatus: "someone@example.com",
+          window: { key: `${SECRETS.prompt} ${SECRETS.path}`, status: SECRETS.path, resetsInMs: null },
+        },
+      }), {
       ...THREAD,
       sourceThreadId: SECRETS.path,
       environmentProviderId: "someone@example.com",
@@ -1147,7 +1168,16 @@ describe("turn dimensions, rollups and agent roles without content capture", () 
     expect(wire(spans)).not.toContain("TEXT");
     const root = spans[0]!;
     expect(attr(root, "bb.turn.sender")).toBeUndefined();
-    expect(attr(root, "bb.rate_limit.status")).toBeUndefined();
+    for (const key of [
+      "bb.rate_limit.status",
+      "bb.rate_limit.kind",
+      "bb.rate_limit.overage_status",
+      "bb.rate_limit.window",
+      "bb.rate_limit.window_status",
+      "bb.rate_limit.resets_in_ms",
+    ]) {
+      expect(attr(root, key), key).toBeUndefined();
+    }
     expect(attr(root, "bb.thread.source_id")).toBeUndefined();
     expect(attr(root, "bb.environment.provider")).toBe("custom");
   });
