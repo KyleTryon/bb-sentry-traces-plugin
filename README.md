@@ -46,7 +46,7 @@ unencrypted.
 
 ### Settings
 
-![The plugin's settings in bb: Sentry DSN, Send traces to Sentry, Send conversation content, Environment, Projects not to send and Extra command programs, each with a line of help](docs/images/settings.png)
+![The plugin's page in bb: its description and the settings Sentry DSN, Send traces to Sentry, Send conversation content, Environment, Projects not to send and Extra command programs, each with a line of help](docs/images/settings.png)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
