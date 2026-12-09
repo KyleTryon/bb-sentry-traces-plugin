@@ -4,6 +4,16 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
+## Unreleased
+
+- New: `bb sentry-traces link [thread-id]` prints the address of a thread's
+  conversation in Sentry, where all its turns show. It needs the new
+  `organization` setting (a slug such as `acme`, or the address of any page
+  of the organization), which is never sent. `status` prints where the
+  conversations list is, and `link` says when the plugin has no record of
+  sending the thread, because sending is off, its project is not sent, or
+  no turn of it has finished since.
+
 ## 0.2.0
 
 - Ready for ACP token usage: when bb records an ACP agent's prompt usage

@@ -244,6 +244,7 @@ async function catchUp(
     const next: ThreadState = {
       sentTurn: null,
       ...point,
+      lastSentAt: state?.lastSentAt ?? null,
       usage: state?.usage ?? null,
       // The starting cost goes with the starting total: without it, the first
       // turn sent would carry the cost of the whole history.
@@ -576,6 +577,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     usageKnown: usageStays ? knownTotal : true,
     usageTurns: usageStays ? (knownTotal ? usageTurns + done.size + skippedDone : usageTurns) : 0,
     partial: cut && cut.spanIds.length > 0 ? cut : null,
+    lastSentAt: spansSent > 0 ? now : (state?.lastSentAt ?? null),
     updatedAt: now,
   } satisfies ThreadState);
   if (spansSent > 0) {

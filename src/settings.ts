@@ -6,6 +6,7 @@
 import type { PluginSettingDescriptors, StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import { invalidPrograms, programsMessage } from "./core/trace/programs.js";
 import { projectIds } from "./export/settings.js";
+import { parseOrganization } from "./links.js";
 import { parseDsn } from "./sentry.js";
 
 /** Settings above this many characters are refused. */
@@ -50,6 +51,13 @@ function environmentProblem(value: string): string | null {
   if (/[\s/]/.test(name)) return "Sentry does not accept spaces or slashes in an environment name";
   if (name === "None") return "Sentry does not accept None as an environment name";
   return null;
+}
+
+/** Empty, or an organization a link can be built for. */
+function organizationProblem(value: string): string | null {
+  if (value.trim() === "") return null;
+  const organization = parseOrganization(value);
+  return organization.ok ? null : organization.reason;
 }
 
 /** Plain program names, each with an optional `:category`. */
@@ -102,6 +110,15 @@ export const SETTINGS = {
       "Run `bb project list` to see ids.",
     default: "",
     experimental_schema: textCheck(projectsProblem),
+  },
+  organization: {
+    type: "string",
+    label: "Sentry organization",
+    description:
+      "The organization's slug, such as acme, or the address of one of its pages in Sentry. " +
+      "Only used to print links to threads in Sentry; it is never sent.",
+    default: "",
+    experimental_schema: textCheck(organizationProblem),
   },
   commandPrograms: {
     type: "string",

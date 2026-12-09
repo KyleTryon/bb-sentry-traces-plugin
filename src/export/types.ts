@@ -56,6 +56,8 @@ export interface ThreadState {
    * that finished in between are not owed, as after export was turned off.
    */
   excluded?: boolean;
+  /** When a span of the thread last reached Sentry; unset until one does. Only for showing a link. */
+  lastSentAt?: number | null;
   updatedAt: number;
 }
 

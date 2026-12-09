@@ -126,6 +126,7 @@ export function createPlugin(options: PluginOptions = {}) {
     registerCli(bb, {
       exporter,
       settings: readSettings,
+      organization: async () => (await settings.get())['organization'],
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.now ? { now: options.now } : {}),
     });

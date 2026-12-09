@@ -190,6 +190,7 @@ export class Exporter {
           usageKnown: true,
           // Still owes nothing from before its project was sent again.
           ...(state?.excluded ? { excluded: true } : {}),
+          lastSentAt: state?.lastSentAt ?? null,
           updatedAt: this.ctx.now(),
         } satisfies ThreadState);
       } catch (cause) {
@@ -356,6 +357,15 @@ export class Exporter {
       if (threadGone(cause)) return null;
       throw cause;
     }
+  }
+
+  /**
+   * When a span of the thread last reached Sentry, or null when none did as
+   * far as this plugin remembers: it forgets a thread not exported for 90 days.
+   */
+  async lastSentAt(threadId: string): Promise<number | null> {
+    const state = await kv(this.ctx).get<ThreadState>(THREAD_KEY + threadId);
+    return state?.lastSentAt ?? null;
   }
 
   // --------------------------------------------------------------------- stats
