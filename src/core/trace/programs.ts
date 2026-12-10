@@ -93,6 +93,10 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "oci", "ibmcloud", "linode-cli", "hcloud", "scw", "stripe", "sentry-cli", "op", "doppler", "sops",
     "limactl", "circleci", "bk", "buildkite-agent", "act", "jira", "snyk", "datadog-ci", "neonctl", "turso",
     "pscale", "shopify", "twilio", "codecov", "sonar-scanner", "infisical", "tsh",
+    "cf", "cloudflare", "resend", "eb", "ecs-cli", "rain", "cfn", "cfn-lint", "cfn-guard", "chalice",
+    "aws-vault", "saml2aws", "aws-sso-util", "granted", "assume", "awslocal", "localstack", "cdklocal",
+    "samlocal", "tflocal", "aws-iam-authenticator", "session-manager-plugin", "s5cmd", "awslogs", "aws-nuke",
+    "cdk8s", "aws-shell", "lightsailctl",
   ],
   system: [
     "ps", "top", "htop", "btop", "kill", "killall", "pkill", "pgrep", "lsof", "env", "printenv", "which",
@@ -116,7 +120,7 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
   agent: [
     "bb", "sentry", "claude", "codex", "gemini", "aider", "cursor-agent", "opencode", "amp", "goose",
     "copilot", "ollama", "llm", "mcp", "qwen", "crush", "cline", "grok", "kiro", "pi",
-    "agy", "hermes", "droid", "gt",
+    "agy", "hermes", "droid", "gt", "q", "kiro-cli",
   ],
 };
 

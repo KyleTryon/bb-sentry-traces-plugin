@@ -190,7 +190,7 @@ restart`. The value starts with the program so that grouping by it alone
 reads well: `run` means different things to `npm`, `cargo`, `docker` and
 `gh`.
 
-About 240 programs have a list. For example:
+About 280 programs have a list. For example:
 
 | Kind | Programs | Values, for example |
 | --- | --- | --- |
@@ -201,8 +201,9 @@ About 240 programs have a list. For example:
 | Build and frameworks | `make`, `just`, `task`, `bazel`, `turbo`, `nx`, `ng`, `next`, `vite`, `astro`, `expo`, `prisma`, `xcrun` | `make test`, `turbo run build`, `next build`, `prisma migrate dev`, `xcrun simctl boot` |
 | Tests and linters | `vitest`, `playwright`, `cypress`, `ruff`, `biome`, `golangci-lint`, `pre-commit`, `semgrep`, `trivy`, `snyk` | `playwright test`, `ruff check`, `pre-commit run`, `snyk test` |
 | Containers and clusters | `docker`, `podman`, `nerdctl`, `kubectl`, `helm`, `kind`, `minikube`, `k3d`, `argocd`, `skaffold` | `docker compose up`, `kubectl rollout restart`, `helm repo update`, `kind create cluster` |
-| Cloud and infrastructure | `aws`, `gcloud`, `az`, `terraform`, `tofu`, `pulumi`, `cdk`, `sam`, `vault` | `aws s3 cp`, `aws sts get-caller-identity`, `gcloud run deploy`, `az aks get-credentials`, `terraform plan` |
-| Hosting and vendor CLIs | `vercel`, `netlify`, `wrangler`, `fly`, `heroku`, `firebase`, `supabase`, `sentry`, `sentry-cli`, `circleci`, `bk`, `stripe`, `op`, `jira`, `datadog-ci`, `neonctl`, `turso`, `shopify` | `wrangler deploy`, `supabase db push`, `sentry issue view`, `sentry-cli sourcemaps upload`, `circleci config validate` |
+| Cloud and infrastructure | `aws`, `gcloud`, `az`, `terraform`, `tofu`, `pulumi`, `vault` | `aws s3 cp`, `aws sts get-caller-identity`, `gcloud run deploy`, `az aks get-credentials`, `terraform plan` |
+| AWS tools | `aws` (about 250 services), `awslocal`, `sam`, `cdk`, `eb`, `copilot`, `amplify`, `eksctl`, `ecs-cli`, `rain`, `cfn-guard`, `chalice`, `aws-vault`, `saml2aws`, `granted`, `localstack`, `s5cmd`, `q` | `aws bedrock-runtime converse`, `sam deploy`, `eb deploy`, `copilot svc deploy`, `aws-vault exec` |
+| Hosting and vendor CLIs | `cf` (Cloudflare and Cloud Foundry), `render`, `resend`, `vercel`, `netlify`, `wrangler`, `fly`, `heroku`, `firebase`, `supabase`, `sentry`, `sentry-cli`, `circleci`, `bk`, `stripe`, `op`, `jira`, `datadog-ci`, `neonctl`, `turso`, `shopify` | `cf workers deployments`, `render deploys create`, `resend emails send`, `supabase db push`, `sentry issue view`, `sentry-cli sourcemaps upload`, `circleci config validate` |
 | Coding agents | `bb`, `claude`, `codex`, `gemini`, `opencode`, `agy`, `cursor-agent`, `copilot`, `droid`, `grok`, `goose`, `ollama` | `bb thread tell`, `claude mcp add`, `codex exec`, `opencode run`, `ollama pull` |
 | System | `brew`, `apt`, `apt-get`, `dnf`, `apk`, `systemctl`, `launchctl`, `ip`, `nmcli`, `ufw`, `tmux`, `security` | `brew install`, `apt-get install`, `systemctl restart`, `ip address`, `tmux new-session` |
 

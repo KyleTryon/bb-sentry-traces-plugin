@@ -112,6 +112,120 @@ const RUN_SCRIPT = { run: SCRIPT_NAMES };
 /** Tools that run a project's tasks: `turbo run build`, `nx run-many`. */
 const RUN_TASKS = { run: SCRIPT_NAMES, "run-many": SCRIPT_NAMES };
 
+const AWS: SubcommandList = {
+  names: words(`
+    configure help history s3 s3api s3control s3outposts ec2 ec2-instance-connect ebs iam sts sso sso-admin
+    sso-oidc identitystore organizations account lambda ecs ecr ecr-public eks emr emr-containers
+    emr-serverless batch apprunner lightsail elasticbeanstalk serverlessrepo cloudformation cloudcontrol
+    logs cloudwatch events scheduler pipes xray synthetics rum internetmonitor oam application-insights
+    dynamodb dynamodbstreams dax rds rds-data docdb docdb-elastic neptune neptune-graph redshift
+    redshift-data redshift-serverless elasticache memorydb keyspaces qldb timestream-query
+    timestream-write sqs sns ses sesv2 mq kafka kafkaconnect kinesis kinesisanalytics kinesisanalyticsv2
+    kinesisvideo firehose stepfunctions swf ssm ssm-contacts ssm-incidents ssm-sap secretsmanager kms
+    acm acm-pca cloudhsmv2 route53 route53domains route53resolver route53-recovery-control-config
+    cloudfront globalaccelerator elb elbv2 autoscaling autoscaling-plans application-autoscaling
+    servicediscovery appmesh vpc-lattice directconnect networkmanager network-firewall ram apigateway
+    apigatewayv2 apigatewaymanagementapi appsync cognito-idp cognito-identity amplify amplifybackend
+    codebuild codepipeline codecommit codedeploy codeartifact codecatalyst codeconnections
+    codestar-connections codestar-notifications codeguru-reviewer codeguruprofiler devicefarm
+    cloud9 deploy athena glue databrew lakeformation datazone dataexchange datapipeline datasync
+    quicksight opensearch opensearchserverless es kendra glacier backup fsx efs storagegateway
+    transfer snowball dms mgn drs migrationhub discovery sagemaker sagemaker-runtime bedrock
+    bedrock-runtime bedrock-agent bedrock-agent-runtime qbusiness qconnect comprehend comprehendmedical
+    rekognition textract polly transcribe translate lex-models lexv2-models lexv2-runtime personalize
+    forecast frauddetector healthlake omics braket guardduty securityhub securitylake inspector
+    inspector2 macie2 detective accessanalyzer fms shield waf waf-regional wafv2 verifiedpermissions
+    signer config configservice cloudtrail auditmanager wellarchitected trustedadvisor health
+    resource-groups resourcegroupstaggingapi resource-explorer-2 service-quotas servicecatalog
+    controltower license-manager ce cur budgets pricing savingsplans billingconductor
+    compute-optimizer support iot iot-data iotevents iotsitewise iottwinmaker greengrass greengrassv2
+    gamelift ivs mediaconvert medialive mediapackage mediastore mediatailor mediaconnect
+    elastictranscoder chime chime-sdk-meetings connect pinpoint workspaces workspaces-web workmail
+    workdocs appstream appconfig appconfigdata appflow appintegrations fis imagebuilder proton
+    outposts location grafana amp mwaa managedblockchain cleanrooms entityresolution finspace m2
+    devops-guru evidently robomaker groundstation pi rbin dlm schemas sdb simspaceweaver
+  `),
+  verbs: {
+    s3: words("ls cp mv rm sync mb rb presign website"),
+    sts: words("get-caller-identity assume-role assume-role-with-web-identity get-session-token decode-authorization-message"),
+    configure: words("list get set sso sso-session list-profiles export-credentials import"),
+    sso: words("login logout"),
+    ecr: words(`
+      get-login-password describe-repositories create-repository delete-repository describe-images
+      list-images batch-delete-image put-lifecycle-policy get-authorization-token
+    `),
+    eks: words("update-kubeconfig describe-cluster list-clusters create-cluster delete-cluster list-nodegroups describe-nodegroup get-token"),
+    lambda: words(`
+      invoke list-functions get-function create-function update-function-code update-function-configuration
+      delete-function publish-version list-versions-by-function add-permission get-function-configuration
+    `),
+    cloudformation: words(`
+      deploy describe-stacks describe-stack-events describe-stack-resources create-stack update-stack
+      delete-stack list-stacks validate-template package wait create-change-set describe-change-set
+      execute-change-set get-template
+    `),
+    logs: words("tail filter-log-events get-log-events describe-log-groups describe-log-streams start-query get-query-results create-log-group delete-log-group put-retention-policy"),
+    ecs: words("list-clusters list-services list-tasks describe-services describe-tasks update-service run-task execute-command describe-task-definition register-task-definition stop-task"),
+    ec2: words(`
+      describe-instances run-instances start-instances stop-instances terminate-instances
+      describe-security-groups describe-vpcs describe-subnets describe-images create-tags describe-regions
+      describe-key-pairs authorize-security-group-ingress describe-volumes
+    `),
+    iam: words("get-user list-users list-roles get-role create-role attach-role-policy list-policies get-policy create-policy list-attached-role-policies put-role-policy"),
+    ssm: words("get-parameter get-parameters put-parameter get-parameters-by-path start-session send-command describe-instance-information delete-parameter"),
+    secretsmanager: words("get-secret-value list-secrets describe-secret create-secret put-secret-value update-secret delete-secret"),
+    dynamodb: words("scan query get-item put-item update-item delete-item list-tables describe-table create-table delete-table batch-write-item"),
+    sqs: words("send-message receive-message list-queues get-queue-url get-queue-attributes purge-queue delete-message create-queue"),
+    sns: words("publish list-topics create-topic subscribe list-subscriptions"),
+    cloudfront: words("create-invalidation list-distributions get-distribution get-invalidation update-distribution"),
+    rds: words("describe-db-instances describe-db-clusters create-db-snapshot describe-db-snapshots modify-db-instance reboot-db-instance"),
+    cloudwatch: words("get-metric-data get-metric-statistics list-metrics put-metric-data describe-alarms put-metric-alarm"),
+    route53: words("list-hosted-zones list-resource-record-sets change-resource-record-sets get-change"),
+    kms: words("encrypt decrypt list-keys describe-key create-key generate-data-key"),
+    "bedrock-runtime": words("invoke-model converse invoke-model-with-response-stream converse-stream"),
+    bedrock: words("list-foundation-models get-foundation-model list-inference-profiles"),
+    stepfunctions: words("start-execution describe-execution list-executions list-state-machines get-execution-history"),
+    codebuild: words("start-build batch-get-builds list-builds-for-project list-projects"),
+    athena: words("start-query-execution get-query-execution get-query-results list-work-groups"),
+  },
+};
+
+/** Cloudflare's `cf` (also `cloudflare`), and Cloud Foundry's `cf`, which share the name. */
+const CF: SubcommandList = {
+  names: words(`
+    cli abuse-reports access accounts acm addressing agent-memory ai ai-audit ai-gateway ai-search
+    ai-security alerting analytics analytics-engine api-security argo artifacts audit-logs auth
+    basin-catalog billing bot-management botnet-feed brand-protection browser-run build builds cache
+    client-side-security cloud-connector cloudforce-one complete connectors containers content-scan cps
+    csam-scanner custom-csrs custom-hostnames custom-nameservers custom-pages d1 deploy dev diagnostics dls
+    dns dns-firewall docs durable-objects email-auth email-routing email-security email-sending feedback
+    field-extractors firewall flagship fraud google-tag-gateway healthchecks hyperdrive iam images init
+    intel k2 kv leaked-credential-checks load-balancers logpush logs magic-network-monitoring
+    magic-transit managed-defense managed-transforms mcp mesh migrate monetization network
+    network-interconnects network-quality o11y observability ohttp-gateway organizations page-rules
+    pages pay-per-crawl pay-per-use pipelines precursor previews queues r2 radar realtime registrar
+    reporting request-tracers resource-sharing rules rulesets rum schema scim secrets-store
+    security-insights security-txt self-update smart-shield snippets spectrum speed sql ssl stream tags
+    tenants tunnels turnstile url-normalization url-scanner user vectorize waiting-rooms web-assets web3
+    workers workers-for-platforms workers-vpc workflows zaraz zero-trust zones
+    push login logout target apps app scale start stop restart restage env set-env unset-env
+    create-service bind-service unbind-service services service marketplace routes map-route unmap-route
+    delete orgs spaces create-space ssh buildpacks domains create-app-manifest api
+  `),
+  verbs: {
+    cli: words("search telemetry"),
+    auth: words("activate create deactivate delete list login logout scopes whoami"),
+    workers: words("check delete deployments get list previews scripts secrets triggers types versions"),
+    r2: words("buckets objects super-slurper temporary-credentials"),
+    d1: words("create delete edit get insights list migrations query raw time-travel undelete"),
+    kv: words("keys metadata namespaces"),
+    dns: words("dnssec records settings usage views zone-transfers"),
+    zones: words("activation-check create delete edit get list hostnames plans settings subscriptions"),
+    pages: words("build-cache create delete deploy deployments domains edit get list source"),
+    queues: words("consumers create delete edit get list messages metrics purge subscriptions"),
+  },
+};
+
 const TERRAFORM: SubcommandList = {
   names: words(`
     init plan apply destroy validate fmt output state import show workspace providers refresh taint untaint
@@ -752,62 +866,36 @@ export const SUBCOMMANDS: Readonly<Record<string, SubcommandList>> = {
     names: words("read write delete list login logout status token secrets auth policy kv operator server agent audit lease unwrap print path-help version plugin namespace pki ssh transit"),
     verbs: { kv: words("get put delete list patch destroy undelete metadata rollback enable-versioning") },
   },
-  aws: {
+  aws: AWS,
+  awslocal: AWS,
+  // More AWS CLIs.
+  eb: {
     names: words(`
-      s3 s3api ec2 iam sts lambda ecs ecr ecr-public eks cloudformation logs dynamodb sqs sns ssm
-      secretsmanager route53 cloudfront rds kms configure sso apigateway apigatewayv2 cloudwatch events
-      stepfunctions sagemaker bedrock bedrock-runtime bedrock-agent elbv2 elb autoscaling codebuild
-      codepipeline codecommit codedeploy codeartifact kinesis firehose athena glue emr redshift elasticache
-      opensearch es efs batch amplify appsync cognito-idp cognito-identity organizations ses sesv2
-      acm acm-pca wafv2 guardduty securityhub inspector2 xray ce budgets cloudtrail config backup
-      route53domains servicediscovery application-autoscaling apprunner lightsail mq msk kafka timestream-write
-      textract comprehend rekognition polly transcribe translate pricing support sso-oidc resourcegroupstaggingapi
-      deploy help
+      init create deploy status health events logs open config console terminate list use setenv printenv
+      scale ssh labs platform swap appversion restore abort upgrade codesource tags local migrate
     `),
-    verbs: {
-      s3: words("ls cp mv rm sync mb rb presign website"),
-      sts: words("get-caller-identity assume-role assume-role-with-web-identity get-session-token decode-authorization-message"),
-      configure: words("list get set sso sso-session list-profiles export-credentials import"),
-      sso: words("login logout"),
-      ecr: words(`
-        get-login-password describe-repositories create-repository delete-repository describe-images
-        list-images batch-delete-image put-lifecycle-policy get-authorization-token
-      `),
-      eks: words("update-kubeconfig describe-cluster list-clusters create-cluster delete-cluster list-nodegroups describe-nodegroup get-token"),
-      lambda: words(`
-        invoke list-functions get-function create-function update-function-code update-function-configuration
-        delete-function publish-version list-versions-by-function add-permission get-function-configuration
-      `),
-      cloudformation: words(`
-        deploy describe-stacks describe-stack-events describe-stack-resources create-stack update-stack
-        delete-stack list-stacks validate-template package wait create-change-set describe-change-set
-        execute-change-set get-template
-      `),
-      logs: words("tail filter-log-events get-log-events describe-log-groups describe-log-streams start-query get-query-results create-log-group delete-log-group put-retention-policy"),
-      ecs: words("list-clusters list-services list-tasks describe-services describe-tasks update-service run-task execute-command describe-task-definition register-task-definition stop-task"),
-      ec2: words(`
-        describe-instances run-instances start-instances stop-instances terminate-instances
-        describe-security-groups describe-vpcs describe-subnets describe-images create-tags describe-regions
-        describe-key-pairs authorize-security-group-ingress describe-volumes
-      `),
-      iam: words("get-user list-users list-roles get-role create-role attach-role-policy list-policies get-policy create-policy list-attached-role-policies put-role-policy"),
-      ssm: words("get-parameter get-parameters put-parameter get-parameters-by-path start-session send-command describe-instance-information delete-parameter"),
-      secretsmanager: words("get-secret-value list-secrets describe-secret create-secret put-secret-value update-secret delete-secret"),
-      dynamodb: words("scan query get-item put-item update-item delete-item list-tables describe-table create-table delete-table batch-write-item"),
-      sqs: words("send-message receive-message list-queues get-queue-url get-queue-attributes purge-queue delete-message create-queue"),
-      sns: words("publish list-topics create-topic subscribe list-subscriptions"),
-      cloudfront: words("create-invalidation list-distributions get-distribution get-invalidation update-distribution"),
-      rds: words("describe-db-instances describe-db-clusters create-db-snapshot describe-db-snapshots modify-db-instance reboot-db-instance"),
-      cloudwatch: words("get-metric-data get-metric-statistics list-metrics put-metric-data describe-alarms put-metric-alarm"),
-      route53: words("list-hosted-zones list-resource-record-sets change-resource-record-sets get-change"),
-      kms: words("encrypt decrypt list-keys describe-key create-key generate-data-key"),
-      "bedrock-runtime": words("invoke-model converse invoke-model-with-response-stream converse-stream"),
-      bedrock: words("list-foundation-models get-foundation-model list-inference-profiles"),
-      stepfunctions: words("start-execution describe-execution list-executions list-state-machines get-execution-history"),
-      codebuild: words("start-build batch-get-builds list-builds-for-project list-projects"),
-      athena: words("start-query-execution get-query-execution get-query-results list-work-groups"),
-    },
   },
+  "ecs-cli": { names: words("up down scale ps push pull images logs configure compose local check-attributes registry-creds attributechecker") },
+  rain: { names: words("deploy rm ls cat diff fmt build tree watch pkg merge info logs console stackset forecast bootstrap module") },
+  cfn: { names: words("init generate submit test validate build build-image") },
+  "cfn-guard": { names: words("validate test parse-tree rulegen migrate") },
+  chalice: { names: words("new-project deploy delete local logs url package generate-pipeline invoke gen-policy generate-models dev") },
+  "aws-vault": { names: words("exec login list ls add remove rm rotate clear export proxy") },
+  saml2aws: { names: words("login exec console configure list-roles script") },
+  "aws-sso-util": { names: words("configure login logout run-as roles credential-process check admin") },
+  granted: { names: words("sso credentials settings browser console registry experimental cache auth doctor uninstall") },
+  q: {
+    names: words("chat doctor login logout whoami settings update translate inline integrations mcp debug init profile theme issue dashboard setup user agent"),
+  },
+  "kiro-cli": { names: words("chat doctor login logout whoami settings update translate inline integrations mcp agent init setup") },
+  localstack: { names: words("start stop restart status logs wait config update ssh extensions auth pod state license") },
+  cdklocal: { names: words("synth deploy diff destroy bootstrap list ls init watch") },
+  samlocal: { names: words("build deploy local init validate package delete logs sync") },
+  "aws-iam-authenticator": { names: words("token verify server init add version") },
+  s5cmd: { names: words("ls cp mv rm sync cat select du run pipe head mb rb presign sign version") },
+  awslogs: { names: words("get groups streams") },
+  "aws-nuke": { names: words("run resource-types account-details validate version") },
+  cdk8s: { names: words("init synth import") },
   sam: { names: words("build deploy local init validate package delete logs sync list publish remote pipeline traces") },
   cdk: { names: words("synth deploy diff destroy bootstrap list ls init watch doctor context docs import migrate gc acknowledge notices rollback drift refactor") },
   eksctl: {
@@ -930,7 +1018,26 @@ export const SUBCOMMANDS: Readonly<Record<string, SubcommandList>> = {
     verbs: { config: words("set get unset"), ps: words("scale restart stop exec type"), pg: words("info psql backups reset pull push credentials") },
   },
   railway: { names: words("up deploy link init login logout status logs run shell variables service environment domain open whoami list unlink add connect volume redeploy down") },
-  render: { names: words("deploys services jobs logs login whoami workspace psql ssh blueprints") },
+  render: {
+    names: words(`
+      login logout whoami workspace workspaces services deploys jobs logs psql pgcli ssh restart blueprints
+      environments projects postgres keyvalues kv-cli objects sandboxes sandbox-groups shared-filesystems
+      workflows tasks runs versions flows signals skills instances builds ea docs
+    `),
+    verbs: {
+      workspace: words("set current"),
+      services: words("list create update delete"),
+      deploys: words("list create cancel"),
+      jobs: words("list create cancel"),
+      postgres: words("create delete get list update suspend resume"),
+      keyvalues: words("create delete get list update suspend resume"),
+      objects: words("get put list delete"),
+      blueprints: words("validate list create update approve plan"),
+      sandboxes: words("create copy exec list stop suspend ports snapshots"),
+      workflows: words("list create init start cancel"),
+      skills: words("install list remove update"),
+    },
+  },
   firebase: {
     names: words(`
       deploy serve emulators init login logout projects use hosting functions firestore database auth apps
@@ -1077,8 +1184,22 @@ export const SUBCOMMANDS: Readonly<Record<string, SubcommandList>> = {
       plugin sessions setup trace update version worker worktree wrap
     `),
   },
+  // GitHub's Copilot CLI and AWS Copilot share the name.
   copilot: {
-    names: words("completion config environment help init logging login mcp monitoring permissions plugin providers update version"),
+    names: words(`
+      completion config environment help init logging login mcp monitoring permissions plugin providers update
+      version app env svc job pipeline deploy run task storage secret docs
+    `),
+    verbs: {
+      app: words("init ls show delete deploy upgrade"),
+      env: words("init ls show deploy delete package override upgrade"),
+      svc: words("init ls show status deploy delete logs exec package override pause resume"),
+      job: words("init ls run deploy delete logs package override"),
+      pipeline: words("init ls show status deploy delete override"),
+      task: words("run exec delete"),
+      storage: words("init"),
+      secret: words("init"),
+    },
   },
   droid: { names: words("computer daemon exec mcp plugin update") },
   opencode: {
@@ -1190,6 +1311,34 @@ export const SUBCOMMANDS: Readonly<Record<string, SubcommandList>> = {
         language-server metafields
       `),
       hydrogen: words("dev build deploy preview init check codegen link env setup generate list login logout upgrade debug"),
+    },
+  },
+  cf: CF,
+  cloudflare: CF,
+  resend: {
+    names: words(`
+      login logout whoami auth emails broadcasts automations events templates contacts contact-properties
+      segments topics domains logs usage suppressions inboxes api-keys webhooks oauth-grants doctor
+      feedback open docs update commands completion careers help
+    `),
+    verbs: {
+      emails: words("list send get batch cancel update share metrics attachments attachment receiving"),
+      broadcasts: words("create open send get list recipients update cancel duplicate delete clicked-links"),
+      automations: words("create get list update delete duplicate stop open runs"),
+      events: words("create get list update delete open send"),
+      templates: words("create get open list update delete publish duplicate"),
+      contacts: words("create get list update delete segments add-segment remove-segment topics update-topics imports"),
+      "contact-properties": words("create get list update delete"),
+      segments: words("contacts create get list update delete"),
+      topics: words("create get list update delete"),
+      domains: words("create verify get list update delete claim forge"),
+      logs: words("get list open"),
+      suppressions: words("list add get delete batch"),
+      inboxes: words("create get list threads labels drafts agent update delete"),
+      "api-keys": words("create list update delete"),
+      webhooks: words("create get events listen list update rotate-signing-secret delete"),
+      "oauth-grants": words("list revoke"),
+      auth: words("login logout list switch rename remove"),
     },
   },
   twilio: { names: words("api login profiles plugins phone-numbers serverless flex autocomplete config debugger email feedback infra rtc watch help") },

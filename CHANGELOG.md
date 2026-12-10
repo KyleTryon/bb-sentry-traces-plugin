@@ -12,14 +12,17 @@ All notable changes to this plugin are listed here. Versions follow
   from status checks and tests from installs. Without content capture only
   words from fixed lists per program are sent; anything else is
   `<program> other`, and a project's own script names are never sent. See
-  [Command subcommands](docs/attributes.md#command-subcommands). About 240
+  [Command subcommands](docs/attributes.md#command-subcommands). About 280
   programs have a list, across version control, package managers, build
-  tools, clouds, hosting and vendor CLIs (`sentry`, `circleci`, `glab`,
-  `wrangler`, `supabase`, …) and coding agents (`claude`, `codex`,
-  `opencode`, `agy`, `cursor-agent`, …).
+  tools, clouds and AWS tools (`aws` with about 250 services, `sam`, `eb`,
+  `copilot`, `aws-vault`, `localstack`, …), hosting and vendor CLIs
+  (`cf`, `render`, `resend`, `sentry`, `circleci`, `glab`, `supabase`, …)
+  and coding agents (`claude`, `codex`, `opencode`, `agy`, `cursor-agent`,
+  …).
 - New programs on the list: more coding agents (`agy`, `hermes`, `droid`),
-  vendor CLIs (`circleci`, `bk`, `act`, `gt`, `jira`, `snyk`,
-  `datadog-ci`, `neonctl`, `turso`, `pscale`, `shopify`, …) and Linux and
+  vendor CLIs (`cf`, `resend`, `circleci`, `bk`, `act`, `gt`, `jira`, `snyk`,
+  `datadog-ci`, `neonctl`, `turso`, `pscale`, `shopify`, …), AWS tools
+  (`eb`, `ecs-cli`, `rain`, `aws-vault`, `localstack`, `s5cmd`, `q`, …) and Linux and
   macOS system tools (`dd`, `nmcli`, `ufw`, `strace`, `gdb`, `lsblk`, …).
   These were `other` before.
 - Changed: a `sleep` or `wait` before the command that matters is skipped
