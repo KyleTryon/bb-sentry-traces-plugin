@@ -157,7 +157,7 @@ or failing, command spans also carry `bb.command.program` and
 | `cloud` | `docker`, `podman`, `kubectl`, `helm`, `terraform`, `aws`, `gcloud`, `az`, `vercel`, `wrangler` |
 | `system` | `ps`, `kill`, `env`, `which`, `echo`, `sleep`, `open`, `osascript`, `launchctl`, `sudo` |
 | `shell` | `bash`, `sh`, `zsh`, `fish` |
-| `agent` | `bb`, `sentry`, `claude`, `codex`, `gemini`, `opencode`, `agy`, `cursor-agent`, `droid` |
+| `agent` | `bb`, `sentry`, `claude`, `codex`, `gemini`, `grok`, `vibe`, `kiro-cli`, `qwen`, `kimi`, `dsh`, `mcode`, `opencode`, `agy`, `cursor-agent`, `droid` |
 
 The full list is in
 [src/core/trace/programs.ts](../src/core/trace/programs.ts). The program is
@@ -204,7 +204,7 @@ About 280 programs have a list. For example:
 | Cloud and infrastructure | `aws`, `gcloud`, `az`, `terraform`, `tofu`, `pulumi`, `vault` | `aws s3 cp`, `aws sts get-caller-identity`, `gcloud run deploy`, `az aks get-credentials`, `terraform plan` |
 | AWS tools | `aws` (about 250 services), `awslocal`, `sam`, `cdk`, `eb`, `copilot`, `amplify`, `eksctl`, `ecs-cli`, `rain`, `cfn-guard`, `chalice`, `aws-vault`, `saml2aws`, `granted`, `localstack`, `s5cmd`, `q` | `aws bedrock-runtime converse`, `sam deploy`, `eb deploy`, `copilot svc deploy`, `aws-vault exec` |
 | Hosting and vendor CLIs | `cf` (Cloudflare and Cloud Foundry), `render`, `resend`, `vercel`, `netlify`, `wrangler`, `fly`, `heroku`, `firebase`, `supabase`, `sentry`, `sentry-cli`, `circleci`, `bk`, `stripe`, `op`, `jira`, `datadog-ci`, `neonctl`, `turso`, `shopify` | `cf workers deployments`, `render deploys create`, `resend emails send`, `supabase db push`, `sentry issue view`, `sentry-cli sourcemaps upload`, `circleci config validate` |
-| Coding agents | `bb`, `claude`, `codex`, `gemini`, `opencode`, `agy`, `cursor-agent`, `copilot`, `droid`, `grok`, `goose`, `ollama` | `bb thread tell`, `claude mcp add`, `codex exec`, `opencode run`, `ollama pull` |
+| Coding agents | `bb`, `claude`, `codex`, `gemini`, `qwen`, `mmx`, `mcode`, `opencode`, `agy`, `cursor-agent`, `copilot`, `droid`, `grok`, `goose`, `ollama` | `bb thread tell`, `claude mcp add`, `codex exec`, `opencode run`, `ollama pull` |
 | System | `brew`, `apt`, `apt-get`, `dnf`, `apk`, `systemctl`, `launchctl`, `ip`, `nmcli`, `ufw`, `tmux`, `security` | `brew install`, `apt-get install`, `systemctl restart`, `ip address`, `tmux new-session` |
 
 Common Unix commands such as `ls`, `grep`, `sed`, `cat`, `find` or `dd` have

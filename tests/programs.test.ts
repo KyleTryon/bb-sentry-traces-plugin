@@ -481,6 +481,9 @@ describe("the subcommands of more programs", () => {
     ["s5cmd cp 's3://b/*' .", "s5cmd cp"],
     ["rain deploy stack.yml", "rain deploy"],
     ["q chat", "q chat"],
+    ["mmx video generate --prompt x", "mmx video generate"],
+    ["mcode exec review", "mcode exec review"],
+    ["qwen mcp list", "qwen mcp"],
   ])("reads %s as %s", (command, expected) => {
     expect(subcommand(command)).toBe(expected);
   });
@@ -490,6 +493,12 @@ describe("the subcommands of more programs", () => {
       expect(subcommand(command)).toBeNull();
     }
     expect(program("dd if=/dev/zero of=x bs=1M")).toEqual({ name: "dd", category: "system" });
+  });
+
+  it("names the coding agents of the major labs", () => {
+    for (const name of ["claude", "codex", "gemini", "grok", "vibe", "kiro-cli", "q", "copilot", "qwen", "kimi", "dsh", "zcode", "mmx", "mcode", "trae-cli", "opencode", "aider", "cline"]) {
+      expect(program(`${name} --help`), name).toEqual({ name, category: "agent" });
+    }
   });
 });
 

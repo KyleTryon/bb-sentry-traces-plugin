@@ -1172,6 +1172,30 @@ export const SUBCOMMANDS: Readonly<Record<string, SubcommandList>> = {
     verbs: { mcp: words("list get add remove login logout"), cloud: words("exec status list apply diff") },
   },
   gemini: { names: words("mcp extensions") },
+  // Qwen Code is a fork of Gemini CLI.
+  qwen: { names: words("mcp extensions") },
+  mmx: {
+    names: words("text image video speech vision search quota auth config agent update"),
+    verbs: {
+      text: words("chat"),
+      image: words("generate"),
+      video: words("generate task download"),
+      speech: words("synthesize transcribe recognize voices"),
+      vision: words("describe photo"),
+      auth: words("login logout status refresh"),
+      config: words("set get"),
+      agent: words("setup"),
+    },
+  },
+  mcode: {
+    names: words("exec login logout mcp plugin provider acp app app-server update init ppt"),
+    verbs: {
+      exec: words("review"),
+      mcp: words("login logout"),
+      plugin: words("list enable disable add marketplace"),
+      provider: words("list add remove test"),
+    },
+  },
   agy: {
     names: words("acp agent agents changelog conversations help install mcp mic-serve models plugin plugins remote-control update"),
   },
