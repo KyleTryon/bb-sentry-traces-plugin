@@ -4,7 +4,7 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
-## Unreleased
+## 0.3.0
 
 - New: **View in Sentry** thread action in bb's thread menus (header menu,
   sidebar row menu, right-click menu, and customizable quick actions) opens
