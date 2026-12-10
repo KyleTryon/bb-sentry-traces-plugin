@@ -116,7 +116,7 @@ export const SETTINGS = {
     label: "Sentry organization",
     description:
       "The organization's slug, such as acme, or the address of one of its pages in Sentry. " +
-      "Only used to print links to threads in Sentry; it is never sent.",
+      "Used for the View in Sentry thread action and `bb sentry-traces link`; it is never sent.",
     default: "",
     experimental_schema: textCheck(organizationProblem),
   },

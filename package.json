@@ -29,9 +29,13 @@
     "name": "Sentry Traces [Unofficial]",
     "description": "Sends agent runs, tool calls, model time and token usage from bb threads to Sentry Agent Monitoring. Off until you add a DSN and turn it on.",
     "branding": {
-      "icon": "./assets/sentry-glyph.svg"
+      "icon": "./assets/sentry-glyph.svg",
+      "experimental_icons": {
+        "sentry": "./assets/sentry-glyph.svg"
+      }
     },
     "server": "./src/server.ts",
+    "app": "./src/app.ts",
     "skills": [
       "skills"
     ]
@@ -78,6 +82,7 @@
   "knip": {
     "entry": [
       "src/server.ts",
+      "src/app.ts",
       "tests/**/*.test.ts"
     ],
     "project": [

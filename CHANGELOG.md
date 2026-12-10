@@ -4,6 +4,13 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
+## Unreleased
+
+- New: **View in Sentry** thread action in bb's thread menus (header menu,
+  sidebar row menu, right-click menu, and customizable quick actions) opens
+  the thread's conversation in Sentry when `organization` is set and the
+  thread's project is not excluded.
+
 ## 0.2.1
 
 - New: `bb sentry-traces link [thread-id]` prints the address of a thread's
