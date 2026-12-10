@@ -1187,6 +1187,28 @@ export const SUBCOMMANDS: Readonly<Record<string, SubcommandList>> = {
       agent: words("setup"),
     },
   },
+  kimi: {
+    names: words(`
+      acp app doctor export fork import-sessions install-app install-desktop login migrate provider rc server
+      session upgrade vis web
+    `),
+    verbs: {
+      provider: words("add catalog list remove"),
+      server: words("kill rotate-token"),
+      doctor: words("config tui"),
+      web: words("ensure-daemon"),
+    },
+  },
+  // DeepSeek's `dsh` takes a profile name first; only its built-in profiles are listed.
+  dsh: { names: words("plugin tui headless"), verbs: { plugin: words("add") } },
+  "trae-cli": { names: words("run interactive show-config tools") },
+  zcode: {
+    names: words(`
+      tui login logout app-server agent-server plugins plugin hooks skills agent task session server serve
+      node protocol status restart stop update uninstall lite
+    `),
+    verbs: { hooks: words("trust list inspect"), plugins: words("list inspect marketplace") },
+  },
   mcode: {
     names: words("exec login logout mcp plugin provider acp app app-server update init ppt"),
     verbs: {

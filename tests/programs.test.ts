@@ -484,6 +484,11 @@ describe("the subcommands of more programs", () => {
     ["mmx video generate --prompt x", "mmx video generate"],
     ["mcode exec review", "mcode exec review"],
     ["qwen mcp list", "qwen mcp"],
+    ["kimi provider add", "kimi provider add"],
+    ["dsh tui", "dsh tui"],
+    ["dsh my-profile", "dsh other"],
+    ["trae-cli run 'fix it'", "trae-cli run"],
+    ["zcode hooks trust", "zcode hooks trust"],
   ])("reads %s as %s", (command, expected) => {
     expect(subcommand(command)).toBe(expected);
   });

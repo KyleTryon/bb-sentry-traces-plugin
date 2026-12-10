@@ -121,7 +121,7 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "bb", "sentry", "claude", "codex", "gemini", "aider", "cursor-agent", "opencode", "amp", "goose",
     "copilot", "ollama", "llm", "mcp", "qwen", "crush", "cline", "grok", "kiro", "pi",
     "agy", "hermes", "droid", "gt", "q", "kiro-cli",
-    "vibe", "kimi", "dsh", "zcode", "mmx", "mcode", "trae-cli",
+    "vibe", "vibe-acp", "vibe-app-server", "kimi", "dsh", "zcode", "mmx", "mcode", "trae-cli",
   ],
 };
 

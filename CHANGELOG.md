@@ -21,7 +21,8 @@ All notable changes to this plugin are listed here. Versions follow
   …).
 - New programs on the list: more coding agents (`agy`, `hermes`, `droid`,
   `kiro-cli`, `q`, Mistral's `vibe`, Moonshot's `kimi`, DeepSeek's `dsh`,
-  Z.ai's `zcode`, MiniMax's `mmx` and `mcode`, ByteDance's `trae-cli`),
+  Z.ai's `zcode`, MiniMax's `mmx` and `mcode`, ByteDance's `trae-cli`;
+  `kimi`, `dsh`, `zcode`, `trae-cli`, `mmx` and `mcode` with subcommands),
   vendor CLIs (`cf`, `resend`, `circleci`, `bk`, `act`, `gt`, `jira`, `snyk`,
   `datadog-ci`, `neonctl`, `turso`, `pscale`, `shopify`, …), AWS tools
   (`eb`, `ecs-cli`, `rain`, `aws-vault`, `localstack`, `s5cmd`, `q`, …) and Linux and
