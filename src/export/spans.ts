@@ -19,6 +19,7 @@ import {
   traceIdFor,
   type AttributeValue,
   type OtlpSpan,
+  type SpanLink,
 } from "../core/otlp.js";
 import {
   providerSpanId,
@@ -73,13 +74,23 @@ export interface TurnSpanOptions {
   usage: ReadonlyMap<string, TurnUsage>;
   /** What the thread's agent reports of its usage, sent on each turn as `bb.usage.reported`. */
   usageReported?: UsageReported;
+  /** Spans of other threads' traces the turn's spans link to, by turn id. */
+  links?: ReadonlyMap<string, TurnLinks>;
+}
+
+/** What a turn's spans link to: other threads' turns that it started or messaged, or that started or messaged it. */
+export interface TurnLinks {
+  /** On the turn's own `invoke_agent` span. */
+  turn: SpanLink[];
+  /** On a call's `execute_tool` span, by the call's id. */
+  calls: ReadonlyMap<string, SpanLink[]>;
 }
 
 /**
  * A provider's trace holds everything in it. A workflow started outside one
  * gets a trace of its own. Any other turn is its own trace.
  */
-function turnTraceId(
+export function turnTraceId(
   threadId: string,
   turnId: string,
   trace: TraceContext | null,
@@ -88,6 +99,11 @@ function turnTraceId(
   if (trace) return providerTraceId(trace.provider, trace.traceKey);
   if (workflow) return workflowTraceId(workflow.runId);
   return traceIdFor(`thread/${threadId}/turn/${turnId}`);
+}
+
+/** The id of a turn's span: `turn` for its `invoke_agent` span, or a call's id. Any trace the turn is in. */
+export function turnSpanId(threadId: string, turnId: string, key: string): string {
+  return spanIdFor(`thread/${threadId}/turn/${turnId}/${key}`);
 }
 
 const PROVIDER_NAMES: Record<string, string> = {
@@ -343,7 +359,8 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
       : trace
         ? providerSpanId(trace.provider, trace.traceKey, trace.parentKey)
         : null;
-  const id = (key: string) => spanIdFor(`thread/${thread.id}/turn/${turn.id}/${key}`);
+  const id = (key: string) => turnSpanId(thread.id, turn.id, key);
+  const links = options.links?.get(turn.id);
   const rootId = id("turn");
   const turnEnd = turn.end ?? Math.max(now, turn.start);
   const agentName = agentNameFor(thread, trace);
@@ -363,6 +380,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     ...(workflow ? workflowAttributes(workflow, !trace?.pipeline) : {}),
     "gen_ai.conversation.id": thread.id,
     "bb.thread.id": thread.id,
+    // On every span, the chat spans with cost too, so a parent's cost can be
+    // summed with its children's: bb.thread.id:X OR bb.thread.parent_id:X.
+    "bb.thread.parent_id": thread.parentThreadId,
     "bb.project.id": thread.projectId,
     "bb.provider.id": thread.providerId,
     "bb.turn.id": turn.id,
@@ -457,7 +477,6 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "bb.usage.reported": options.usageReported,
         "bb.turn.sender": plainId(turn.sender),
         "bb.turn.running": turn.end === null ? true : undefined,
-        "bb.thread.parent_id": thread.parentThreadId,
         "bb.thread.owner_id": thread.lifecycleOwnerThreadId,
         "bb.thread.source_id": plainId(thread.sourceThreadId),
         "bb.thread.origin_plugin": thread.originPluginId,
@@ -475,6 +494,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         turn.status === "failed"
           ? { message: errorText(turn.error, captureContent) ?? "turn failed" }
           : null,
+      links: links?.turn,
     }),
   );
 
@@ -578,6 +598,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           "bb.span.detail": captureContent && span.detail ? scrub(span.detail, 300) : undefined,
         },
         error,
+        links: isAgent ? null : links?.calls.get(span.id),
       }),
     );
     if (!isAgent) continue;

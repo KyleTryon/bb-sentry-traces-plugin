@@ -488,6 +488,7 @@ export class TraceBuilder {
       status: "running",
       error: null,
       requestSeq: null,
+      requestedAt: null,
       firstSeq: event.seq,
       lastSeq: event.seq,
       spanIds: [],
@@ -530,6 +531,7 @@ export class TraceBuilder {
     turn.initiator = request.initiator;
     turn.source = request.source;
     turn.requestSeq = request.seq;
+    turn.requestedAt = request.at;
     this.touch(turn, request.seq, request.at);
     const previous = [...this.turns.values()]
       .filter((other) => other.index < turn.index && !this.detached.has(other.id))

@@ -60,6 +60,18 @@ from what an agent ran up.
 - **A workflow run links to the thread that started it by attribute only**
   (`bb.workflow.origin_thread_id`). That thread's `bb_workflow_run` tool call
   stays in its own trace.
+- **Threads are linked by time.** bb records no link from the call that
+  spawned or messaged a thread to that thread, so the call is the one
+  running when the thread was created or the message sent. Two calls running
+  then, neither of them a `bb thread` command, can be told apart only by
+  which is shorter. A thread a person created with a parent while the parent
+  was busy links to whatever the parent was running. A message to a thread
+  that is neither a child nor the parent is linked only from the thread that
+  got it. A thread spawned into a provider's trace is linked by where its
+  turn was placed when the link was made.
+- **Spawned turns say `bb.turn.initiator: user`.** bb records a spawn with
+  no sender, even when an agent ran it; the plugin sends what bb records.
+  The turn's `spawned_by` link names the call that ran it.
 - **Tasks are not linked.** bb's Tasks offer no way to find a task from a
   thread. A task key appears only when a trace provider supplies one.
 - **Background work that outlives its turn** is closed at the turn's end and

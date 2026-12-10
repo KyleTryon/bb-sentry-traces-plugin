@@ -180,6 +180,7 @@ export class History {
 type ListArgs = {
   threadId: string;
   afterSeq?: string;
+  beforeSeq?: string;
   limit?: string;
   order?: "asc" | "desc";
   types?: readonly string[];
@@ -187,10 +188,11 @@ type ListArgs = {
 
 /** `bb.sdk.threads.events.list` over in-memory histories, with the same paging. */
 export function eventsList(histories: Record<string, History>) {
-  return async ({ threadId, afterSeq, limit, order, types }: ListArgs) => {
+  return async ({ threadId, afterSeq, beforeSeq, limit, order, types }: ListArgs) => {
     const after = Number(afterSeq ?? 0);
+    const before = beforeSeq === undefined ? Number.POSITIVE_INFINITY : Number(beforeSeq);
     const rows = (histories[threadId]?.events ?? [])
-      .filter((event) => event.seq > after && (!types || types.includes(event.type)))
+      .filter((event) => event.seq > after && event.seq < before && (!types || types.includes(event.type)))
       .map((event) => ({ ...event, id: `evt-${event.seq}`, threadId }));
     if (order === "desc") rows.reverse();
     return rows.slice(0, Number(limit ?? 100));

@@ -183,6 +183,8 @@ export interface Turn {
   activity: Activity[];
   /** The prompt's event. A queued prompt comes before `firstSeq`. */
   requestSeq: number | null;
+  /** When the prompt was sent: what another thread's command that sent it ran around. */
+  requestedAt: number | null;
   /** The stretch of history the turn ran over, from its `turn/started` to its `turn/completed`. */
   firstSeq: number;
   lastSeq: number;

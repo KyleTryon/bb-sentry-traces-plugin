@@ -1510,3 +1510,36 @@ describe("bb's version on the resource", () => {
     }
   });
 });
+
+describe("parent threads and links", () => {
+  it("sends the parent id on every span, and links with only ids and a fixed type, with content off", () => {
+    const history = new History();
+    history.turn();
+    const turn = oneTurn(history, false);
+    const call = turn.spans.find((span) => span.kind === "command");
+    if (!call) throw new Error("no command");
+    const link = { traceId: "a".repeat(32), spanId: "b".repeat(16), attributes: { "bb.link.type": "spawned", "bb.link.thread_id": "thr_child" } };
+    const spans = turnSpans(turn, {
+      thread: { ...THREAD, parentThreadId: "thr_parent" },
+      captureContent: false,
+      now: turn.start + 60_000,
+      trace: null,
+      usage: new Map(),
+      links: new Map([[turn.id, { turn: [], calls: new Map([[call.id, [link]]]) }]]),
+    });
+    for (const span of spans) expect(attr(span, "bb.thread.parent_id"), span.name).toBe("thr_parent");
+    const linked = spans.filter((span) => span.links);
+    expect(linked).toHaveLength(1);
+    expect(linked[0]?.links).toEqual([
+      {
+        traceId: link.traceId,
+        spanId: link.spanId,
+        attributes: [
+          { key: "bb.link.type", value: { stringValue: "spawned" } },
+          { key: "bb.link.thread_id", value: { stringValue: "thr_child" } },
+        ],
+      },
+    ]);
+    for (const secret of Object.values(SECRETS)) expect(wire(spans)).not.toContain(secret);
+  });
+});

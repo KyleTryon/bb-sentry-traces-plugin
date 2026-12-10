@@ -26,6 +26,14 @@ export interface OtlpSpan {
   endTimeUnixNano: string;
   attributes: Attribute[];
   status: { code: number; message?: string };
+  /** Spans of other traces this one is related to, such as the thread that spawned this one. */
+  links?: OtlpLink[];
+}
+
+interface OtlpLink {
+  traceId: string;
+  spanId: string;
+  attributes: Attribute[];
 }
 
 export interface OtlpTraces {
@@ -103,6 +111,14 @@ export interface SpanInput {
   attributes: Record<string, AttributeValue>;
   /** Set for a failed span; the message is optional. */
   error?: { message?: string | null } | null;
+  links?: readonly SpanLink[] | null | undefined;
+}
+
+/** A span of another trace, by its ids, and what it is to this one. */
+export interface SpanLink {
+  traceId: string;
+  spanId: string;
+  attributes: Record<string, AttributeValue>;
 }
 
 /** The operations Sentry was seen to describe on its own. */
@@ -134,6 +150,15 @@ export function span(input: SpanInput): OtlpSpan {
           ...(input.error.message ? { message: wellFormed(head(input.error.message, 500)) } : {}),
         }
       : { code: STATUS_OK },
+    ...(input.links && input.links.length > 0
+      ? {
+          links: input.links.map((link) => ({
+            traceId: link.traceId,
+            spanId: link.spanId,
+            attributes: attributes(link.attributes),
+          })),
+        }
+      : {}),
   };
 }
 
