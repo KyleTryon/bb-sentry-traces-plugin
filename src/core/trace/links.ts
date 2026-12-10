@@ -15,16 +15,17 @@ export interface CallAt {
 }
 
 /**
- * A `bb thread …` command is the call that sent it, then any other `bb`
- * command, then any other call. The program and subcommand come from the
- * same fixed lists as `bb.command.program` and `bb.command.subcommand`, so
- * no command line is read here. A command that writes a prompt file first
- * (`cat > p.md <<EOF … EOF; bb thread spawn …`) is named after `cat`, so a
- * call of any kind still counts when it is the only one running.
+ * A command whose line runs `bb thread …` is the call that sent it, then any
+ * other `bb` command, then any other call. The program, subcommand and chain
+ * come from the same fixed lists as `bb.command.program`,
+ * `bb.command.subcommand` and `bb.command.chain`, so no command line is read
+ * here. A line that writes a prompt file first (`cat > p.md <<EOF … EOF; bb
+ * thread spawn …`) is named after `cat`, but its chain has the spawn.
  */
 function rank(span: Span): number {
-  if (span.subcommand?.startsWith("bb thread ")) return 0;
-  if (span.program?.name === "bb") return 1;
+  const commands = [span.subcommand, ...(span.chain?.split(",") ?? [])];
+  if (commands.some((command) => command?.startsWith("bb thread "))) return 0;
+  if (span.program?.name === "bb" || commands.some((command) => command?.split(" ")[0] === "bb")) return 1;
   return 2;
 }
 

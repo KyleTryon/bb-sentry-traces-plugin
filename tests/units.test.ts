@@ -1542,6 +1542,7 @@ describe("callAt", () => {
     exitCode: null,
     program: { name: "cat", category: "file" },
     subcommand: null,
+    chain: null,
     errorType: null,
     error: null,
     args: null,
@@ -1562,6 +1563,12 @@ describe("callAt", () => {
     // Without a `bb thread` call, another `bb` call, then the shortest of the rest.
     expect(callAt(turns, T + 800)?.span?.id).toBe("other");
     expect(callAt(turns, T + 5_000)?.span?.id).toBe("watch");
+  });
+
+  it("finds `bb thread` in a line that writes the prompt file first", () => {
+    const spawn = call("spawn", 1_000, 3_000, { chain: "cat,bb thread spawn" });
+    const watch = call("watch", 1_500, 2_000, { program: { name: "bb", category: "agent" }, subcommand: "bb status" });
+    expect(callAt([turnWith("t1", 0, 10_000, [spawn, watch])], T + 1_800)?.span?.id).toBe("spawn");
   });
 
   it("takes a call of any program when it is the only one running, as a prompt written by `cat` first", () => {
