@@ -978,7 +978,127 @@ describe("command programs", () => {
     for (const span of spans) {
       const command = attr(span, "bb.span.kind") === "command";
       expect(attr(span, "bb.command.program") !== undefined).toBe(command);
+      if (!command) expect(attr(span, "bb.command.subcommand")).toBeUndefined();
+      if (!command) expect(attr(span, "bb.command.chain")).toBeUndefined();
     }
+  });
+});
+
+describe("command subcommands", () => {
+  /** Each command's `bb.command.subcommand`, and everything sent. */
+  const subcommands = (lines: unknown[], content: boolean, programs?: string) => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    lines.forEach((command, index) => {
+      history.item("turn-1", { type: "commandExecution", id: `c${index}`, command }, 100, { exitCode: 0 });
+    });
+    history.complete("turn-1");
+    const builder = new TraceBuilder({ content, programs: programTable(programs) });
+    builder.apply(history.events);
+    const turn = builder.snapshot(history.now + 1_000)[0];
+    if (!turn) throw new Error("no turn");
+    const spans = spansFor(turn, content).filter((span) => attr(span, "bb.span.kind") === "command");
+    return {
+      values: spans.map((span) => attr(span, "bb.command.subcommand")),
+      chains: spans.map((span) => attr(span, "bb.command.chain")),
+      sent: wire(spans),
+    };
+  };
+
+  it("sends only words from the program's list, and nothing else of the line", () => {
+    const { values, sent } = subcommands(
+      [
+        "cd /Users/secret-user/app && SECRET_KEY=hunter2 git -C /secret/dir commit -m 'secret message'",
+        "gh pr create --title 'secret title' --body secret",
+        "npm run secret-script -- --token hunter2",
+        "npm run test -- secret.test.ts",
+        "pnpm secret-script",
+        "git secret-alias",
+        "gh pr secret-verb",
+        "docker --context secret-ctx compose -f secret.yml up",
+        "kubectl -n secret-ns get secret/hunter2",
+        "make secret-target",
+        "secret-tool build",
+        "ls /secret/dir",
+        "git --version",
+      ],
+      false,
+    );
+    expect(values).toEqual([
+      "git commit",
+      "gh pr create",
+      // A project's own script name is never sent: only `run`.
+      "npm run",
+      "npm run test",
+      "pnpm other",
+      "git other",
+      "gh pr",
+      "docker compose up",
+      "kubectl get",
+      "make other",
+      // No list of subcommands for a program not on the list, nor for `ls`.
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(sent).not.toContain("secret");
+    expect(sent).not.toContain("hunter2");
+  });
+
+  it("with content capture, sends a plain word not on the list", () => {
+    const { values } = subcommands(["npm run secret-script", "git my-alias", "git $(secret)"], true);
+    expect(values).toEqual(["npm run secret-script", "git my-alias", "git other"]);
+  });
+
+  it("reads shell code without sending a condition, a list, a pattern or anything else of the line", () => {
+    const { values, chains, sent } = subcommands(
+      [
+        "if secret-check --token hunter2; then git push; fi",
+        'for f in /Users/secret-user/*.secret; do git add "$f"; done; git commit -m "secret message"',
+        "while read -r secret; do npm run secret-script; done < /secret/list",
+        'case "$SECRET" in secret-pattern) git push;; esac; npm test',
+        '[[ "$SECRET" == hunter2 && -f /secret ]] && cargo build',
+        "secret-fn() { git pull; }; secret-fn",
+        "if secret-tool; then",
+      ],
+      false,
+    );
+    expect(values).toEqual(["git push", "git add", "npm run", "npm test", "cargo build", "git pull", undefined]);
+    expect(chains).toEqual([
+      "git push",
+      "git add,git commit",
+      "npm run",
+      "npm test",
+      "cargo build",
+      // A function the line defines and calls: the call is a program not on the list.
+      "git pull,other",
+      undefined,
+    ]);
+    expect(sent).not.toContain("secret");
+    expect(sent).not.toContain("hunter2");
+  });
+
+  it("sends a chain of only listed words, `other` for the rest", () => {
+    const { chains, sent } = subcommands(
+      [
+        "cd /secret/app && ./secret-build.sh && npm run secret-script && git push origin secret-branch | tee /secret/log",
+        "secret-a && secret-b && secret-c",
+      ],
+      false,
+    );
+    expect(chains).toEqual(["other,npm run,git push", "other"]);
+    expect(sent).not.toContain("secret");
+  });
+
+  it("with content capture, sends plain program names in the chain", () => {
+    const { chains } = subcommands(["./scripts/deploy.sh && git push", "git $(secret) && my-tool"], true);
+    expect(chains).toEqual(["deploy.sh,git push", "git other,my-tool"]);
+  });
+
+  it("sends no subcommand for a program the user added", () => {
+    const { values, sent } = subcommands(["acme-deploy secret-env --x"], false, "acme-deploy");
+    expect(values).toEqual([undefined]);
+    expect(sent).not.toContain("secret");
   });
 });
 

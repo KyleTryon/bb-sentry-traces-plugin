@@ -3,7 +3,8 @@
  * fixed list of well-known programs (plus the ones a user adds in settings)
  * and its category, or `other`. Pure: no bb, no I/O.
  */
-import { basename, isSetup, isShellCode, simpleCommands } from "./shell.js";
+import { basename, isSetup, isShellCode, runCommands, simpleCommands } from "./shell.js";
+import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "./subcommands.js";
 import { scrubSecrets } from "../scrub/secrets.js";
 
 /** The name and category sent for a program not on the list, and for no program at all. */
@@ -16,16 +17,17 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
   vcs: ["git", "gh", "glab", "jj", "hg", "svn", "git-lfs", "tig", "lazygit", "sl", "fossil", "bzr", "repo"],
   package: [
     "npm", "pnpm", "yarn", "bun", "npx", "bunx", "pnpx", "corepack", "volta", "nvm", "fnm",
-    "pip", "pip3", "pipx", "uv", "uvx", "poetry", "pipenv", "pdm", "hatch", "conda", "mamba", "micromamba",
+    "pip", "pipx", "uv", "uvx", "poetry", "pipenv", "pdm", "hatch", "conda", "mamba", "micromamba",
     "cargo", "rustup", "go", "gem", "bundle", "bundler", "rbenv", "rvm", "composer", "pecl",
     "brew", "port", "apt", "apt-get", "apt-cache", "dpkg", "dnf", "yum", "rpm", "apk", "pacman", "yay",
     "zypper", "snap", "flatpak", "nix", "nix-env", "nix-shell", "choco", "scoop", "winget",
     "mvn", "mvnw", "gradle", "gradlew", "sbt", "lein", "dotnet", "nuget", "pod", "carthage",
     "mix", "hex", "rebar3", "opam", "cabal", "stack", "ghcup", "luarocks", "cpan", "cpanm",
     "conan", "vcpkg", "asdf", "mise", "pkgx", "jbang", "sdk", "dart", "pub", "flutter",
+    "nuxi",
   ],
   runtime: [
-    "node", "python", "python3", "py", "ipython", "ruby", "irb", "php", "perl", "java", "kotlin",
+    "node", "python", "py", "ipython", "ruby", "irb", "php", "perl", "java", "kotlin",
     "scala", "groovy", "clojure", "elixir", "iex", "erl", "lua", "luajit", "rscript", "julia",
     "deno", "tsx", "ts-node", "swift", "dotnet-script", "ghc", "ghci", "runghc", "ocaml",
     "racket", "guile", "sbcl", "zig", "nim", "crystal", "wasmtime", "wasmer",
@@ -69,6 +71,7 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "file", "xxd", "hexdump", "od", "strings", "realpath", "readlink", "dirname", "basename", "mktemp",
     "split", "paste", "join", "column", "nl", "fold", "fmt", "rev", "tac", "tee", "truncate", "shasum",
     "sha256sum", "sha1sum", "md5", "md5sum", "base64", "iconv", "dos2unix", "exa", "eza", "lsd",
+    "sha512sum", "b2sum", "cksum", "shuf", "numfmt", "envsubst", "gpg", "age", "lz4", "cpio", "unrar", "rename",
     "pbcopy", "pbpaste", "ditto", "install", "shred", "sqlite3", "csvlook", "mlr", "xsv", "qsv",
     "pandoc", "convert", "magick", "ffmpeg", "ffprobe", "sips", "pdftotext", "plutil", "vim", "nvim",
     "nano", "code", "cursor", "zed", "subl",
@@ -88,6 +91,12 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "gcloud", "gsutil", "bq", "az", "azd", "func", "doctl", "flyctl", "fly", "vercel", "netlify",
     "wrangler", "heroku", "railway", "render", "firebase", "supabase", "amplify", "serverless", "sls",
     "oci", "ibmcloud", "linode-cli", "hcloud", "scw", "stripe", "sentry-cli", "op", "doppler", "sops",
+    "limactl", "circleci", "bk", "buildkite-agent", "act", "jira", "snyk", "datadog-ci", "neonctl", "turso",
+    "pscale", "shopify", "twilio", "codecov", "sonar-scanner", "infisical", "tsh",
+    "cf", "cloudflare", "resend", "eb", "ecs-cli", "rain", "cfn", "cfn-lint", "cfn-guard", "chalice",
+    "aws-vault", "saml2aws", "aws-sso-util", "granted", "assume", "awslocal", "localstack", "cdklocal",
+    "samlocal", "tflocal", "aws-iam-authenticator", "session-manager-plugin", "s5cmd", "awslogs", "aws-nuke",
+    "cdk8s", "aws-shell", "lightsailctl",
   ],
   system: [
     "ps", "top", "htop", "btop", "kill", "killall", "pkill", "pgrep", "lsof", "env", "printenv", "which",
@@ -100,11 +109,19 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "false", "test", "exit", "exec", "stdbuf", "dotenv", "cd", "pwd", "pushd", "popd", "export", "unset", "set", "source",
     "read", "seq", "yes", "expr", "bc", "dc", "tput", "stty", "say", "afplay", "mdls", "xattr",
     "security", "spctl", "csrutil", "scutil", "networksetup", "powershell", "pwsh", "cmd", "wsl",
+    "dd", "nmcli", "ufw", "iptables", "nft", "hostnamectl", "timedatectl", "loginctl", "resolvectl", "udevadm",
+    "busctl", "strace", "ltrace", "dtruss", "gdb", "lldb", "valgrind", "perf", "nm", "objdump", "otool", "readelf",
+    "ldd", "lsblk", "fdisk", "parted", "blkid", "mkfs", "lscpu", "nproc", "vmstat", "iostat", "iotop", "pidof",
+    "pstree", "getent", "useradd", "usermod", "userdel", "groupadd", "passwd", "visudo", "chroot", "shutdown",
+    "reboot", "modprobe", "lsmod", "ionice", "taskset", "chattr", "lsattr", "setfacl", "getfacl", "fallocate",
+    "update-alternatives", "ldconfig", "lsb_release", "man", "tldr", "entr", "fswatch", "inotifywait",
   ],
   shell: ["bash", "sh", "zsh", "dash", "ksh", "fish", "nu", "elvish", "xonsh", "tcsh", "csh"],
   agent: [
     "bb", "sentry", "claude", "codex", "gemini", "aider", "cursor-agent", "opencode", "amp", "goose",
     "copilot", "ollama", "llm", "mcp", "qwen", "crush", "cline", "grok", "kiro", "pi",
+    "agy", "hermes", "droid", "gt", "q", "kiro-cli",
+    "vibe", "vibe-acp", "vibe-app-server", "kimi", "dsh", "zcode", "mmx", "mcode", "trae-cli",
   ],
 };
 
@@ -193,6 +210,7 @@ const COMMON_SCRIPT_NAMES = new Set([
   "coverage", "standard", "render", "exit", "exec", "env", "source", "export", "echo", "true", "false",
   "date", "id", "reset", "clear", "history", "alias", "at", "patch", "diff", "stat", "tree", "touch",
   "next", "just", "make", "stack", "mix", "repo", "sdk", "parallel", "screen", "say", "yes", "seq",
+  "rename", "perf", "man", "act", "age",
 ]);
 
 /**
@@ -256,7 +274,6 @@ const SUBCOMMAND_WRAPPERS: Readonly<Record<string, readonly string[]>> = {
   mise: ["exec", "x"],
   op: ["run"],
   python: ["-m"],
-  python3: ["-m"],
   py: ["-m"],
 };
 const SKIPPED_WORD = /^(?:-|[A-Za-z_][A-Za-z0-9_]*=|\d+(?:\.\d+)?[smhd]?$)/;
@@ -293,7 +310,6 @@ const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   conda: ["-n", "--name", "-p", "--prefix", "--cwd"],
   op: ["--env-file", "--account"],
   python: ["-W", "-X"],
-  python3: ["-W", "-X"],
   py: ["-W", "-X"],
 };
 
@@ -303,7 +319,7 @@ const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
  * end of the words. A `--` ends the options.
  */
 function pastOptions(words: readonly string[], from: number, program: string, skipped: RegExp): number {
-  const valued = VALUE_OPTIONS[program] ?? [];
+  const valued = [...(VALUE_OPTIONS[program] ?? []), ...(GLOBAL_OPTIONS[program] ?? [])];
   let at = from;
   while (at < words.length) {
     const word = words[at] ?? "";
@@ -342,6 +358,17 @@ function innerProgram(words: readonly string[], at: number, table: ProgramTable)
   return lookup(words[next] ?? "", table) ? next : null;
 }
 
+/** Where the program a simple command runs is among its words, past the wrappers that run it. */
+function programAt(words: readonly string[], table: ProgramTable): number {
+  let at = 0;
+  for (let depth = 0; depth < 4; depth++) {
+    const inner = innerProgram(words, at, table);
+    if (inner === null) break;
+    at = inner;
+  }
+  return at;
+}
+
 /**
  * Which program a simple command runs, looking through wrappers such as
  * `sudo`, `npx` or `uv run` to the program they run when that one is on the
@@ -349,13 +376,7 @@ function innerProgram(words: readonly string[], at: number, table: ProgramTable)
  * plain basename is.
  */
 function programOfWords(words: readonly string[], content: boolean, table: ProgramTable): CommandProgram {
-  let at = 0;
-  for (let depth = 0; depth < 4; depth++) {
-    const inner = innerProgram(words, at, table);
-    if (inner === null) break;
-    at = inner;
-  }
-  const word = words[at] ?? "";
+  const word = words[programAt(words, table)] ?? "";
   const known = lookup(word, table);
   if (known) return known;
   if (!content) return UNKNOWN;
@@ -364,8 +385,20 @@ function programOfWords(words: readonly string[], content: boolean, table: Progr
   return PROGRAM_NAME.test(name) && scrubSecrets(name) === name ? { name, category: OTHER } : UNKNOWN;
 }
 
-/** Commands that often only print a label before the command that matters: `echo "== tests =="; npm test`. */
-const LABELS = new Set(["echo", "printf"]);
+/**
+ * Commands that often only print a label or wait before the command that
+ * matters: `echo "== tests =="; npm test`, `sleep 30 && gh run view`,
+ * `npm run dev & sleep 5 && curl …` keeps `npm`.
+ */
+const LABELS = new Set(["echo", "printf", "sleep", "wait"]);
+/** Labels that only print, left out of a chain. */
+const LABELS_PRINTED = new Set(["echo", "printf"]);
+
+/** A command that is only a label, or a wrapper left with nothing to run, as `time` in `time (make test)`. */
+function isLabel(words: readonly string[]): boolean {
+  const [first = ""] = words;
+  return LABELS.has(first) || (words.length === 1 && PREFIX_WRAPPERS.has(first));
+}
 
 /**
  * The program a command line ran and its category: the first simple command
@@ -375,14 +408,30 @@ const LABELS = new Set(["echo", "printf"]);
  * command is kept.
  */
 export function commandProgram(command: string, content: boolean, table: ProgramTable): CommandProgram {
-  const commands = simpleCommands(command);
+  return readCommand(command, content, table).program;
+}
+
+/** A test of a condition, `[ -f x ]`, `[[ -n $x ]]`: what the line checks, never what it does. */
+const CONDITIONS = new Set(["[", "[[", "test"]);
+
+/** Whether a command is only a label, a wait or a condition before the one that matters. */
+function isAside(words: readonly string[]): boolean {
+  return isLabel(words) || CONDITIONS.has(words[0] ?? "");
+}
+
+/** Whether a command can be the one a line is about: not shell code, not a stray option. */
+function isCommand(words: readonly string[]): boolean {
+  const [first = ""] = words;
+  return first !== "" && !first.startsWith("-") && !isShellCode(first);
+}
+
+/** The simple command that matters among a line's commands, or null for shell code and an empty line. */
+function mainOf(commands: readonly string[][]): readonly string[] | null {
   const main =
-    commands.find((words) => !isSetup(words) && !LABELS.has(words[0] ?? "")) ??
+    commands.find((words) => !isSetup(words) && !isAside(words)) ??
     commands.find((words) => !isSetup(words)) ??
     commands[0];
-  const first = main?.[0];
-  if (!main || !first || first.startsWith("-") || isShellCode(first)) return UNKNOWN;
-  return programOfWords(main, content, table);
+  return main && isCommand(main) ? main : null;
 }
 
 /**
@@ -407,4 +456,115 @@ export function exitOneIsAnswer(command: string, table: ProgramTable): boolean {
   if (!last) return false;
   if (TEST_BRACKETS.has(last[0] ?? "")) return true;
   return ANSWERS_WITH_ONE.has(programOfWords(last, false, table).name);
+}
+
+/** Before the subcommand: an option, a `+toolchain` (`cargo +nightly build`), a plain number (`make -j 8`). */
+const BEFORE_SUBCOMMAND = /^(?:[-+]|\d+$)/;
+/** A word sent as it is with content capture: no path, no spaces, not long. */
+const PLAIN_WORD = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+
+/**
+ * A word as sent with content capture: the word itself when it is plain and
+ * not shaped like a secret, else `other`.
+ */
+function contentWord(word: string): string {
+  return PLAIN_WORD.test(word) && scrubSecrets(word) === word ? word : OTHER;
+}
+
+/**
+ * What a simple command asked its program to do, as `program subcommand`:
+ * `git commit`, `npm install`, `gh pr create`, `npm run test`, `docker compose
+ * up`. Read past the program's global options (`git -C dir`, `docker
+ * --context x`) and through the same wrappers as its program.
+ *
+ * Without content capture, only a subcommand on the program's list is sent;
+ * any other is `program other`, and a second word not on its subcommand's
+ * list is left off (`npm run` for a script of the project's own, `gh pr` for
+ * an unknown verb). With content capture, a plain word is sent as it is.
+ * Null for a program with no list of subcommands, and for a command that
+ * gives its program no subcommand (`git --version`).
+ */
+function subcommandOfWords(words: readonly string[], content: boolean, table: ProgramTable): string | null {
+  const at = programAt(words, table);
+  const program = lookup(words[at] ?? "", table)?.name;
+  const list = program ? SUBCOMMANDS[program] : undefined;
+  if (!program || !list) return null;
+  const subAt = pastOptions(words, at + 1, program, BEFORE_SUBCOMMAND);
+  const word = words[subAt];
+  if (word === undefined) return null;
+  const sub = list.aliases?.[word] ?? word;
+  const listed = list.names.includes(sub) || (list.scripts === true && SCRIPT_NAMES.includes(sub));
+  if (!listed) return `${program} ${content ? contentWord(word) : OTHER}`;
+  const verbs = list.verbs?.[sub];
+  if (!verbs) return `${program} ${sub}`;
+  const verb = words[pastOptions(words, subAt + 1, `${program} ${sub}`, OPTION)];
+  if (verb !== undefined && verbs.includes(verb)) return `${program} ${sub} ${verb}`;
+  if (verb !== undefined && content && contentWord(verb) !== OTHER) return `${program} ${sub} ${verb}`;
+  return `${program} ${sub}`;
+}
+
+/** At most this many entries in a chain, and this many characters: a line of fifty commands is not a dashboard group. */
+const MAX_CHAIN_ENTRIES = 10;
+const MAX_CHAIN_LENGTH = 200;
+/** The last entry of a chain that was cut. */
+const CHAIN_MORE = "…";
+/** Commands looked at for a chain: past this many, a line of repeats is not read to its end. */
+const MAX_CHAIN_SCAN = 1_000;
+
+/**
+ * Every command a line runs, in order, each as its subcommand or, for a
+ * program without one, its name: `git add,git commit,git push`,
+ * `git diff,head`. Setup (`cd`, `export`, `cat > file`), printed labels and
+ * conditions are left out; a wait (`sleep`) stays, as it is time the line
+ * spent. A repeat of an earlier entry is left out, so the same chain reads
+ * the same however often a step runs. Cut after ten entries or 200
+ * characters, with a last `…`. Null when no command is left.
+ */
+function chainOf(commands: readonly string[][], content: boolean, table: ProgramTable): string | null {
+  const entries: string[] = [];
+  let length = 0;
+  for (const words of commands.slice(0, MAX_CHAIN_SCAN)) {
+    if (!isCommand(words) || isSetup(words) || CONDITIONS.has(words[0] ?? "") || LABELS_PRINTED.has(words[0] ?? "")) {
+      continue;
+    }
+    if (words.length === 1 && PREFIX_WRAPPERS.has(words[0] ?? "")) continue;
+    const entry = subcommandOfWords(words, content, table) ?? programOfWords(words, content, table).name;
+    if (entries.includes(entry)) continue;
+    if (entries.length === MAX_CHAIN_ENTRIES || length + entry.length + 1 > MAX_CHAIN_LENGTH) {
+      entries.push(CHAIN_MORE);
+      break;
+    }
+    entries.push(entry);
+    length += entry.length + 1;
+  }
+  return entries.length > 0 ? entries.join(",") : null;
+}
+
+/** What is sent of a command line: its program, its subcommand, and the chain of all it runs. */
+export interface CommandReading {
+  program: CommandProgram;
+  subcommand: string | null;
+  chain: string | null;
+}
+
+/**
+ * Reads a command line once for everything sent of it. The program and the
+ * subcommand are the command that matters: the first past `cd x &&`,
+ * `VAR=value`, a printed label, a wait, a condition and the shell code
+ * around it (`if …; then git pull; fi` is `git pull`). `other` and no
+ * subcommand for a line that runs nothing else.
+ */
+export function readCommand(command: string, content: boolean, table: ProgramTable): CommandReading {
+  const commands = runCommands(command);
+  const main = mainOf(commands);
+  return {
+    program: main ? programOfWords(main, content, table) : UNKNOWN,
+    subcommand: main ? subcommandOfWords(main, content, table) : null,
+    chain: chainOf(commands, content, table),
+  };
+}
+
+/** The subcommand of a command line's command that matters; see `readCommand`. */
+export function commandSubcommand(command: string, content: boolean, table: ProgramTable): string | null {
+  return readCommand(command, content, table).subcommand;
 }

@@ -1325,6 +1325,8 @@ describe("turn dimensions and rollups", () => {
     callEnd: null,
     exitCode: null,
     program: null,
+    subcommand: null,
+    chain: null,
     errorType: null,
     error: null,
     args: null,

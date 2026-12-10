@@ -10,6 +10,49 @@ All notable changes to this plugin are listed here. Versions follow
   sidebar row menu, right-click menu, and customizable quick actions) opens
   the thread's conversation in Sentry when `organization` is set and the
   thread's project is not excluded.
+- New on command spans: `bb.command.subcommand` says what a command asked
+  its program to do, such as `git commit`, `npm install`, `npm run test`,
+  `gh pr create` or `docker compose up`, so a dashboard can tell commits
+  from status checks and tests from installs. Without content capture only
+  words from fixed lists per program are sent; anything else is
+  `<program> other`, and a project's own script names are never sent. See
+  [Command subcommands](docs/attributes.md#command-subcommands). About 260
+  programs have a list, across version control, package managers, build
+  tools, clouds and AWS tools (`aws` with about 250 services, `sam`, `eb`,
+  `copilot`, `aws-vault`, `localstack`, …), hosting and vendor CLIs
+  (`cf`, `render`, `resend`, `sentry`, `circleci`, `glab`, `supabase`, …)
+  and coding agents (`claude`, `codex`, `opencode`, `agy`, `cursor-agent`,
+  …).
+- New programs on the list: more coding agents (`agy`, `hermes`, `droid`,
+  `kiro-cli`, `q`, Mistral's `vibe`, Moonshot's `kimi`, DeepSeek's `dsh`,
+  Z.ai's `zcode`, MiniMax's `mmx` and `mcode`, ByteDance's `trae-cli`;
+  `kimi`, `dsh`, `zcode`, `trae-cli`, `mmx` and `mcode` with subcommands),
+  vendor CLIs (`cf`, `resend`, `circleci`, `bk`, `act`, `gt`, `jira`, `snyk`,
+  `datadog-ci`, `neonctl`, `turso`, `pscale`, `shopify`, …), AWS tools
+  (`eb`, `ecs-cli`, `rain`, `aws-vault`, `localstack`, `s5cmd`, `q`, …) and Linux and
+  macOS system tools (`dd`, `nmcli`, `ufw`, `strace`, `gdb`, `lsblk`, …).
+  These were `other` before.
+- New on command spans: `bb.command.chain` lists every command of a line
+  in order, each as its subcommand or program, such as
+  `git add,git commit,git push`, without repeats and cut after 10 entries
+  or 200 characters. See
+  [Command chains](docs/attributes.md#command-chains).
+- Changed: shell code is read through to the commands it runs, so
+  `if [ -f x ]; then git pull; fi` reports `git` and
+  `for f in *; do git add "$f"; done` reports `git`, where both were
+  `other`. Conditions, `for` lists and `case` arms are never read for a
+  program, and a test (`[ … ]`, `[[ … ]]`, `test`) before the command is
+  skipped. With content capture, such a command's span is also named after
+  that program, not `shell`.
+- Changed: a `sleep` or `wait` before the command that matters is skipped
+  like a printed label, so `sleep 30 && gh run view` reports `gh`, not
+  `sleep`. A subshell's closing parenthesis no longer sticks to the word
+  before it, so `(cd web && npm ci)` reads as `npm ci`, and `time (make
+  test)` reports `make`.
+- Changed: `python3` and `pip3` now report as `bb.command.program`
+  `python` and `pip`, like other versioned names. Dashboards that group or
+  filter by `python3` or `pip3` see those commands under `python` and `pip`
+  from this version on.
 
 ## 0.2.1
 

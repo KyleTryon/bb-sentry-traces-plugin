@@ -134,6 +134,8 @@ identifier is sent as `tool`.
 | `bb.span.kind`, `bb.span.status` | What the call was (`command`, `tool`, `read`, `edit`, `search`, …) and how it ended. |
 | `process.exit.code` | A command's exit code. |
 | `bb.command.program`, `bb.command.category` | For a command, the program it ran. See [Command programs](#command-programs). |
+| `bb.command.subcommand` | For a command, what it asked its program to do, such as `git commit`. See [Command subcommands](#command-subcommands). |
+| `bb.command.chain` | For a command, every command its line runs, in order, such as `git add,git commit,git push`. See [Command chains](#command-chains). |
 | `bb.span.running` | `true` on background work still running when its turn ended, closed at the turn's end. |
 
 ### Command programs
@@ -146,7 +148,7 @@ or failing, command spans also carry `bb.command.program` and
 | --- | --- |
 | `vcs` | `git`, `gh`, `glab`, `jj`, `hg`, `svn` |
 | `package` | `npm`, `pnpm`, `yarn`, `bun`, `npx`, `pip`, `uv`, `poetry`, `cargo`, `go`, `gem`, `brew`, `apt-get`, `mvn`, `gradle`, `dotnet` |
-| `runtime` | `node`, `python3`, `ruby`, `php`, `perl`, `java`, `deno`, `tsx` |
+| `runtime` | `node`, `python`, `ruby`, `php`, `perl`, `java`, `deno`, `tsx` |
 | `build` | `make`, `cmake`, `bazel`, `tsc`, `vite`, `webpack`, `esbuild`, `turbo`, `xcodebuild`, `gcc`, `clang`, `rustc` |
 | `test` | `jest`, `vitest`, `pytest`, `mocha`, `playwright`, `cypress`, `rspec`, `phpunit` |
 | `lint` | `eslint`, `prettier`, `biome`, `ruff`, `black`, `mypy`, `pyright`, `shellcheck`, `knip` |
@@ -156,22 +158,135 @@ or failing, command spans also carry `bb.command.program` and
 | `cloud` | `docker`, `podman`, `kubectl`, `helm`, `terraform`, `aws`, `gcloud`, `az`, `vercel`, `wrangler` |
 | `system` | `ps`, `kill`, `env`, `which`, `echo`, `sleep`, `open`, `osascript`, `launchctl`, `sudo` |
 | `shell` | `bash`, `sh`, `zsh`, `fish` |
-| `agent` | `bb`, `sentry`, `claude`, `codex` |
+| `agent` | `bb`, `sentry`, `claude`, `codex`, `gemini`, `grok`, `vibe`, `kiro-cli`, `qwen`, `kimi`, `dsh`, `mcode`, `opencode`, `agy`, `cursor-agent`, `droid` |
 
 The full list is in
 [src/core/trace/programs.ts](../src/core/trace/programs.ts). The program is
 the first command that matters on the line, past `cd dir &&`, `VAR=value`,
-a printed label and the shell a provider wrapped it in. A wrapper such as
+a printed label, a `sleep` or `wait`, and the shell a provider wrapped it
+in. Every simple command of a line counts, whether `&&`, `||`, `;`, `|`, a
+background `&` or a subshell's parentheses separate them:
+`npm run dev & sleep 5 && curl …` is `npm`, `sleep 30 && gh run view` is
+`gh`, and `(cd web && npm ci) && npm test` is `npm`. A test (`[ -f x ]`,
+`[[ … ]]`, `test`) is skipped like a label.
+
+Shell code is read through to the commands it runs:
+`if [ -f x ]; then git pull; fi` is `git`, and
+`for f in *; do git add "$f"; done` is `git`, as are a `while`, `until`
+or `select` body, an `else` branch, and the body of a function the line
+defines (`deploy() { git push; }`). A condition (`if git diff --quiet`,
+`while read -r f`) and a `for` list are never read for a program: they say
+when the line runs something, and a list may hold paths. Everything between
+`case` and `esac` is left out, as a pattern such as `git)` reads like a
+command. A construct that never closes (`if git pull` alone) leaves out the
+rest of the line, so such a line is `other`. A wrapper such as
 `npx`, `pnpm exec`, `uv run`, `python -m`, `sudo`, `env` or `timeout` is
 looked through to the program it runs when that one is on the list. Paths
 and Windows extensions are dropped, and a versioned name such as
-`python3.12` reports as `python`.
+`python3`, `python3.12` or `pip3` reports as `python` or `pip`.
 
 With content capture off, only a name on the list (or in the
 `commandPrograms` setting) is sent; any other program, a script path such as
 `./deploy.sh`, and a shell loop are `other`. Nothing else of the command line
 is kept. With content capture on, a program not on the list is sent by its
 file name when that is a plain identifier, with category `other`.
+
+### Command subcommands
+
+The program alone does not tell a commit from a status check, or tests from
+an install. For programs with well-known subcommands, command spans also
+carry `bb.command.subcommand`: the program and its subcommand, such as
+`git commit`, `npm install`, `cargo test` or `docker run`, and for a few
+subcommands that group others, a third word, such as `gh pr create`,
+`git stash pop`, `docker compose up`, `go mod tidy` or `kubectl rollout
+restart`. The value starts with the program so that grouping by it alone
+reads well: `run` means different things to `npm`, `cargo`, `docker` and
+`gh`.
+
+About 260 programs have a list. For example:
+
+| Kind | Programs | Values, for example |
+| --- | --- | --- |
+| Version control | `git`, `gh`, `glab`, `jj`, `hg`, `svn`, `sl`, `gt`, `git-lfs` | `git commit`, `git stash pop`, `gh pr create`, `gh run watch`, `glab mr create`, `jj git push`, `gt submit` |
+| JavaScript | `npm`, `pnpm`, `yarn`, `bun`, `deno`, `corepack`, `volta`, `nvm`, `fnm` | `npm install`, `npm run test`, `pnpm lint`, `deno task dev`, `nvm use` |
+| Python, Ruby, PHP | `pip`, `pipx`, `uv`, `poetry`, `pdm`, `hatch`, `conda`, `gem`, `bundle`, `composer`, `rails`, `django-admin` | `pip install`, `uv pip install`, `poetry add`, `bundle exec`, `rails generate` |
+| Compiled languages | `cargo`, `rustup`, `go`, `dotnet`, `mvn`, `gradle`, `gradlew`, `sbt`, `swift`, `mix`, `cabal`, `stack`, `dart`, `flutter` | `cargo clippy`, `go mod tidy`, `dotnet add package`, `mvn clean`, `gradlew assembleDebug`, `flutter build apk` |
+| Build and frameworks | `make`, `just`, `task`, `bazel`, `turbo`, `nx`, `ng`, `next`, `vite`, `astro`, `expo`, `prisma`, `xcrun` | `make test`, `turbo run build`, `next build`, `prisma migrate dev`, `xcrun simctl boot` |
+| Tests and linters | `vitest`, `playwright`, `cypress`, `ruff`, `biome`, `golangci-lint`, `pre-commit`, `semgrep`, `trivy`, `snyk` | `playwright test`, `ruff check`, `pre-commit run`, `snyk test` |
+| Containers and clusters | `docker`, `podman`, `nerdctl`, `kubectl`, `helm`, `kind`, `minikube`, `k3d`, `argocd`, `skaffold` | `docker compose up`, `kubectl rollout restart`, `helm repo update`, `kind create cluster` |
+| Cloud and infrastructure | `aws`, `gcloud`, `az`, `terraform`, `tofu`, `pulumi`, `vault` | `aws s3 cp`, `aws sts get-caller-identity`, `gcloud run deploy`, `az aks get-credentials`, `terraform plan` |
+| AWS tools | `aws` (about 250 services), `awslocal`, `sam`, `cdk`, `eb`, `copilot`, `amplify`, `eksctl`, `ecs-cli`, `rain`, `cfn-guard`, `chalice`, `aws-vault`, `saml2aws`, `granted`, `localstack`, `s5cmd`, `q` | `aws bedrock-runtime converse`, `sam deploy`, `eb deploy`, `copilot svc deploy`, `aws-vault exec` |
+| Hosting and vendor CLIs | `cf` (Cloudflare and Cloud Foundry), `render`, `resend`, `vercel`, `netlify`, `wrangler`, `fly`, `heroku`, `firebase`, `supabase`, `sentry`, `sentry-cli`, `circleci`, `bk`, `stripe`, `op`, `jira`, `datadog-ci`, `neonctl`, `turso`, `shopify` | `cf workers deployments`, `render deploys create`, `resend emails send`, `supabase db push`, `sentry issue view`, `sentry-cli sourcemaps upload`, `circleci config validate` |
+| Coding agents | `bb`, `claude`, `codex`, `gemini`, `qwen`, `mmx`, `mcode`, `opencode`, `agy`, `cursor-agent`, `copilot`, `droid`, `grok`, `goose`, `ollama` | `bb thread tell`, `claude mcp add`, `codex exec`, `opencode run`, `ollama pull` |
+| System | `brew`, `apt`, `apt-get`, `dnf`, `apk`, `systemctl`, `launchctl`, `ip`, `nmcli`, `ufw`, `tmux`, `security` | `brew install`, `apt-get install`, `systemctl restart`, `ip address`, `tmux new-session` |
+
+Common Unix commands such as `ls`, `grep`, `sed`, `cat`, `find` or `dd` have
+no subcommands: the word after them is a path, a pattern or an option, so
+they carry `bb.command.program` (category `file`, `search` or `system`) and
+no `bb.command.subcommand`.
+
+Common script and target names are `test`, `build`, `lint`, `dev`, `check`,
+`typecheck`, `format`, `start`, `clean`, `e2e`, `coverage`, `deploy` and a
+few more. Aliases report as the subcommand they stand for: `npm i` is
+`npm install`, `cargo t` is `cargo test`. The full lists are in
+[src/core/trace/subcommands.ts](../src/core/trace/subcommands.ts).
+
+The subcommand is read from the same command as the program, through the
+same wrappers (`sudo`, `timeout`, `python -m pip`, a shell a provider
+wrapped it in), and past the program's global options: `git -C dir -c k=v
+commit` is `git commit`, `docker --context x compose -f f.yml up` is
+`docker compose up`, `cargo +nightly build` is `cargo build`.
+
+With content capture off, only words from these fixed lists are sent:
+
+- A subcommand not on the program's list is `<program> other`, such as
+  `git other` for a git alias, or `pnpm other` for a script run by its name.
+- A second word not on its subcommand's list is left off: `npm run
+  my-script` is `npm run`, and `gh pr frobnicate` is `gh pr`. A project's
+  own script or target name is never sent.
+- A program without a list (`ls`, `python`, a program added in the
+  `commandPrograms` setting), a line that gives no subcommand
+  (`git --version`) and a line that runs only shell code send no
+  `bb.command.subcommand`.
+
+With content capture on, a word not on a list is sent as it is when it is a
+plain word without a path that is not shaped like a secret, such as
+`npm run test:unit`. The `commandPrograms` setting adds programs, not
+subcommands.
+
+### Command chains
+
+`bb.command.subcommand` is the one command that matters on a line. To see
+everything a chained line does, command spans also carry
+`bb.command.chain`: each command of the line, in order, as its
+`bb.command.subcommand` value or, for a program without subcommands, its
+`bb.command.program` value, joined by commas.
+
+| Command line | `bb.command.chain` |
+| --- | --- |
+| `git add -A && git commit -m "…" && git push` | `git add,git commit,git push` |
+| `cd app && npm ci && npm test` | `npm ci,npm test` |
+| `git diff \| head -50` | `git diff,head` |
+| `npm run dev & sleep 5 && curl localhost:3000` | `npm run dev,sleep,curl` |
+| `for f in *; do git add "$f"; done; git commit -m x` | `git add,git commit` |
+| `./deploy.sh && git push` | `other,git push` |
+
+- It holds the same words as the other two attributes, under the same rules
+  with and without content capture: nothing else of the line.
+- Setup (`cd`, `export`, `mkdir`, `cat > file`, `tee`), printed labels
+  (`echo`, `printf`) and tests (`[ … ]`, `test`) are left out. A wait
+  (`sleep`, `wait`) stays: it is time the line spent. Conditions, `for`
+  lists and `case` arms are left out as for the program.
+- A command that repeats an earlier entry is left out, so a step that runs
+  in a loop or twice on a line shows once, and the same steps group the same
+  way however often they run. The order is the order of first appearance.
+- It stops after 10 entries or 200 characters with a last `…` entry, and
+  looks at the first 1,000 commands of a line.
+- A line with nothing left (`cd /tmp`, `echo hi`) sends no
+  `bb.command.chain`.
+
+To find every line that pushed, filter on `bb.command.chain` containing
+`git push`; to group by what lines do as a whole, group by it.
 
 ## Subagents
 

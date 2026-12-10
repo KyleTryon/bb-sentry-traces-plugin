@@ -9,7 +9,7 @@
  * Charpentier. See THIRD_PARTY_NOTICES.md; the changes are listed in
  * `builder.ts`.
  */
-import { commandProgram, type CommandProgram, type ProgramTable } from "./programs.js";
+import { readCommand, type CommandProgram, type ProgramTable } from "./programs.js";
 import { basename, programOf, unwrapCommand } from "./shell.js";
 import { MAX_ARGS, MAX_ERROR, type Span, type SpanKind } from "./types.js";
 import { scrub, scrubLine } from "../scrub/cut.js";
@@ -59,6 +59,8 @@ interface Description {
   args: string | null;
   agent: string | null;
   program: CommandProgram | null;
+  subcommand: string | null;
+  chain: string | null;
 }
 
 /** The fallback name of a subagent whose kind is unknown. */
@@ -132,12 +134,14 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
     args: null,
     agent: null,
     program: null,
+    subcommand: null,
+    chain: null,
   });
   switch (item['type']) {
     case "commandExecution": {
       const command = unwrapCommand(item['command']);
-      // Only the vetted program name is kept of the command without content.
-      const base = { ...plain("command", "shell"), program: commandProgram(command, content, programs) };
+      // Only the vetted program name and subcommand are kept of the command without content.
+      const base = { ...plain("command", "shell"), ...readCommand(command, content, programs) };
       if (!content) return base;
       return {
         ...base,
