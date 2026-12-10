@@ -161,6 +161,65 @@ export function simpleCommands(command: string): string[][] {
     .filter((words) => words.length > 0);
 }
 
+/** Keywords that open a condition or a word list, and the keyword that ends it: `if … then`, `for … do`. */
+const OPENING: Readonly<Record<string, string>> = {
+  if: "then", elif: "then", while: "do", until: "do", for: "do", select: "do",
+};
+/** Keywords before a command that runs: `then git pull`, `do git add "$f"`, `! git diff --quiet`. */
+const LEADING = new Set(["then", "do", "else", "!"]);
+/** Keywords that only close a construct: `fi`, `done < list.txt`, `esac`. */
+const CLOSING = new Set(["fi", "done", "esac", "}", "]]", "in", "function"]);
+
+/**
+ * The commands a command line runs, its shell code read through: the body of
+ * an `if`, `while`, `until`, `for` or `select`, and of a function defined on
+ * the line, without the keywords around it. A condition and a `for` list are
+ * left out, words of a `[[ … ]]` with `&&` inside it too: they are never what
+ * the line is about, and the list may be paths. Everything between `case`
+ * and `esac` is left out, as a pattern reads like a command. A construct
+ * that never ends leaves out the rest of the line. One pass, no recursion.
+ */
+export function runCommands(command: string): string[][] {
+  const commands: string[][] = [];
+  let until: string | null = null;
+  let caseDepth = 0;
+  let inTest = false;
+  for (const simple of simpleCommands(command)) {
+    let words: string[] = simple;
+    if (caseDepth > 0) {
+      if (words[0] === "case") caseDepth++;
+      else if (words[0] === "esac") caseDepth--;
+      continue;
+    }
+    if (inTest) {
+      inTest = !words.includes("]]");
+      continue;
+    }
+    if (until !== null) {
+      if (words[0] !== until) continue;
+      until = null;
+    }
+    while (words.length > 0 && LEADING.has(words[0] ?? "")) words = words.slice(1);
+    const first: string = words[0] ?? "";
+    if (!first || CLOSING.has(first) || first.endsWith("()")) continue;
+    if (first === "case") {
+      caseDepth = 1;
+      continue;
+    }
+    const opened: string | undefined = OPENING[first];
+    if (opened) {
+      until = opened;
+      continue;
+    }
+    if (first === "[[" && !words.includes("]]")) {
+      inTest = true;
+      continue;
+    }
+    commands.push(words);
+  }
+  return commands;
+}
+
 /** Shell code rather than one program: a loop, a conditional, a function definition (`spawn() {`). */
 export function isShellCode(program: string): boolean {
   return SHELL_KEYWORDS.has(program) || program.endsWith("()");
@@ -177,7 +236,7 @@ export function isSetup(words: readonly string[]): boolean {
  * `VAR=value`, and file setup. Empty for a shell loop or conditional.
  */
 function commandWords(command: string): string[] {
-  for (const words of simpleCommands(command)) {
+  for (const words of runCommands(command)) {
     if (isSetup(words)) continue;
     return isShellCode(words[0] ?? "") ? [] : words;
   }

@@ -135,6 +135,7 @@ identifier is sent as `tool`.
 | `process.exit.code` | A command's exit code. |
 | `bb.command.program`, `bb.command.category` | For a command, the program it ran. See [Command programs](#command-programs). |
 | `bb.command.subcommand` | For a command, what it asked its program to do, such as `git commit`. See [Command subcommands](#command-subcommands). |
+| `bb.command.chain` | For a command, every command its line runs, in order, such as `git add,git commit,git push`. See [Command chains](#command-chains). |
 | `bb.span.running` | `true` on background work still running when its turn ended, closed at the turn's end. |
 
 ### Command programs
@@ -166,7 +167,19 @@ a printed label, a `sleep` or `wait`, and the shell a provider wrapped it
 in. Every simple command of a line counts, whether `&&`, `||`, `;`, `|`, a
 background `&` or a subshell's parentheses separate them:
 `npm run dev & sleep 5 && curl …` is `npm`, `sleep 30 && gh run view` is
-`gh`, and `(cd web && npm ci) && npm test` is `npm`. A wrapper such as
+`gh`, and `(cd web && npm ci) && npm test` is `npm`. A test (`[ -f x ]`,
+`[[ … ]]`, `test`) is skipped like a label.
+
+Shell code is read through to the commands it runs:
+`if [ -f x ]; then git pull; fi` is `git`, and
+`for f in *; do git add "$f"; done` is `git`, as are a `while`, `until`
+or `select` body, an `else` branch, and the body of a function the line
+defines (`deploy() { git push; }`). A condition (`if git diff --quiet`,
+`while read -r f`) and a `for` list are never read for a program: they say
+when the line runs something, and a list may hold paths. Everything between
+`case` and `esac` is left out, as a pattern such as `git)` reads like a
+command. A construct that never closes (`if git pull` alone) leaves out the
+rest of the line, so such a line is `other`. A wrapper such as
 `npx`, `pnpm exec`, `uv run`, `python -m`, `sudo`, `env` or `timeout` is
 looked through to the program it runs when that one is on the list. Paths
 and Windows extensions are dropped, and a versioned name such as
@@ -233,12 +246,47 @@ With content capture off, only words from these fixed lists are sent:
   own script or target name is never sent.
 - A program without a list (`ls`, `python`, a program added in the
   `commandPrograms` setting), a line that gives no subcommand
-  (`git --version`) and shell code send no `bb.command.subcommand`.
+  (`git --version`) and a line that runs only shell code send no
+  `bb.command.subcommand`.
 
 With content capture on, a word not on a list is sent as it is when it is a
 plain word without a path that is not shaped like a secret, such as
 `npm run test:unit`. The `commandPrograms` setting adds programs, not
 subcommands.
+
+### Command chains
+
+`bb.command.subcommand` is the one command that matters on a line. To see
+everything a chained line does, command spans also carry
+`bb.command.chain`: each command of the line, in order, as its
+`bb.command.subcommand` value or, for a program without subcommands, its
+`bb.command.program` value, joined by commas.
+
+| Command line | `bb.command.chain` |
+| --- | --- |
+| `git add -A && git commit -m "…" && git push` | `git add,git commit,git push` |
+| `cd app && npm ci && npm test` | `npm ci,npm test` |
+| `git diff \| head -50` | `git diff,head` |
+| `npm run dev & sleep 5 && curl localhost:3000` | `npm run dev,sleep,curl` |
+| `for f in *; do git add "$f"; done; git commit -m x` | `git add,git commit` |
+| `./deploy.sh && git push` | `other,git push` |
+
+- It holds the same words as the other two attributes, under the same rules
+  with and without content capture: nothing else of the line.
+- Setup (`cd`, `export`, `mkdir`, `cat > file`, `tee`), printed labels
+  (`echo`, `printf`) and tests (`[ … ]`, `test`) are left out. A wait
+  (`sleep`, `wait`) stays: it is time the line spent. Conditions, `for`
+  lists and `case` arms are left out as for the program.
+- A command that repeats an earlier entry is left out, so a step that runs
+  in a loop or twice on a line shows once, and the same steps group the same
+  way however often they run. The order is the order of first appearance.
+- It stops after 10 entries or 200 characters with a last `…` entry, and
+  looks at the first 1,000 commands of a line.
+- A line with nothing left (`cd /tmp`, `echo hi`) sends no
+  `bb.command.chain`.
+
+To find every line that pushed, filter on `bb.command.chain` containing
+`git push`; to group by what lines do as a whole, group by it.
 
 ## Subagents
 

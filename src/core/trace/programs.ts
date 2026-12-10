@@ -3,7 +3,7 @@
  * fixed list of well-known programs (plus the ones a user adds in settings)
  * and its category, or `other`. Pure: no bb, no I/O.
  */
-import { basename, isSetup, isShellCode, simpleCommands } from "./shell.js";
+import { basename, isSetup, isShellCode, runCommands, simpleCommands } from "./shell.js";
 import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "./subcommands.js";
 import { scrubSecrets } from "../scrub/secrets.js";
 
@@ -391,6 +391,8 @@ function programOfWords(words: readonly string[], content: boolean, table: Progr
  * `npm run dev & sleep 5 && curl …` keeps `npm`.
  */
 const LABELS = new Set(["echo", "printf", "sleep", "wait"]);
+/** Labels that only print, left out of a chain. */
+const LABELS_PRINTED = new Set(["echo", "printf"]);
 
 /** A command that is only a label, or a wrapper left with nothing to run, as `time` in `time (make test)`. */
 function isLabel(words: readonly string[]): boolean {
@@ -406,20 +408,30 @@ function isLabel(words: readonly string[]): boolean {
  * command is kept.
  */
 export function commandProgram(command: string, content: boolean, table: ProgramTable): CommandProgram {
-  const main = mainCommand(command);
-  return main ? programOfWords(main, content, table) : UNKNOWN;
+  return readCommand(command, content, table).program;
 }
 
-/** The words of the simple command that matters on a line, or null for shell code and an empty line. */
-function mainCommand(command: string): readonly string[] | null {
-  const commands = simpleCommands(command);
+/** A test of a condition, `[ -f x ]`, `[[ -n $x ]]`: what the line checks, never what it does. */
+const CONDITIONS = new Set(["[", "[[", "test"]);
+
+/** Whether a command is only a label, a wait or a condition before the one that matters. */
+function isAside(words: readonly string[]): boolean {
+  return isLabel(words) || CONDITIONS.has(words[0] ?? "");
+}
+
+/** Whether a command can be the one a line is about: not shell code, not a stray option. */
+function isCommand(words: readonly string[]): boolean {
+  const [first = ""] = words;
+  return first !== "" && !first.startsWith("-") && !isShellCode(first);
+}
+
+/** The simple command that matters among a line's commands, or null for shell code and an empty line. */
+function mainOf(commands: readonly string[][]): readonly string[] | null {
   const main =
-    commands.find((words) => !isSetup(words) && !isLabel(words)) ??
+    commands.find((words) => !isSetup(words) && !isAside(words)) ??
     commands.find((words) => !isSetup(words)) ??
     commands[0];
-  const first = main?.[0];
-  if (!main || !first || first.startsWith("-") || isShellCode(first)) return null;
-  return main;
+  return main && isCommand(main) ? main : null;
 }
 
 /**
@@ -460,7 +472,7 @@ function contentWord(word: string): string {
 }
 
 /**
- * What a command line asked its program to do, as `program subcommand`:
+ * What a simple command asked its program to do, as `program subcommand`:
  * `git commit`, `npm install`, `gh pr create`, `npm run test`, `docker compose
  * up`. Read past the program's global options (`git -C dir`, `docker
  * --context x`) and through the same wrappers as its program.
@@ -469,26 +481,90 @@ function contentWord(word: string): string {
  * any other is `program other`, and a second word not on its subcommand's
  * list is left off (`npm run` for a script of the project's own, `gh pr` for
  * an unknown verb). With content capture, a plain word is sent as it is.
- * Null for a program with no list of subcommands, and for a line that gives
- * its program no subcommand (`git --version`).
+ * Null for a program with no list of subcommands, and for a command that
+ * gives its program no subcommand (`git --version`).
  */
-export function commandSubcommand(command: string, content: boolean, table: ProgramTable): string | null {
-  const main = mainCommand(command);
-  if (!main) return null;
-  const at = programAt(main, table);
-  const program = lookup(main[at] ?? "", table)?.name;
+function subcommandOfWords(words: readonly string[], content: boolean, table: ProgramTable): string | null {
+  const at = programAt(words, table);
+  const program = lookup(words[at] ?? "", table)?.name;
   const list = program ? SUBCOMMANDS[program] : undefined;
   if (!program || !list) return null;
-  const subAt = pastOptions(main, at + 1, program, BEFORE_SUBCOMMAND);
-  const word = main[subAt];
+  const subAt = pastOptions(words, at + 1, program, BEFORE_SUBCOMMAND);
+  const word = words[subAt];
   if (word === undefined) return null;
   const sub = list.aliases?.[word] ?? word;
   const listed = list.names.includes(sub) || (list.scripts === true && SCRIPT_NAMES.includes(sub));
   if (!listed) return `${program} ${content ? contentWord(word) : OTHER}`;
   const verbs = list.verbs?.[sub];
   if (!verbs) return `${program} ${sub}`;
-  const verb = main[pastOptions(main, subAt + 1, `${program} ${sub}`, OPTION)];
+  const verb = words[pastOptions(words, subAt + 1, `${program} ${sub}`, OPTION)];
   if (verb !== undefined && verbs.includes(verb)) return `${program} ${sub} ${verb}`;
   if (verb !== undefined && content && contentWord(verb) !== OTHER) return `${program} ${sub} ${verb}`;
   return `${program} ${sub}`;
+}
+
+/** At most this many entries in a chain, and this many characters: a line of fifty commands is not a dashboard group. */
+const MAX_CHAIN_ENTRIES = 10;
+const MAX_CHAIN_LENGTH = 200;
+/** The last entry of a chain that was cut. */
+const CHAIN_MORE = "…";
+/** Commands looked at for a chain: past this many, a line of repeats is not read to its end. */
+const MAX_CHAIN_SCAN = 1_000;
+
+/**
+ * Every command a line runs, in order, each as its subcommand or, for a
+ * program without one, its name: `git add,git commit,git push`,
+ * `git diff,head`. Setup (`cd`, `export`, `cat > file`), printed labels and
+ * conditions are left out; a wait (`sleep`) stays, as it is time the line
+ * spent. A repeat of an earlier entry is left out, so the same chain reads
+ * the same however often a step runs. Cut after ten entries or 200
+ * characters, with a last `…`. Null when no command is left.
+ */
+function chainOf(commands: readonly string[][], content: boolean, table: ProgramTable): string | null {
+  const entries: string[] = [];
+  let length = 0;
+  for (const words of commands.slice(0, MAX_CHAIN_SCAN)) {
+    if (!isCommand(words) || isSetup(words) || CONDITIONS.has(words[0] ?? "") || LABELS_PRINTED.has(words[0] ?? "")) {
+      continue;
+    }
+    if (words.length === 1 && PREFIX_WRAPPERS.has(words[0] ?? "")) continue;
+    const entry = subcommandOfWords(words, content, table) ?? programOfWords(words, content, table).name;
+    if (entries.includes(entry)) continue;
+    if (entries.length === MAX_CHAIN_ENTRIES || length + entry.length + 1 > MAX_CHAIN_LENGTH) {
+      entries.push(CHAIN_MORE);
+      break;
+    }
+    entries.push(entry);
+    length += entry.length + 1;
+  }
+  return entries.length > 0 ? entries.join(",") : null;
+}
+
+/** What is sent of a command line: its program, its subcommand, and the chain of all it runs. */
+export interface CommandReading {
+  program: CommandProgram;
+  subcommand: string | null;
+  chain: string | null;
+}
+
+/**
+ * Reads a command line once for everything sent of it. The program and the
+ * subcommand are the command that matters: the first past `cd x &&`,
+ * `VAR=value`, a printed label, a wait, a condition and the shell code
+ * around it (`if …; then git pull; fi` is `git pull`). `other` and no
+ * subcommand for a line that runs nothing else.
+ */
+export function readCommand(command: string, content: boolean, table: ProgramTable): CommandReading {
+  const commands = runCommands(command);
+  const main = mainOf(commands);
+  return {
+    program: main ? programOfWords(main, content, table) : UNKNOWN,
+    subcommand: main ? subcommandOfWords(main, content, table) : null,
+    chain: chainOf(commands, content, table),
+  };
+}
+
+/** The subcommand of a command line's command that matters; see `readCommand`. */
+export function commandSubcommand(command: string, content: boolean, table: ProgramTable): string | null {
+  return readCommand(command, content, table).subcommand;
 }

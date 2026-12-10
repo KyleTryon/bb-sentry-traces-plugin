@@ -102,6 +102,11 @@ export interface Span {
    * subcommands. Null for everything else, and for a program with no list.
    */
   subcommand: string | null;
+  /**
+   * For a command: every command its line runs, as `git add,git commit`.
+   * The same words as `subcommand` and `program`, never anything else.
+   */
+  chain: string | null;
   errorType: ErrorType | null;
   /**
    * What went wrong. A tool's own error text is tool output, so it is kept

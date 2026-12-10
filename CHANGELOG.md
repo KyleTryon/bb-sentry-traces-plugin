@@ -28,6 +28,18 @@ All notable changes to this plugin are listed here. Versions follow
   (`eb`, `ecs-cli`, `rain`, `aws-vault`, `localstack`, `s5cmd`, `q`, …) and Linux and
   macOS system tools (`dd`, `nmcli`, `ufw`, `strace`, `gdb`, `lsblk`, …).
   These were `other` before.
+- New on command spans: `bb.command.chain` lists every command of a line
+  in order, each as its subcommand or program, such as
+  `git add,git commit,git push`, without repeats and cut after 10 entries
+  or 200 characters. See
+  [Command chains](docs/attributes.md#command-chains).
+- Changed: shell code is read through to the commands it runs, so
+  `if [ -f x ]; then git pull; fi` reports `git` and
+  `for f in *; do git add "$f"; done` reports `git`, where both were
+  `other`. Conditions, `for` lists and `case` arms are never read for a
+  program, and a test (`[ … ]`, `[[ … ]]`, `test`) before the command is
+  skipped. With content capture, such a command's span is also named after
+  that program, not `shell`.
 - Changed: a `sleep` or `wait` before the command that matters is skipped
   like a printed label, so `sleep 30 && gh run view` reports `gh`, not
   `sleep`. A subshell's closing parenthesis no longer sticks to the word

@@ -3,8 +3,8 @@
  * setting that adds to it, and how a command line is read for its program.
  */
 import { describe, expect, it } from "vitest";
-import { commandProgram, commandSubcommand, exitOneIsAnswer, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
-import { simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
+import { commandProgram, commandSubcommand, exitOneIsAnswer, readCommand, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
+import { programOf, simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
 import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "../src/core/trace/subcommands.js";
 
 const DEFAULTS = programTable(null);
@@ -86,9 +86,9 @@ describe("the program of a command", () => {
     });
   });
 
-  it("is other for shell code and an empty line", () => {
-    expect(program("for f in *.ts; do eslint $f; done")).toEqual({ name: "other", category: "other" });
-    expect(program("if true; then git pull; fi")).toEqual({ name: "other", category: "other" });
+  it("reads inside shell code, and is other for an empty line", () => {
+    expect(program("for f in *.ts; do eslint $f; done")).toEqual({ name: "eslint", category: "lint" });
+    expect(program("if true; then git pull; fi")).toEqual({ name: "git", category: "vcs" });
     expect(program("")).toEqual({ name: "other", category: "other" });
   });
 
@@ -366,7 +366,6 @@ describe("the subcommand of a command", () => {
     expect(subcommand("my-tool build")).toBeNull();
     expect(subcommand("git --version")).toBeNull();
     expect(subcommand("git -C dir")).toBeNull();
-    expect(subcommand("for f in *; do git add $f; done")).toBeNull();
     expect(subcommand("")).toBeNull();
   });
 
@@ -526,7 +525,124 @@ describe("compound lines", () => {
     expect(program("time")).toEqual({ name: "time", category: "system" });
   });
 
-  it("keeps a function definition shell code", () => {
-    expect(program("spawn() { git push; }")).toEqual({ name: "other", category: "other" });
+  it("reads the body of a function defined on the line", () => {
+    expect(program("spawn() { git push; }")).toEqual({ name: "git", category: "vcs" });
+  });
+});
+
+describe("shell code", () => {
+  const read = (command: string, content = false) => readCommand(unwrapCommand(command), content, DEFAULTS);
+
+  it.each([
+    ["if [ -f x ]; then git pull; fi", "git pull"],
+    ['for f in *; do git add "$f"; done', "git add"],
+    ["for f in *; do git add $f; done && git commit -m x", "git add"],
+    ["while read -r f; do git add \"$f\"; done < list.txt", "git add"],
+    ["until curl -sf localhost:3000; do sleep 1; done; npm test", "npm test"],
+    ["if git diff --quiet; then echo clean; else git commit -am wip; fi", "git commit"],
+    ["if a; then b; elif git fetch; then git rebase; fi", null],
+    ["if [ -d node_modules ]; then :; else npm ci; fi", "npm ci"],
+    ["! git diff --quiet && git commit -am x", "git diff"],
+    ["[[ -f package.json ]] && npm install", "npm install"],
+    ["[[ $a == x && $b == y ]] && git pull", "git pull"],
+    ["test -f Makefile && make build", "make build"],
+    ["for ((i=0; i<3; i++)); do git fetch; done", "git fetch"],
+    ["deploy() { git push; }; deploy", "git push"],
+    ["function deploy { git push; }", "git push"],
+    ["if true; then\n  if false; then\n    npm test\n  fi\nfi", "npm test"],
+    ["cat <<'EOF' > x.sh\nif true; then rm -rf /; fi\nEOF\ngit status", "git status"],
+  ])("reads %j as %s", (command, expected) => {
+    expect(read(command).subcommand).toBe(expected);
+  });
+
+  it("never takes a condition's words, a for list or a case pattern for a command", () => {
+    expect(read("if git push; then echo ok; fi").program).toEqual({ name: "echo", category: "system" });
+    expect(read("if git push; then echo ok; fi").subcommand).toBeNull();
+    expect(read("while git fetch; do sleep 60; done").subcommand).toBeNull();
+    expect(read("for p in git npm cargo; do echo $p; done").chain).toBeNull();
+    const cased = read('case "$1" in git) echo a;; npm) echo b;; esac; make test');
+    expect(cased.subcommand).toBe("make test");
+    expect(cased.chain).toBe("make test");
+    expect(read("case $x in\n  push) git push ;;\nesac").program).toEqual({ name: "other", category: "other" });
+  });
+
+  it("names a span with content capture after the program inside shell code", () => {
+    expect(programOf("if [ -f x ]; then git pull; fi")).toBe("git");
+    expect(programOf("for f in *; do eslint $f; done")).toBe("eslint");
+    expect(programOf("if git pull")).toBe("shell");
+  });
+
+  it("takes a keyword as an argument for an argument", () => {
+    expect(read("echo done && git push").subcommand).toBe("git push");
+    expect(read('git commit -m "if then fi"').subcommand).toBe("git commit");
+    expect(read("git commit -m if then").subcommand).toBe("git commit");
+    expect(read("grep -rn done src").program).toEqual({ name: "grep", category: "search" });
+  });
+
+  it("falls back to other for a construct that never ends, and never throws", () => {
+    expect(read("if git pull").program).toEqual({ name: "other", category: "other" });
+    expect(read("for f in a b").program).toEqual({ name: "other", category: "other" });
+    expect(read("case x in a) git push").program).toEqual({ name: "other", category: "other" });
+    expect(read("[[ -f x && git push").program).toEqual({ name: "other", category: "other" });
+    expect(read("if true; then git pull").subcommand).toBe("git pull");
+    expect(read("fi; done; esac; then; do").program).toEqual({ name: "other", category: "other" });
+  });
+
+  it("reads any line made of shell words without throwing, and sends only plain words", () => {
+    const tokens = [
+      "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case", "esac", ";;", ";",
+      "&&", "||", "|", "&", "(", ")", "{", "}", "[[", "]]", "[", "]", "!", "f()", "function", "git", "push",
+      "npm", "run", "secret-x", "x)", '"', "'", "\\", "$(", "`", "<<EOF", "EOF", "\n", "=", "A=1", "--", "-m",
+    ];
+    let seed = 7;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+    const sent = /^(?:[a-z0-9][a-z0-9._:-]*(?: [a-z0-9][a-z0-9._:-]*){0,2}|…)$/i;
+    for (let line = 0; line < 3000; line++) {
+      const length = next() % 24;
+      const command = Array.from({ length }, () => tokens[next() % tokens.length]).join(" ");
+      const reading = read(command);
+      expect(reading.program.name, command).toMatch(/^[a-z0-9][a-z0-9._+-]*$/);
+      expect(reading.subcommand === null || sent.test(reading.subcommand), command).toBe(true);
+      for (const entry of reading.chain?.split(",") ?? []) expect(entry, command).toMatch(sent);
+      expect(reading.chain ?? "", command).not.toContain("secret");
+      expect(reading.subcommand ?? "", command).not.toContain("secret");
+    }
+  });
+});
+
+describe("the chain of a command line", () => {
+  const chain = (command: string, content = false) => readCommand(unwrapCommand(command), content, DEFAULTS).chain;
+
+  it.each([
+    ["git add -A && git commit -m x && git push", "git add,git commit,git push"],
+    ["cd app && npm ci && npm test", "npm ci,npm test"],
+    ["git diff | head -50", "git diff,head"],
+    ["npm run dev & sleep 5 && curl localhost:3000", "npm run dev,sleep,curl"],
+    ["git fetch && git rebase origin/main || git rebase --abort", "git fetch,git rebase"],
+    ['echo "== tests =="; npm test', "npm test"],
+    ["[[ -f x ]] && npm install", "npm install"],
+    ['for f in *; do git add "$f"; done; git commit -m x', "git add,git commit"],
+    ["./scripts/secret-deploy.sh && git push", "other,git push"],
+    ["git status", "git status"],
+    ["ls -la", "ls"],
+    ["cd /tmp", null],
+    ["echo hi", null],
+    ["", null],
+  ])("reads %j as %s", (command, expected) => {
+    expect(chain(command)).toBe(expected);
+  });
+
+  it("cuts a long chain after ten entries, with a last …", () => {
+    const programs = ["git status", "npm ci", "npm test", "cargo build", "go test", "make lint", "ls", "pwd", "rg x", "jq .", "curl x", "wc -l"];
+    const entries = chain(programs.join(" && "))?.split(",");
+    expect(entries).toHaveLength(11);
+    expect(entries?.at(-1)).toBe("…");
+  });
+
+  it("cuts a chain at 200 characters", () => {
+    const long = Array.from({ length: 10 }, (_, index) => `x${"y".repeat(40)}${index}`).join(" && ");
+    const value = chain(long, true) ?? "";
+    expect(value.length).toBeLessThanOrEqual(202);
+    expect(value.endsWith("…")).toBe(true);
   });
 });

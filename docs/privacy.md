@@ -18,6 +18,8 @@ With `captureContent` off (the default), a span carries only:
   from a fixed list (`git commit`, `npm run test`), `<program> other` when
   it is not on the list, and never a project's own script name; see
   [command subcommands](attributes.md#command-subcommands)
+- for a command line, the chain of all its commands in those same words
+  (`git add,git commit`); see [command chains](attributes.md#command-chains)
 - start and end times, status, exit code, and a fixed error type
 - error messages only when they are a short code (`overloaded_error`,
   `ENOENT`). Free-text error messages are content.

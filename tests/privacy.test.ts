@@ -979,6 +979,7 @@ describe("command programs", () => {
       const command = attr(span, "bb.span.kind") === "command";
       expect(attr(span, "bb.command.program") !== undefined).toBe(command);
       if (!command) expect(attr(span, "bb.command.subcommand")).toBeUndefined();
+      if (!command) expect(attr(span, "bb.command.chain")).toBeUndefined();
     }
   });
 });
@@ -997,7 +998,11 @@ describe("command subcommands", () => {
     const turn = builder.snapshot(history.now + 1_000)[0];
     if (!turn) throw new Error("no turn");
     const spans = spansFor(turn, content).filter((span) => attr(span, "bb.span.kind") === "command");
-    return { values: spans.map((span) => attr(span, "bb.command.subcommand")), sent: wire(spans) };
+    return {
+      values: spans.map((span) => attr(span, "bb.command.subcommand")),
+      chains: spans.map((span) => attr(span, "bb.command.chain")),
+      sent: wire(spans),
+    };
   };
 
   it("sends only words from the program's list, and nothing else of the line", () => {
@@ -1043,6 +1048,51 @@ describe("command subcommands", () => {
   it("with content capture, sends a plain word not on the list", () => {
     const { values } = subcommands(["npm run secret-script", "git my-alias", "git $(secret)"], true);
     expect(values).toEqual(["npm run secret-script", "git my-alias", "git other"]);
+  });
+
+  it("reads shell code without sending a condition, a list, a pattern or anything else of the line", () => {
+    const { values, chains, sent } = subcommands(
+      [
+        "if secret-check --token hunter2; then git push; fi",
+        'for f in /Users/secret-user/*.secret; do git add "$f"; done; git commit -m "secret message"',
+        "while read -r secret; do npm run secret-script; done < /secret/list",
+        'case "$SECRET" in secret-pattern) git push;; esac; npm test',
+        '[[ "$SECRET" == hunter2 && -f /secret ]] && cargo build',
+        "secret-fn() { git pull; }; secret-fn",
+        "if secret-tool; then",
+      ],
+      false,
+    );
+    expect(values).toEqual(["git push", "git add", "npm run", "npm test", "cargo build", "git pull", undefined]);
+    expect(chains).toEqual([
+      "git push",
+      "git add,git commit",
+      "npm run",
+      "npm test",
+      "cargo build",
+      // A function the line defines and calls: the call is a program not on the list.
+      "git pull,other",
+      undefined,
+    ]);
+    expect(sent).not.toContain("secret");
+    expect(sent).not.toContain("hunter2");
+  });
+
+  it("sends a chain of only listed words, `other` for the rest", () => {
+    const { chains, sent } = subcommands(
+      [
+        "cd /secret/app && ./secret-build.sh && npm run secret-script && git push origin secret-branch | tee /secret/log",
+        "secret-a && secret-b && secret-c",
+      ],
+      false,
+    );
+    expect(chains).toEqual(["other,npm run,git push", "other"]);
+    expect(sent).not.toContain("secret");
+  });
+
+  it("with content capture, sends plain program names in the chain", () => {
+    const { chains } = subcommands(["./scripts/deploy.sh && git push", "git $(secret) && my-tool"], true);
+    expect(chains).toEqual(["deploy.sh,git push", "git other,my-tool"]);
   });
 
   it("sends no subcommand for a program the user added", () => {
