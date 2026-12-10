@@ -13,9 +13,11 @@ All notable changes to this plugin are listed here. Versions follow
 - New: a thread that `bb thread spawn` started or `bb thread tell` messaged
   is linked to the call that did it, and that call to the turn it started,
   with OpenTelemetry span links. Sentry shows them in a span's Links
-  section; each opens the other thread's span in its trace. Links carry the
-  other thread's id and a fixed type (`spawned`, `spawned_by`, `messaged`,
-  `messaged_by`), and are left out for a thread whose project is not sent.
+  section, named by their `sentry.link.type` (`spawned_thread`,
+  `spawn_origin`, `messaged_thread`, `message_origin`); each opens the
+  other thread's span in its trace. Links are left out for a thread whose
+  project is not sent. A turn that spawned a thread waits up to 15 minutes
+  for that thread to start, so its call can link to the thread's first turn.
   See [Threads that start or message other threads](docs/attributes.md#threads-that-start-or-message-other-threads).
 - Changed: `bb.thread.parent_id` is on every span of a turn, not only the
   turn's own, so the `chat` spans with cost carry it: a parent's cost with

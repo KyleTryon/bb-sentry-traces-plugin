@@ -99,7 +99,7 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
           {
             traceId: childTraceId,
             spanId: id("child"),
-            attributes: { "bb.link.type": "spawned", "bb.link.thread_id": `${conversation}-child` },
+            attributes: { "sentry.link.type": "spawned_thread" },
           },
         ],
       }),
@@ -158,7 +158,7 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
           {
             traceId,
             spanId: id("tool"),
-            attributes: { "bb.link.type": "spawned_by", "bb.link.thread_id": conversation },
+            attributes: { "sentry.link.type": "spawn_origin" },
           },
         ],
       }),

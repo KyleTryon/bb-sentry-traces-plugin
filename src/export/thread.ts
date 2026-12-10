@@ -83,7 +83,8 @@ export async function previewThread(
     }
   }
   const { workflow, trace } = await placeNow(ctx, thread);
-  const links = await turnLinks(ctx, await ctx.settings(), thread, picked);
+  // A preview shows what is known now: it does not wait for a spawned thread to start.
+  const { byTurn: links } = await turnLinks(ctx, await ctx.settings(), thread, picked);
   const now = ctx.now();
   const spans = picked.flatMap((turn) =>
     turnSpans(turn, {
@@ -518,7 +519,15 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
   // it count as done, so a first export that fails or waits keeps that turn.
   const baseline = sentTurn ?? oldestDue.index - 1;
   const knownTotal = knowsTotal(state, folded, due);
-  const { waits, waitUntil } = waitingOn(due, now);
+  const background = waitingOn(due, now);
+  // A turn that spawned a thread not started yet waits for it too, so its
+  // call can link to the thread's first turn; the turns after it go on.
+  const links = await turnLinks(ctx, settings, thread, due.filter((turn) => !background.waits(turn)));
+  const waits = (turn: Turn) => background.waits(turn) || links.holds.has(turn.id);
+  const waitUntil = [...links.holds.values()].reduce<number | null>(
+    (soonest, until) => Math.min(soonest ?? Number.POSITIVE_INFINITY, until + 1_000, now + WAIT_CHECK_MIN_MS),
+    background.waitUntil,
+  );
   const pending = due.filter((turn) => !waits(turn));
   let workflow: WorkflowContext | null = null;
   let trace: TraceContext | null = null;
@@ -557,7 +566,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     usage,
     usageReported: usageReported(current, currentCost),
     partial: state?.partial ?? null,
-    links: await turnLinks(ctx, settings, thread, pending),
+    links: links.byTurn,
     baseline,
     now,
   });

@@ -34,7 +34,16 @@ interface OtlpLink {
   traceId: string;
   spanId: string;
   attributes: Attribute[];
+  /** W3C trace flags and OTLP's is-remote bits. */
+  flags: number;
 }
+
+/**
+ * The linked span was sampled (W3C's sampled bit), and is known not to be
+ * remote (OTLP's has-is-remote bit set, is-remote not): this exporter made
+ * it. Sentry reads the sampled bit and shows a link without it as `sampled: false`.
+ */
+const LINK_FLAGS = 0x1 | 0x100;
 
 export interface OtlpTraces {
   resourceSpans: Array<{
@@ -156,6 +165,7 @@ export function span(input: SpanInput): OtlpSpan {
             traceId: link.traceId,
             spanId: link.spanId,
             attributes: attributes(link.attributes),
+            flags: LINK_FLAGS,
           })),
         }
       : {}),

@@ -1518,7 +1518,7 @@ describe("parent threads and links", () => {
     const turn = oneTurn(history, false);
     const call = turn.spans.find((span) => span.kind === "command");
     if (!call) throw new Error("no command");
-    const link = { traceId: "a".repeat(32), spanId: "b".repeat(16), attributes: { "bb.link.type": "spawned", "bb.link.thread_id": "thr_child" } };
+    const link = { traceId: "a".repeat(32), spanId: "b".repeat(16), attributes: { "sentry.link.type": "spawned_thread" } };
     const spans = turnSpans(turn, {
       thread: { ...THREAD, parentThreadId: "thr_parent" },
       captureContent: false,
@@ -1535,9 +1535,9 @@ describe("parent threads and links", () => {
         traceId: link.traceId,
         spanId: link.spanId,
         attributes: [
-          { key: "bb.link.type", value: { stringValue: "spawned" } },
-          { key: "bb.link.thread_id", value: { stringValue: "thr_child" } },
+          { key: "sentry.link.type", value: { stringValue: "spawned_thread" } },
         ],
+        flags: 0x101,
       },
     ]);
     for (const secret of Object.values(SECRETS)) expect(wire(spans)).not.toContain(secret);

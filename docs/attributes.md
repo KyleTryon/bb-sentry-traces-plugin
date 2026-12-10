@@ -306,17 +306,28 @@ A subagent is named by its kind (`Explore`, `general-purpose`,
 
 A thread that runs `bb thread spawn` or `bb thread tell` starts a turn of
 another thread, which is a conversation and a trace of its own. The two are
-joined by OpenTelemetry span links, which Sentry shows in a span's **Links**
-section, each one opening the other span in its trace:
+joined by OpenTelemetry span links. Sentry shows them in a span's **Links**
+section, named after the link's type (`spawned_thread.trace_id`,
+`spawned_thread.span_id`), and each id opens the other span in its trace:
 
-| Span | Links to | `bb.link.type` |
+| Span | Links to | `sentry.link.type` |
 | --- | --- | --- |
-| The `execute_tool` call that spawned a thread | That thread's first turn (`invoke_agent`) | `spawned` |
-| The turn a spawn started | The call that spawned it | `spawned_by` |
-| The `execute_tool` call that messaged a thread | The turn the message started | `messaged` |
-| The turn a message started | The call that sent it | `messaged_by` |
+| The `execute_tool` call that spawned a thread | That thread's first turn (`invoke_agent`) | `spawned_thread` |
+| The turn a spawn started | The call that spawned it | `spawn_origin` |
+| The `execute_tool` call that messaged a thread | The turn the message started | `messaged_thread` |
+| The turn a message started | The call that sent it | `message_origin` |
 
-Each link also carries `bb.link.thread_id`, the other thread. The call is
+`sentry.link.type` is the only attribute a link carries: Sentry keeps no
+other attribute on a span link, and counts any other as dropped.
+`message_origin` is Sentry's own type for the span that sent the message
+this one handles; the others are this plugin's. Each link is marked sampled.
+The other thread's id is on the linked span itself, as `bb.thread.id`.
+
+A turn that spawned a thread waits to be sent until that thread's first turn
+starts, up to 15 minutes after the thread was created, so its call can link
+to it; the turns after it are sent meanwhile, and the usage waits with it.
+A thread that has not started by then is not linked from the call, though
+its first turn still links back. The call is
 the one running in the other thread when the thread was created or the
 message sent: a `bb thread` command when there is one, else another `bb`
 command, else any call then running. When no call was running, the link is to

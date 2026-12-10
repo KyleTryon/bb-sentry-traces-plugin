@@ -19,6 +19,7 @@ import { programTable } from "../core/trace/programs.js";
 import { TRACE_EVENT_TYPES, type Turn } from "../core/trace/types.js";
 import { errorMessage } from "../core/text.js";
 import { placeThread } from "./location.js";
+import { CHILD_START_WAIT_MS } from "./constants.js";
 import { excludes } from "./settings.js";
 import { type TurnLinks, turnSpanId, turnTraceId } from "./spans.js";
 import { sendingSince } from "./store.js";
@@ -27,8 +28,13 @@ import { contextForTurn } from "../integrations/providers/placement.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
 import { type ThreadInfo, toThreadInfo } from "../thread.js";
 
-/** What a link is to the span that carries it. */
-type LinkType = "spawned" | "spawned_by" | "messaged" | "messaged_by";
+/**
+ * What the linked span is to the span that carries the link, as
+ * `sentry.link.type`: the only link attribute Sentry keeps, and the name its
+ * trace view gives the link. `message_origin` is Sentry's own word for the
+ * span that sent the message this one handles.
+ */
+type LinkType = "spawned_thread" | "spawn_origin" | "messaged_thread" | "message_origin";
 
 /** Threads a turn may have messaged, and turns read for one export: enough for an orchestrator, bounded. */
 const MAX_TARGETS = 20;
@@ -100,7 +106,7 @@ class Lookup {
     return {
       traceId: turnTraceId(thread.id, turn.turnId, trace, place.workflow),
       spanId: turnSpanId(thread.id, turn.turnId, key),
-      attributes: { "bb.link.type": type, "bb.link.thread_id": thread.id },
+      attributes: { "sentry.link.type": type },
     };
   }
 
@@ -170,6 +176,8 @@ class Lookup {
 /** Adds a link to a turn's spans, at most `MAX_LINKS` for one export. */
 class Links {
   readonly byTurn = new Map<string, { turn: SpanLink[]; calls: Map<string, SpanLink[]> }>();
+  /** Turns that spawned a thread that has not started yet, by when to stop waiting for it. */
+  readonly holds = new Map<string, number>();
   private count = 0;
 
   get full(): boolean {
@@ -209,10 +217,10 @@ function threadId(value: string | null | undefined): string | null {
  */
 function promptFrom(thread: ThreadInfo, turn: Turn): { from: string; type: LinkType } | null {
   const sender = threadId(turn.sender);
-  if (sender && sender !== thread.id) return { from: sender, type: "messaged_by" };
+  if (sender && sender !== thread.id) return { from: sender, type: "message_origin" };
   const parent = threadId(thread.parentThreadId);
   if (turn.source === "spawn" && !turn.sender && parent && parent !== thread.id) {
-    return { from: parent, type: "spawned_by" };
+    return { from: parent, type: "spawn_origin" };
   }
   return null;
 }
@@ -281,9 +289,16 @@ async function outbound(lookup: Lookup, thread: ThreadInfo, turns: readonly Turn
     const found = child.createdAt >= from && child.createdAt <= to ? callAt(turns, child.createdAt) : null;
     if (!found) continue;
     const [info, started] = await Promise.all([lookup.info(child.id), firstTurn(lookup, child.id)]);
-    if (!info || !started) continue;
+    if (!info) continue;
+    if (!started) {
+      // Not started yet, as in a worktree still being made or a queue: the
+      // turn waits for it a while, so its call can link to the turn it starts.
+      const until = child.createdAt + CHILD_START_WAIT_MS;
+      if (until > now) links.holds.set(found.turn.id, Math.max(links.holds.get(found.turn.id) ?? 0, until));
+      continue;
+    }
     const ref = { thread: info, turnId: started.turnId, start: started.at, end: null };
-    links.add(found.turn.id, found.span?.id ?? null, await lookup.ref(ref, "turn", "spawned"));
+    links.add(found.turn.id, found.span?.id ?? null, await lookup.ref(ref, "turn", "spawned_thread"));
   }
   // A message goes to a child, or back to the parent. The children busy
   // since the first of these turns began are the ones it may have gone to.
@@ -304,9 +319,16 @@ async function outbound(lookup: Lookup, thread: ThreadInfo, turns: readonly Turn
       const found = callAt(turns, prompt.at);
       if (!found) continue;
       const ref = { thread: info, turnId: prompt.turnId, start: prompt.startedAt, end: null };
-      links.add(found.turn.id, found.span?.id ?? null, await lookup.ref(ref, "turn", "messaged"));
+      links.add(found.turn.id, found.span?.id ?? null, await lookup.ref(ref, "turn", "messaged_thread"));
     }
   }
+}
+
+/** The links of some turns, and the turns that should wait for a thread they spawned to start. */
+export interface ResolvedLinks {
+  byTurn: ReadonlyMap<string, TurnLinks>;
+  /** Turn ids, by when to stop waiting and send the turn without the link. */
+  holds: ReadonlyMap<string, number>;
 }
 
 /**
@@ -318,9 +340,9 @@ export async function turnLinks(
   settings: ExportSettings,
   thread: ThreadInfo,
   turns: readonly Turn[],
-): Promise<ReadonlyMap<string, TurnLinks>> {
+): Promise<ResolvedLinks> {
   const links = new Links();
-  if (turns.length === 0) return links.byTurn;
+  if (turns.length === 0) return links;
   const lookup = new Lookup(ctx, settings);
   try {
     await inbound(lookup, thread, turns, links);
@@ -332,5 +354,5 @@ export async function turnLinks(
   } catch (cause) {
     ctx.bb.log.debug(`Could not link the calls of ${thread.id} to the threads they started: ${errorMessage(cause)}`);
   }
-  return links.byTurn;
+  return links;
 }

@@ -1567,8 +1567,8 @@ describe("links between threads", () => {
     (span.links ?? []).map((link) => ({
       traceId: link.traceId,
       spanId: link.spanId,
-      type: link.attributes.find((a) => a.key === "bb.link.type")?.value,
-      thread: link.attributes.find((a) => a.key === "bb.link.thread_id")?.value,
+      type: link.attributes.find((a) => a.key === "sentry.link.type")?.value,
+      flags: link.flags,
     }));
 
   /**
@@ -1660,16 +1660,16 @@ describe("links between threads", () => {
       const { spans, sent } = await sendBoth(order);
       const all = spans();
       expect(linkOf(spanBy(all, THREAD, "turn-1-spawn"))).toEqual([
-        { traceId: traceOf(CHILD, "c-turn-1"), spanId: spanOf(CHILD, "c-turn-1", "turn"), type: { stringValue: "spawned" }, thread: { stringValue: CHILD } },
+        { traceId: traceOf(CHILD, "c-turn-1"), spanId: spanOf(CHILD, "c-turn-1", "turn"), type: { stringValue: "spawned_thread" }, flags: 0x101 },
       ]);
       expect(linkOf(turnSpan(all, CHILD, "c-turn-1"))).toEqual([
-        { traceId: traceOf(THREAD, "turn-1"), spanId: spanOf(THREAD, "turn-1", "turn-1-spawn"), type: { stringValue: "spawned_by" }, thread: { stringValue: THREAD } },
+        { traceId: traceOf(THREAD, "turn-1"), spanId: spanOf(THREAD, "turn-1", "turn-1-spawn"), type: { stringValue: "spawn_origin" }, flags: 0x101 },
       ]);
       expect(linkOf(spanBy(all, THREAD, "turn-2-tell"))).toEqual([
-        { traceId: traceOf(CHILD, "c-turn-2"), spanId: spanOf(CHILD, "c-turn-2", "turn"), type: { stringValue: "messaged" }, thread: { stringValue: CHILD } },
+        { traceId: traceOf(CHILD, "c-turn-2"), spanId: spanOf(CHILD, "c-turn-2", "turn"), type: { stringValue: "messaged_thread" }, flags: 0x101 },
       ]);
       expect(linkOf(turnSpan(all, CHILD, "c-turn-2"))).toEqual([
-        { traceId: traceOf(THREAD, "turn-2"), spanId: spanOf(THREAD, "turn-2", "turn-2-tell"), type: { stringValue: "messaged_by" }, thread: { stringValue: THREAD } },
+        { traceId: traceOf(THREAD, "turn-2"), spanId: spanOf(THREAD, "turn-2", "turn-2-tell"), type: { stringValue: "message_origin" }, flags: 0x101 },
       ]);
       // Each link points at a span that was sent, in the trace it was sent in.
       for (const span of all) {
@@ -1702,6 +1702,52 @@ describe("links between threads", () => {
       expect(span.links, span.name).toBeUndefined();
       expect(attr(span, "bb.thread.parent_id")).toBe(THREAD);
     }
+  });
+
+  /** A parent turn that spawns a child, sent before the child has started; and the child, to start later. */
+  async function spawnNotStarted() {
+    const parent = new History();
+    const child = new History();
+    parent.request("req-1").wait(50).start("turn-1", "req-1");
+    const spawn = { type: "commandExecution", id: "turn-1-spawn", command: "bb thread spawn --parent-self --prompt-file p.md" };
+    parent.push("item/started", { item: { ...spawn, status: "pending" } }, "turn-1");
+    const createdAt = parent.now + 100;
+    parent.wait(500);
+    parent.push("item/completed", { item: { ...spawn, status: "completed", exitCode: 0 } }, "turn-1");
+    parent.complete("turn-1");
+    const host = await setup({ threads: { [CHILD]: { parentThreadId: THREAD, createdAt, updatedAt: createdAt } } });
+    host.histories[THREAD] = parent;
+    host.histories[CHILD] = child;
+    host.clock.now = parent.now + 2_000;
+    await host.emit("thread.idle", THREAD);
+    const start = () => {
+      child.wait(host.clock.now - child.now);
+      child.request("c-req-1").start("c-turn-1", "c-req-1");
+      child.complete("c-turn-1");
+    };
+    return { host, start, createdAt };
+  }
+  const parentSpans = (spans: OtlpSpan[]) => spans.filter((span) => attr(span, "bb.thread.id") === THREAD);
+
+  it("holds a turn back until the thread it spawned starts, then links its call to that thread's first turn", async () => {
+    const { host, start } = await spawnNotStarted();
+    expect(parentSpans(host.spans())).toHaveLength(0);
+    host.clock.now += 30_000;
+    start();
+    host.clock.now += 60_000;
+    await host.tick();
+    expect(linkOf(spanBy(parentSpans(host.spans()), THREAD, "turn-1-spawn"))).toEqual([
+      { traceId: traceOf(CHILD, "c-turn-1"), spanId: spanOf(CHILD, "c-turn-1", "turn"), type: { stringValue: "spawned_thread" }, flags: 0x101 },
+    ]);
+  });
+
+  it("sends the turn without the link once the spawned thread has not started for 15 minutes", async () => {
+    const { host, createdAt } = await spawnNotStarted();
+    expect(parentSpans(host.spans())).toHaveLength(0);
+    host.clock.now = createdAt + 15 * 60_000 + 2_000;
+    await host.tick();
+    const call = spanBy(parentSpans(host.spans()), THREAD, "turn-1-spawn");
+    expect(call.links).toBeUndefined();
   });
 
   it("sends a turn without links when the other thread cannot be read", async () => {

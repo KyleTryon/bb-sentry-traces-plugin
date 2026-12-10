@@ -809,10 +809,8 @@ describe("syntheticSpans", () => {
       {
         traceId: child.traceId,
         spanId: child.spanId,
-        attributes: [
-          { key: "bb.link.type", value: { stringValue: "spawned" } },
-          { key: "bb.link.thread_id", value: { stringValue: "bb-sentry-traces-test-nonce-child" } },
-        ],
+        attributes: [{ key: "sentry.link.type", value: { stringValue: "spawned_thread" } }],
+        flags: 0x101,
       },
     ]);
     expect(child.links?.[0]).toMatchObject({ traceId: tool.traceId, spanId: tool.spanId });
