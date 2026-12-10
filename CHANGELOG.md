@@ -4,7 +4,7 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
-## Unreleased
+## 0.2.1
 
 - New: `bb sentry-traces link [thread-id]` prints the address of a thread's
   conversation in Sentry, where all its turns show. It needs the new
