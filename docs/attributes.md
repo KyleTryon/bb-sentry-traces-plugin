@@ -190,7 +190,7 @@ restart`. The value starts with the program so that grouping by it alone
 reads well: `run` means different things to `npm`, `cargo`, `docker` and
 `gh`.
 
-About 280 programs have a list. For example:
+About 260 programs have a list. For example:
 
 | Kind | Programs | Values, for example |
 | --- | --- | --- |

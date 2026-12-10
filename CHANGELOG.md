@@ -12,7 +12,7 @@ All notable changes to this plugin are listed here. Versions follow
   from status checks and tests from installs. Without content capture only
   words from fixed lists per program are sent; anything else is
   `<program> other`, and a project's own script names are never sent. See
-  [Command subcommands](docs/attributes.md#command-subcommands). About 280
+  [Command subcommands](docs/attributes.md#command-subcommands). About 260
   programs have a list, across version control, package managers, build
   tools, clouds and AWS tools (`aws` with about 250 services, `sam`, `eb`,
   `copilot`, `aws-vault`, `localstack`, …), hosting and vendor CLIs
