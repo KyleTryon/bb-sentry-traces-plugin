@@ -4,6 +4,20 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
+## Unreleased
+
+- New on command spans: `bb.command.subcommand` says what a command asked
+  its program to do, such as `git commit`, `npm install`, `npm run test`,
+  `gh pr create` or `docker compose up`, so a dashboard can tell commits
+  from status checks and tests from installs. Without content capture only
+  words from fixed lists per program are sent; anything else is
+  `<program> other`, and a project's own script names are never sent. See
+  [Command subcommands](docs/attributes.md#command-subcommands).
+- Changed: `python3` and `pip3` now report as `bb.command.program`
+  `python` and `pip`, like other versioned names. Dashboards that group or
+  filter by `python3` or `pip3` see those commands under `python` and `pip`
+  from this version on.
+
 ## 0.2.1
 
 - New: `bb sentry-traces link [thread-id]` prints the address of a thread's

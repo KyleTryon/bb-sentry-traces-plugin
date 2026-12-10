@@ -134,6 +134,7 @@ identifier is sent as `tool`.
 | `bb.span.kind`, `bb.span.status` | What the call was (`command`, `tool`, `read`, `edit`, `search`, …) and how it ended. |
 | `process.exit.code` | A command's exit code. |
 | `bb.command.program`, `bb.command.category` | For a command, the program it ran. See [Command programs](#command-programs). |
+| `bb.command.subcommand` | For a command, what it asked its program to do, such as `git commit`. See [Command subcommands](#command-subcommands). |
 | `bb.span.running` | `true` on background work still running when its turn ended, closed at the turn's end. |
 
 ### Command programs
@@ -146,7 +147,7 @@ or failing, command spans also carry `bb.command.program` and
 | --- | --- |
 | `vcs` | `git`, `gh`, `glab`, `jj`, `hg`, `svn` |
 | `package` | `npm`, `pnpm`, `yarn`, `bun`, `npx`, `pip`, `uv`, `poetry`, `cargo`, `go`, `gem`, `brew`, `apt-get`, `mvn`, `gradle`, `dotnet` |
-| `runtime` | `node`, `python3`, `ruby`, `php`, `perl`, `java`, `deno`, `tsx` |
+| `runtime` | `node`, `python`, `ruby`, `php`, `perl`, `java`, `deno`, `tsx` |
 | `build` | `make`, `cmake`, `bazel`, `tsc`, `vite`, `webpack`, `esbuild`, `turbo`, `xcodebuild`, `gcc`, `clang`, `rustc` |
 | `test` | `jest`, `vitest`, `pytest`, `mocha`, `playwright`, `cypress`, `rspec`, `phpunit` |
 | `lint` | `eslint`, `prettier`, `biome`, `ruff`, `black`, `mypy`, `pyright`, `shellcheck`, `knip` |
@@ -165,13 +166,64 @@ a printed label and the shell a provider wrapped it in. A wrapper such as
 `npx`, `pnpm exec`, `uv run`, `python -m`, `sudo`, `env` or `timeout` is
 looked through to the program it runs when that one is on the list. Paths
 and Windows extensions are dropped, and a versioned name such as
-`python3.12` reports as `python`.
+`python3`, `python3.12` or `pip3` reports as `python` or `pip`.
 
 With content capture off, only a name on the list (or in the
 `commandPrograms` setting) is sent; any other program, a script path such as
 `./deploy.sh`, and a shell loop are `other`. Nothing else of the command line
 is kept. With content capture on, a program not on the list is sent by its
 file name when that is a plain identifier, with category `other`.
+
+### Command subcommands
+
+The program alone does not tell a commit from a status check, or tests from
+an install. For programs with well-known subcommands, command spans also
+carry `bb.command.subcommand`: the program and its subcommand, such as
+`git commit`, `npm install`, `cargo test` or `docker run`, and for a few
+subcommands that group others, a third word, such as `gh pr create`,
+`git stash pop`, `docker compose up`, `go mod tidy` or `kubectl rollout
+restart`. The value starts with the program so that grouping by it alone
+reads well: `run` means different things to `npm`, `cargo`, `docker` and
+`gh`.
+
+| Programs | Subcommands, for example |
+| --- | --- |
+| `git` | `commit`, `push`, `pull`, `status`, `diff`, `log`, `checkout`, `switch`, `rebase`, `merge`, `add`, `fetch`, `clone`; `stash`, `worktree`, `remote`, `submodule`, `bisect` and `lfs` with their verbs |
+| `gh` | `pr`, `issue`, `run`, `workflow`, `repo`, `release`, `auth`, … with their verbs (`gh pr create`, `gh run watch`); `api`, `browse` |
+| `npm`, `pnpm`, `yarn`, `bun` | `install`, `ci`, `add`, `remove`, `update`, `test`, `run`, `exec`, `publish`, …; `run` with a common script name |
+| `cargo`, `go`, `rustup` | `build`, `check`, `clippy`, `test`, `run`, `fmt`, `add`; `go mod tidy` |
+| `pip`, `uv`, `poetry` | `install`, `sync`, `add`, `lock`, `run`; `uv pip install`, `uv tool run` |
+| `docker`, `docker-compose`, `podman`, `kubectl`, `helm` | `run`, `build`, `ps`, `exec`, `logs`; `docker compose up`; `get`, `apply`, `describe`; `helm install` |
+| `terraform`, `tofu`, `brew` | `init`, `plan`, `apply`; `brew install` |
+| `make`, `just` | a common target name |
+
+Common script and target names are `test`, `build`, `lint`, `dev`, `check`,
+`typecheck`, `format`, `start`, `clean`, `e2e`, `coverage`, `deploy` and a
+few more. Aliases report as the subcommand they stand for: `npm i` is
+`npm install`, `cargo t` is `cargo test`. The full lists are in
+[src/core/trace/programs.ts](../src/core/trace/programs.ts).
+
+The subcommand is read from the same command as the program, through the
+same wrappers (`sudo`, `timeout`, `python -m pip`, a shell a provider
+wrapped it in), and past the program's global options: `git -C dir -c k=v
+commit` is `git commit`, `docker --context x compose -f f.yml up` is
+`docker compose up`, `cargo +nightly build` is `cargo build`.
+
+With content capture off, only words from these fixed lists are sent:
+
+- A subcommand not on the program's list is `<program> other`, such as
+  `git other` for a git alias, or `pnpm other` for a script run by its name.
+- A second word not on its subcommand's list is left off: `npm run
+  my-script` is `npm run`, and `gh pr frobnicate` is `gh pr`. A project's
+  own script or target name is never sent.
+- A program without a list (`ls`, `python`, a program added in the
+  `commandPrograms` setting), a line that gives no subcommand
+  (`git --version`) and shell code send no `bb.command.subcommand`.
+
+With content capture on, a word not on a list is sent as it is when it is a
+plain word without a path that is not shaped like a secret, such as
+`npm run test:unit`. The `commandPrograms` setting adds programs, not
+subcommands.
 
 ## Subagents
 

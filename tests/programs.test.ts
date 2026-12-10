@@ -3,19 +3,22 @@
  * setting that adds to it, and how a command line is read for its program.
  */
 import { describe, expect, it } from "vitest";
-import { commandProgram, exitOneIsAnswer, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
+import { commandProgram, commandSubcommand, exitOneIsAnswer, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
 import { simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
 
 const DEFAULTS = programTable(null);
 const program = (command: string, content = false, table = DEFAULTS) =>
   commandProgram(unwrapCommand(command), content, table);
+const subcommand = (command: string, content = false, table = DEFAULTS) =>
+  commandSubcommand(unwrapCommand(command), content, table);
 
 describe("the program of a command", () => {
   it.each([
     ["git status", "git", "vcs"],
     ["npm test", "npm", "package"],
     ["pnpm install --frozen-lockfile", "pnpm", "package"],
-    ["python3 script.py", "python3", "runtime"],
+    ["python3 script.py", "python", "runtime"],
+    ["pip3 install -r requirements.txt", "pip", "package"],
     ["make -j8", "make", "build"],
     ["vitest run", "vitest", "test"],
     ["eslint .", "eslint", "lint"],
@@ -164,8 +167,8 @@ describe("a wrapper's options and a project's own files", () => {
     ["pnpm --filter eslint exec vitest", "vitest", "test"],
     ["python3 -m pytest -q", "pytest", "test"],
     ["python3 -W ignore -m pytest", "pytest", "test"],
-    ["python3 train.py -m git", "python3", "runtime"],
-    ["python3 -c 'import git' -m git", "python3", "runtime"],
+    ["python3 train.py -m git", "python", "runtime"],
+    ["python3 -c 'import git' -m git", "python", "runtime"],
   ])("names %s after %s (%s)", (command, name, category) => {
     expect(program(command)).toEqual({ name, category });
   });
@@ -271,5 +274,112 @@ describe("the programs setting", () => {
     const message = programsMessage(invalidPrograms("./x.sh"));
     expect(message).toContain('"./x.sh"');
     expect(message).toContain("my-tool:deploy");
+  });
+});
+
+describe("the subcommand of a command", () => {
+  it.each([
+    ["git commit -m 'fix the thing'", "git commit"],
+    ["git status --short", "git status"],
+    ["git stash pop", "git stash pop"],
+    ["git stash -m wip", "git stash"],
+    ["git worktree add ../x -b y", "git worktree add"],
+    ["gh pr create --title t --body b", "gh pr create"],
+    ["gh pr view 123 --json title", "gh pr view"],
+    ["gh run watch 123", "gh run watch"],
+    ["gh api repos/acme/app/pulls", "gh api"],
+    ["npm install", "npm install"],
+    ["npm i -D vitest", "npm install"],
+    ["npm ci", "npm ci"],
+    ["npm test -- --grep x", "npm test"],
+    ["npm run test", "npm run test"],
+    ["npm run -s typecheck", "npm run typecheck"],
+    ["pnpm lint", "pnpm lint"],
+    ["pnpm --filter web build", "pnpm build"],
+    ["pnpm add zod", "pnpm add"],
+    ["yarn build", "yarn build"],
+    ["bun run dev", "bun run dev"],
+    ["cargo build --release", "cargo build"],
+    ["cargo t", "cargo test"],
+    ["cargo +nightly clippy -- -D warnings", "cargo clippy"],
+    ["go test ./...", "go test"],
+    ["go mod tidy", "go mod tidy"],
+    ["uv pip install rich", "uv pip install"],
+    ["uv sync", "uv sync"],
+    ["pip3 install -r requirements.txt", "pip install"],
+    ["python3 -m pip install rich", "pip install"],
+    ["docker compose -f dev.yml up -d", "docker compose up"],
+    ["docker run --rm -it alpine sh", "docker run"],
+    ["kubectl -n prod get pods", "kubectl get"],
+    ["kubectl rollout restart deploy/web", "kubectl rollout restart"],
+    ["terraform -chdir=infra plan", "terraform plan"],
+    ["tofu apply", "tofu apply"],
+    ["make -j 8 test", "make test"],
+    ["brew install jq", "brew install"],
+  ])("reads %s as %s", (command, expected) => {
+    expect(subcommand(command)).toBe(expected);
+  });
+
+  it("skips global options before the subcommand", () => {
+    expect(subcommand("git -C /some/dir -c user.name=x --no-pager log --oneline")).toBe("git log");
+    expect(subcommand("git --git-dir=/x/.git status")).toBe("git status");
+    expect(subcommand("docker --context remote ps")).toBe("docker ps");
+    expect(subcommand("docker -H ssh://host compose -p proj --env-file .env down")).toBe("docker compose down");
+    expect(subcommand("npm --prefix web -w app run build")).toBe("npm run build");
+    expect(subcommand("cargo --config build.jobs=2 -Z unstable-options build")).toBe("cargo build");
+  });
+
+  it("looks through the same wrappers and setup as the program", () => {
+    expect(subcommand("cd app && git commit -m x")).toBe("git commit");
+    expect(subcommand("/bin/bash -lc 'cd repo && git push origin main'")).toBe("git push");
+    expect(subcommand("sudo -u deploy docker compose pull")).toBe("docker compose pull");
+    expect(subcommand("time timeout 30 npm test")).toBe("npm test");
+    expect(subcommand("CI=1 /usr/bin/git fetch")).toBe("git fetch");
+    expect(subcommand('echo "== push =="; git push')).toBe("git push");
+    expect(subcommand("uv run python -m pip list")).toBe("pip list");
+    expect(subcommand("Git.exe status")).toBe("git status");
+  });
+
+  it("takes the first command that matters on a compound line", () => {
+    expect(subcommand("git add -A && git commit -m x && git push")).toBe("git add");
+    expect(subcommand("npm ci; npm test")).toBe("npm ci");
+    expect(subcommand("git diff | head -50")).toBe("git diff");
+    expect(subcommand("ls && git status")).toBeNull();
+  });
+
+  it("sends other for a subcommand not on the list, and leaves off a second word not on its list", () => {
+    expect(subcommand("git my-alias --x")).toBe("git other");
+    expect(subcommand("pnpm deploy-acme-prod")).toBe("pnpm other");
+    expect(subcommand("make acme-target")).toBe("make other");
+    expect(subcommand("cargo $(echo build)")).toBe("cargo other");
+    expect(subcommand("npm run deploy-acme-prod")).toBe("npm run");
+    expect(subcommand("npm run test:unit")).toBe("npm run");
+    expect(subcommand("gh pr frobnicate")).toBe("gh pr");
+    expect(subcommand("git stash")).toBe("git stash");
+  });
+
+  it("is null for a program without a list and a line without a subcommand", () => {
+    expect(subcommand("ls -la")).toBeNull();
+    expect(subcommand("python manage.py migrate")).toBeNull();
+    expect(subcommand("./scripts/make test")).toBeNull();
+    expect(subcommand("my-tool build")).toBeNull();
+    expect(subcommand("git --version")).toBeNull();
+    expect(subcommand("git -C dir")).toBeNull();
+    expect(subcommand("for f in *; do git add $f; done")).toBeNull();
+    expect(subcommand("")).toBeNull();
+  });
+
+  it("with content, sends a plain word not on the list, and nothing that is not plain", () => {
+    expect(subcommand("git my-alias", true)).toBe("git my-alias");
+    expect(subcommand("npm run test:unit", true)).toBe("npm run test:unit");
+    expect(subcommand("gh pr frobnicate", true)).toBe("gh pr frobnicate");
+    expect(subcommand("npm i", true)).toBe("npm install");
+    expect(subcommand("cargo $(echo build)", true)).toBe("cargo other");
+    expect(subcommand("npm run ./x/y", true)).toBe("npm run");
+    expect(subcommand("git ghp_abcdefghijklmnopqrstuvwxyz0123456789", true)).toBe("git other");
+  });
+
+  it("follows a program the user recategorized", () => {
+    expect(subcommand("git push", false, programTable("git:mine"))).toBe("git push");
   });
 });

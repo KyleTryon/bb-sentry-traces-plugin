@@ -569,6 +569,7 @@ export class TraceBuilder {
       callEnd: null,
       exitCode: null,
       program: null,
+      subcommand: null,
       errorType: null,
       error: null,
       args: null,
@@ -724,9 +725,10 @@ export class TraceBuilder {
   private renameCommand(span: Span, item: Json): void {
     const command = item['command'];
     if (Array.isArray(command) ? command.length === 0 : !text(command).trim()) return;
-    const { program, name, detail, args } = describe(item, this.content, this.programs);
+    const { program, subcommand, name, detail, args } = describe(item, this.content, this.programs);
     this.noteCommandLine(span.id, item);
     span.program = program;
+    span.subcommand = subcommand;
     if (!this.content) return;
     span.name = name;
     span.detail = detail;

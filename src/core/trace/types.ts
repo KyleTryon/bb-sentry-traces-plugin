@@ -96,6 +96,12 @@ export interface Span {
    * of the command line. Null for everything else.
    */
   program: CommandProgram | null;
+  /**
+   * For a command: what it asked its program to do, as `git commit`. Without
+   * content capture, only words from the program's fixed list of
+   * subcommands. Null for everything else, and for a program with no list.
+   */
+  subcommand: string | null;
   errorType: ErrorType | null;
   /**
    * What went wrong. A tool's own error text is tool output, so it is kept

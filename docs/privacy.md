@@ -14,6 +14,10 @@ With `captureContent` off (the default), a span carries only:
 - for a command, the program it ran when that program is on the list of
   [command programs](attributes.md#command-programs), and `other` when
   it is not
+- for a command of a program with well-known subcommands, its subcommand
+  from a fixed list (`git commit`, `npm run test`), `<program> other` when
+  it is not on the list, and never a project's own script name; see
+  [command subcommands](attributes.md#command-subcommands)
 - start and end times, status, exit code, and a fixed error type
 - error messages only when they are a short code (`overloaded_error`,
   `ENOENT`). Free-text error messages are content.

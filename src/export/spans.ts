@@ -571,6 +571,8 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           // A name from the list of known programs, or `other`: never the command line.
           "bb.command.program": span.kind === "command" ? span.program?.name : undefined,
           "bb.command.category": span.kind === "command" ? span.program?.category : undefined,
+          // `git commit`: words from the program's fixed list of subcommands, never its arguments.
+          "bb.command.subcommand": span.kind === "command" ? (span.subcommand ?? undefined) : undefined,
           "bb.span.detail": captureContent && span.detail ? scrub(span.detail, 300) : undefined,
         },
         error,
