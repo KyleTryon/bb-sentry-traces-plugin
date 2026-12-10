@@ -55,6 +55,7 @@ unencrypted.
 | `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. See [What is sent](#what-is-sent). |
 | `environment` | none | A name for Sentry's environment filter, such as `laptop`: no spaces or slashes, not `None`, at most 64 characters. |
 | `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose threads are never read for export or sent. |
+| `organization` | none | Your Sentry organization's slug, such as `acme` (from `acme.sentry.io`), or the address of any of its pages; a self-hosted Sentry needs its `/organizations/<slug>/` address. Used only by `link` and `status` to print links. It is never sent. |
 | `commandPrograms` | none | More program names to report on command spans, such as `deploy-tool, ship:deploy`. `:category` sets a category; otherwise it is `custom`. See [Command programs](docs/attributes.md#command-programs). |
 
 Sending starts with the turns that finish after it is turned on. A thread's
@@ -102,6 +103,7 @@ for a Sentry project you would trust with the transcript.
 ```
 bb sentry-traces status [--json]
 bb sentry-traces test [--json]
+bb sentry-traces link [thread-id] [--json]
 bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] [--summary]
 ```
 
@@ -109,6 +111,10 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
   key), what was sent, the last failure, and the trace providers that
   reported in the last 30 days.
 - `test` sends one synthetic trace. It works while `enabled` is off.
+- `link` prints the address of a thread's conversation in Sentry, where
+  every turn of it shows, whatever trace each went to. It needs the
+  `organization` setting, asks Sentry nothing, and says so when the plugin
+  has no record of sending the thread. Run in a thread, it links that one.
 - `export` prints the OTLP JSON a thread would send, following the
   `captureContent` setting (`--content` adds content when it is off). It
   sends nothing and records nothing. Start with `--summary`.

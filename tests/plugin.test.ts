@@ -1390,6 +1390,59 @@ describe("bb sentry-traces", () => {
     expect(result.stderr).toContain("Sentry answered 403");
   });
 
+  it("link prints the thread's conversation in Sentry, and says when Sentry has none of it", async () => {
+    const { harness, history, emit, sent } = await setup({ settings: { organization: "acme" } });
+    const before = await harness.behavior.runCli(["link", THREAD]);
+    expect(before.exitCode).toBe(0);
+    expect(before.stdout).toBe(`https://acme.sentry.io/explore/conversations/${THREAD}/`);
+    expect(before.stderr).toContain("no record of sending this thread yet");
+
+    history.turn();
+    await emit("thread.idle");
+    expect(sent).toHaveLength(1);
+    const after = await harness.behavior.runCli(["link"], { threadId: THREAD });
+    expect(after.stdout).toBe(`https://acme.sentry.io/explore/conversations/${THREAD}/`);
+    expect(after.stderr).toBe("");
+    const json = JSON.parse((await harness.behavior.runCli(["link", THREAD, "--json"])).stdout) as {
+      threadId: string;
+      note: string | null;
+      lastSentAt: number | null;
+    };
+    expect(json).toMatchObject({ threadId: THREAD, note: null });
+    expect(typeof json.lastSentAt).toBe("number");
+
+    // The organization is only for links: no request carries it.
+    expect(JSON.stringify(sent)).not.toContain("acme");
+    const status = await harness.behavior.runCli(["status"]);
+    expect(status.stdout).toContain("conversations: https://acme.sentry.io/explore/conversations/");
+  });
+
+  it("link says why Sentry has none of a thread that was never sent", async () => {
+    const off = await setup({ settings: { organization: "acme", enabled: false } });
+    expect((await off.harness.behavior.runCli(["link", THREAD])).stderr).toContain("Sending is off");
+    const excluded = await setup({ settings: { organization: "acme", excludedProjects: "proj_1" } });
+    expect((await excluded.harness.behavior.runCli(["link", THREAD])).stderr).toContain("project is not sent");
+  });
+
+  it("link explains a missing organization or thread, and the setting refuses what cannot link", async () => {
+    const { harness } = await setup();
+    const unset = await harness.behavior.runCli(["link", THREAD]);
+    expect(unset.exitCode).not.toBe(0);
+    expect(unset.stderr).toContain("No Sentry organization is set.");
+    expect(unset.stderr).toContain("bb plugin config sentry-traces set organization <slug>");
+    expect((await harness.behavior.runCli(["status"])).stdout).toContain("set organization for links");
+
+    await expect(harness.behavior.setSettings({ organization: "https://sentry.example.com/" })).rejects.toThrow(
+      /does not name an organization/,
+    );
+    const dsn = harness.behavior.setSettings({ organization: "https://KEY-TEXT-heron@o1.ingest.sentry.io/1" });
+    await expect(dsn).rejects.toThrow(/looks like a DSN/);
+    await expect(dsn).rejects.not.toThrow(/KEY-TEXT-heron/);
+    await harness.behavior.setSettings({ organization: "https://acme.sentry.io/issues/" });
+    expect((await harness.behavior.runCli(["link"])).stderr).toContain("bb sentry-traces link <thread-id>");
+    expect((await harness.behavior.runCli(["link", "thr_missing"])).stderr).toContain("No thread with id thr_missing");
+  });
+
   it("export prints the OTLP JSON without sending or recording anything", async () => {
     const { bb, harness, history, sent } = await setup();
     history.turn();

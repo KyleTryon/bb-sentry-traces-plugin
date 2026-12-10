@@ -27,6 +27,9 @@ arguments, tool outputs, file paths, error text, the thread title, or the
 task a subagent was given. Without the first prompt, Sentry lists each
 conversation as untitled.
 
+The `organization` setting is never sent. It only builds the links that
+`bb sentry-traces link` and `status` print.
+
 ## With content capture on
 
 With `captureContent` on, spans also carry the prompt and replies

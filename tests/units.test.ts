@@ -8,6 +8,7 @@ import { recap, rescrub, scrub, scrubLine, scrubTail } from "../src/core/scrub/c
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans } from "../src/sentry.js";
+import { conversationUrl, parseOrganization } from "../src/links.js";
 import { syntheticSpans } from "../src/synthetic.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { readRateLimit } from "../src/core/rate-limit.js";
@@ -109,6 +110,50 @@ describe("parseDsn", () => {
       ok: false,
       reason: "The DSN's public key is not valid.",
     });
+  });
+});
+
+describe("parseOrganization", () => {
+  it.each([
+    ["acme", "https://acme.sentry.io"],
+    [" Acme-Labs_2 ", "https://acme-labs_2.sentry.io"],
+    ["https://acme.sentry.io/issues/?project=1", "https://acme.sentry.io"],
+    ["https://sentry.io/organizations/acme/issues/", "https://acme.sentry.io"],
+    ["https://us.sentry.io/organizations/acme/", "https://acme.sentry.io"],
+    ["https://sentry.example.com/organizations/acme/issues/", "https://sentry.example.com/organizations/acme"],
+    ["http://localhost:9000/sentry/organizations/acme/", "http://localhost:9000/sentry/organizations/acme"],
+  ])("reads %j", (value, base) => {
+    expect(parseOrganization(value)).toEqual({ ok: true, base });
+  });
+
+  it.each([
+    ["", /No Sentry organization is set/],
+    ["12345", /Not an organization slug/],
+    ["acme corp", /Not an organization slug/],
+    ["https://us.sentry.io/", /does not name an organization/],
+    ["https://o42.ingest.us.sentry.io/4500000000000001", /does not name an organization/],
+    ["https://sentry.example.com/issues/", /\/organizations\/<slug>\//],
+    ["ftp://acme.sentry.io/", /https:\/\//],
+  ])("refuses %j", (value, reason) => {
+    const result = parseOrganization(value);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toMatch(reason);
+  });
+
+  it("refuses a DSN without echoing its key", () => {
+    const result = parseOrganization(DSN);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toContain("DSN");
+    expect(JSON.stringify(result)).not.toContain("0123456789abcdef");
+  });
+
+  it("puts the thread id in the path, escaped", () => {
+    expect(conversationUrl("https://acme.sentry.io", "thr_q9")).toBe(
+      "https://acme.sentry.io/explore/conversations/thr_q9/",
+    );
+    expect(conversationUrl("https://acme.sentry.io", "a/b?c")).toBe(
+      "https://acme.sentry.io/explore/conversations/a%2Fb%3Fc/",
+    );
   });
 });
 

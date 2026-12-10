@@ -1,13 +1,14 @@
 /**
- * `bb sentry-traces`: check the setup, send one synthetic trace, and look at
- * what a thread would send without sending it.
+ * `bb sentry-traces`: check the setup, send one synthetic trace, look at
+ * what a thread would send without sending it, and link to a thread in Sentry.
  */
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Exporter } from "./export/exporter.js";
-import { projectIds } from "./export/settings.js";
+import { excludes, projectIds } from "./export/settings.js";
 import type { ExportSettings } from "./export/types.js";
 import { envelope, type OtlpSpan } from "./core/otlp.js";
 import { errorMessage } from "./core/text.js";
+import { conversationsUrl, conversationUrl, parseOrganization } from "./links.js";
 import { syntheticSpans } from "./synthetic.js";
 import { parseDsn, sendSpans, type Fetch } from "./sentry.js";
 import { VERSION } from "./version.js";
@@ -20,6 +21,8 @@ const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
 export interface CliDeps {
   exporter: Exporter;
   settings: () => Promise<ExportSettings>;
+  /** The `organization` setting, for links. It is never sent. */
+  organization: () => Promise<string>;
   fetch?: Fetch;
   now?: () => number;
 }
@@ -37,6 +40,29 @@ function describeSpan(span: OtlpSpan): string {
   const ms = (BigInt(span.endTimeUnixNano) - BigInt(span.startTimeUnixNano)) / 1_000_000n;
   const failed = span.status.code === 2 ? "  ERROR" : "";
   return `${span.parentSpanId ? "  " : ""}${span.name}  ${ms}ms${failed}`;
+}
+
+/** The thread a command names, or the one it runs in; fails clearly when there is none. */
+async function readThread(deps: CliDeps, threadId: string | undefined, command: string) {
+  if (!threadId) {
+    throw new PluginCliError("No thread given.", {
+      code: "thread_required",
+      hint: `Pass a thread id: \`bb ${CLI_NAME} ${command} <thread-id>\`.`,
+    });
+  }
+  const thread = await deps.exporter.threadInfo(threadId).catch((cause: unknown) => {
+    throw new PluginCliError(`Could not read thread ${threadId}: ${errorMessage(cause)}`, {
+      code: "thread_unreadable",
+      hint: "Try again in a moment.",
+    });
+  });
+  if (!thread) {
+    throw new PluginCliError(`No thread with id ${threadId}.`, {
+      code: "thread_not_found",
+      hint: "Run `bb thread list` to see thread ids.",
+    });
+  }
+  return thread;
 }
 
 export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
@@ -61,6 +87,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
             const stats = await deps.exporter.stats();
             const queues = await deps.exporter.queueSizes();
             const providers = await deps.exporter.providerStatus();
+            const organization = parseOrganization(await deps.organization());
             const report = {
               version: VERSION,
               enabled: settings.enabled,
@@ -72,6 +99,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               captureContent: settings.captureContent,
               environment: settings.environment || null,
               excludedProjects: projectIds(settings.excludedProjects),
+              conversations: organization.ok ? conversationsUrl(organization.base) : null,
               stats,
               pendingRetries: queues.retries,
               openTraces: queues.openTraces,
@@ -90,6 +118,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               `  content capture: ${settings.captureContent ? "on (prompts, replies, thinking, tool arguments and outputs are sent)" : "off (names, timing, status and token counts only)"}`,
               `  environment: ${settings.environment || "(none)"}`,
               `  projects not sent: ${report.excludedProjects.join(", ") || "(none)"}`,
+              `  conversations: ${report.conversations ?? `set organization for links (bb plugin config ${CLI_NAME} set organization <slug>)`}`,
               `Sent: ${stats.turnsSent} turns, ${stats.spansSent} spans, ${stats.workflowsSent} workflow runs, ${stats.tracesSent} provider traces`,
               `  last success: ${ago(stats.lastSuccessAt, at)}`,
               `  failures: ${stats.failures}${stats.lastError ? ` (last ${ago(stats.lastFailureAt, at)}: ${stats.lastError})` : ""}`,
@@ -160,6 +189,55 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
           },
         }),
 
+        link: cliCommand({
+          summary: "Print the link to a thread's conversation in Sentry",
+          description:
+            "Sentry shows every turn of a thread in one conversation, whatever trace each went to. The link is " +
+            "built from the organization setting and the thread id; nothing is asked of Sentry. A turn takes a " +
+            "few minutes to show there after it finishes.",
+          positionals: [
+            {
+              name: "thread",
+              description: "Thread id; defaults to the thread the command runs in",
+            },
+          ],
+          options: {
+            json: { type: "boolean", description: "Print machine-readable JSON" },
+          },
+          async run(input, ctx) {
+            const organization = parseOrganization(await deps.organization());
+            if (!organization.ok) {
+              throw new PluginCliError(organization.reason, {
+                code: "not_configured",
+                hint:
+                  `Set it with \`bb plugin config ${CLI_NAME} set organization <slug>\`: the slug is the ` +
+                  "first part of your Sentry address, as acme in acme.sentry.io.",
+              });
+            }
+            const thread = await readThread(deps, input.positionals.thread ?? ctx.threadId, "link");
+            const url = conversationUrl(organization.base, thread.id);
+            const lastSentAt = await deps.exporter.lastSentAt(thread.id);
+            const settings = await deps.settings();
+            // Older versions kept no record of when a thread was sent.
+            let note: string | null = null;
+            if (lastSentAt === null) {
+              note = excludes(settings, thread.projectId)
+                ? "This thread's project is not sent, so Sentry has none of it."
+                : !settings.enabled || !parseDsn(settings.dsn).ok
+                  ? "Sending is off, and there is no record of sending this thread before."
+                  : "There is no record of sending this thread yet: a turn is sent when it finishes and shows in Sentry a few minutes later.";
+            }
+            if (input.options.json) {
+              return { exitCode: 0, stdout: JSON.stringify({ threadId: thread.id, url, lastSentAt, note }) };
+            }
+            return {
+              exitCode: 0,
+              stdout: url,
+              ...(note ? { stderr: note } : {}),
+            };
+          },
+        }),
+
         export: cliCommand({
           summary: "Print the OTLP JSON a thread would send, without sending it",
           description:
@@ -196,25 +274,8 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
             },
           },
           async run(input, ctx) {
-            const threadId = input.positionals.thread ?? ctx.threadId;
-            if (!threadId) {
-              throw new PluginCliError("No thread to export.", {
-                code: "thread_required",
-                hint: `Pass a thread id: \`bb ${CLI_NAME} export <thread-id>\`.`,
-              });
-            }
-            const thread = await deps.exporter.threadInfo(threadId).catch((cause: unknown) => {
-              throw new PluginCliError(`Could not read thread ${threadId}: ${errorMessage(cause)}`, {
-                code: "thread_unreadable",
-                hint: "Try again in a moment.",
-              });
-            });
-            if (!thread) {
-              throw new PluginCliError(`No thread with id ${threadId}.`, {
-                code: "thread_not_found",
-                hint: "Run `bb thread list` to see thread ids.",
-              });
-            }
+            const thread = await readThread(deps, input.positionals.thread ?? ctx.threadId, "export");
+            const threadId = thread.id;
             const settings = await deps.settings();
             const captureContent = settings.captureContent || input.options.content === true;
             const preview = await deps.exporter.preview(thread, {
