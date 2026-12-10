@@ -40,7 +40,6 @@ export function callAt(turns: readonly Turn[], at: number): CallAt | null {
   if (!turn) return null;
   const running = turn.spans.filter(
     (span) =>
-      span.kind !== "subagent" &&
       isToolCall(span) &&
       span.start <= at &&
       (span.end === null || at <= span.end),
