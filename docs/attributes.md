@@ -157,12 +157,16 @@ or failing, command spans also carry `bb.command.program` and
 | `cloud` | `docker`, `podman`, `kubectl`, `helm`, `terraform`, `aws`, `gcloud`, `az`, `vercel`, `wrangler` |
 | `system` | `ps`, `kill`, `env`, `which`, `echo`, `sleep`, `open`, `osascript`, `launchctl`, `sudo` |
 | `shell` | `bash`, `sh`, `zsh`, `fish` |
-| `agent` | `bb`, `sentry`, `claude`, `codex` |
+| `agent` | `bb`, `sentry`, `claude`, `codex`, `gemini`, `opencode`, `agy`, `cursor-agent`, `droid` |
 
 The full list is in
 [src/core/trace/programs.ts](../src/core/trace/programs.ts). The program is
 the first command that matters on the line, past `cd dir &&`, `VAR=value`,
-a printed label and the shell a provider wrapped it in. A wrapper such as
+a printed label, a `sleep` or `wait`, and the shell a provider wrapped it
+in. Every simple command of a line counts, whether `&&`, `||`, `;`, `|`, a
+background `&` or a subshell's parentheses separate them:
+`npm run dev & sleep 5 && curl …` is `npm`, `sleep 30 && gh run view` is
+`gh`, and `(cd web && npm ci) && npm test` is `npm`. A wrapper such as
 `npx`, `pnpm exec`, `uv run`, `python -m`, `sudo`, `env` or `timeout` is
 looked through to the program it runs when that one is on the list. Paths
 and Windows extensions are dropped, and a versioned name such as
@@ -186,22 +190,32 @@ restart`. The value starts with the program so that grouping by it alone
 reads well: `run` means different things to `npm`, `cargo`, `docker` and
 `gh`.
 
-| Programs | Subcommands, for example |
-| --- | --- |
-| `git` | `commit`, `push`, `pull`, `status`, `diff`, `log`, `checkout`, `switch`, `rebase`, `merge`, `add`, `fetch`, `clone`; `stash`, `worktree`, `remote`, `submodule`, `bisect` and `lfs` with their verbs |
-| `gh` | `pr`, `issue`, `run`, `workflow`, `repo`, `release`, `auth`, … with their verbs (`gh pr create`, `gh run watch`); `api`, `browse` |
-| `npm`, `pnpm`, `yarn`, `bun` | `install`, `ci`, `add`, `remove`, `update`, `test`, `run`, `exec`, `publish`, …; `run` with a common script name |
-| `cargo`, `go`, `rustup` | `build`, `check`, `clippy`, `test`, `run`, `fmt`, `add`; `go mod tidy` |
-| `pip`, `uv`, `poetry` | `install`, `sync`, `add`, `lock`, `run`; `uv pip install`, `uv tool run` |
-| `docker`, `docker-compose`, `podman`, `kubectl`, `helm` | `run`, `build`, `ps`, `exec`, `logs`; `docker compose up`; `get`, `apply`, `describe`; `helm install` |
-| `terraform`, `tofu`, `brew` | `init`, `plan`, `apply`; `brew install` |
-| `make`, `just` | a common target name |
+About 240 programs have a list. For example:
+
+| Kind | Programs | Values, for example |
+| --- | --- | --- |
+| Version control | `git`, `gh`, `glab`, `jj`, `hg`, `svn`, `sl`, `gt`, `git-lfs` | `git commit`, `git stash pop`, `gh pr create`, `gh run watch`, `glab mr create`, `jj git push`, `gt submit` |
+| JavaScript | `npm`, `pnpm`, `yarn`, `bun`, `deno`, `corepack`, `volta`, `nvm`, `fnm` | `npm install`, `npm run test`, `pnpm lint`, `deno task dev`, `nvm use` |
+| Python, Ruby, PHP | `pip`, `pipx`, `uv`, `poetry`, `pdm`, `hatch`, `conda`, `gem`, `bundle`, `composer`, `rails`, `django-admin` | `pip install`, `uv pip install`, `poetry add`, `bundle exec`, `rails generate` |
+| Compiled languages | `cargo`, `rustup`, `go`, `dotnet`, `mvn`, `gradle`, `gradlew`, `sbt`, `swift`, `mix`, `cabal`, `stack`, `dart`, `flutter` | `cargo clippy`, `go mod tidy`, `dotnet add package`, `mvn clean`, `gradlew assembleDebug`, `flutter build apk` |
+| Build and frameworks | `make`, `just`, `task`, `bazel`, `turbo`, `nx`, `ng`, `next`, `vite`, `astro`, `expo`, `prisma`, `xcrun` | `make test`, `turbo run build`, `next build`, `prisma migrate dev`, `xcrun simctl boot` |
+| Tests and linters | `vitest`, `playwright`, `cypress`, `ruff`, `biome`, `golangci-lint`, `pre-commit`, `semgrep`, `trivy`, `snyk` | `playwright test`, `ruff check`, `pre-commit run`, `snyk test` |
+| Containers and clusters | `docker`, `podman`, `nerdctl`, `kubectl`, `helm`, `kind`, `minikube`, `k3d`, `argocd`, `skaffold` | `docker compose up`, `kubectl rollout restart`, `helm repo update`, `kind create cluster` |
+| Cloud and infrastructure | `aws`, `gcloud`, `az`, `terraform`, `tofu`, `pulumi`, `cdk`, `sam`, `vault` | `aws s3 cp`, `aws sts get-caller-identity`, `gcloud run deploy`, `az aks get-credentials`, `terraform plan` |
+| Hosting and vendor CLIs | `vercel`, `netlify`, `wrangler`, `fly`, `heroku`, `firebase`, `supabase`, `sentry`, `sentry-cli`, `circleci`, `bk`, `stripe`, `op`, `jira`, `datadog-ci`, `neonctl`, `turso`, `shopify` | `wrangler deploy`, `supabase db push`, `sentry issue view`, `sentry-cli sourcemaps upload`, `circleci config validate` |
+| Coding agents | `bb`, `claude`, `codex`, `gemini`, `opencode`, `agy`, `cursor-agent`, `copilot`, `droid`, `grok`, `goose`, `ollama` | `bb thread tell`, `claude mcp add`, `codex exec`, `opencode run`, `ollama pull` |
+| System | `brew`, `apt`, `apt-get`, `dnf`, `apk`, `systemctl`, `launchctl`, `ip`, `nmcli`, `ufw`, `tmux`, `security` | `brew install`, `apt-get install`, `systemctl restart`, `ip address`, `tmux new-session` |
+
+Common Unix commands such as `ls`, `grep`, `sed`, `cat`, `find` or `dd` have
+no subcommands: the word after them is a path, a pattern or an option, so
+they carry `bb.command.program` (category `file`, `search` or `system`) and
+no `bb.command.subcommand`.
 
 Common script and target names are `test`, `build`, `lint`, `dev`, `check`,
 `typecheck`, `format`, `start`, `clean`, `e2e`, `coverage`, `deploy` and a
 few more. Aliases report as the subcommand they stand for: `npm i` is
 `npm install`, `cargo t` is `cargo test`. The full lists are in
-[src/core/trace/programs.ts](../src/core/trace/programs.ts).
+[src/core/trace/subcommands.ts](../src/core/trace/subcommands.ts).
 
 The subcommand is read from the same command as the program, through the
 same wrappers (`sudo`, `timeout`, `python -m pip`, a shell a provider

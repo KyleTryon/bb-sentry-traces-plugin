@@ -12,7 +12,21 @@ All notable changes to this plugin are listed here. Versions follow
   from status checks and tests from installs. Without content capture only
   words from fixed lists per program are sent; anything else is
   `<program> other`, and a project's own script names are never sent. See
-  [Command subcommands](docs/attributes.md#command-subcommands).
+  [Command subcommands](docs/attributes.md#command-subcommands). About 240
+  programs have a list, across version control, package managers, build
+  tools, clouds, hosting and vendor CLIs (`sentry`, `circleci`, `glab`,
+  `wrangler`, `supabase`, …) and coding agents (`claude`, `codex`,
+  `opencode`, `agy`, `cursor-agent`, …).
+- New programs on the list: more coding agents (`agy`, `hermes`, `droid`),
+  vendor CLIs (`circleci`, `bk`, `act`, `gt`, `jira`, `snyk`,
+  `datadog-ci`, `neonctl`, `turso`, `pscale`, `shopify`, …) and Linux and
+  macOS system tools (`dd`, `nmcli`, `ufw`, `strace`, `gdb`, `lsblk`, …).
+  These were `other` before.
+- Changed: a `sleep` or `wait` before the command that matters is skipped
+  like a printed label, so `sleep 30 && gh run view` reports `gh`, not
+  `sleep`. A subshell's closing parenthesis no longer sticks to the word
+  before it, so `(cd web && npm ci)` reads as `npm ci`, and `time (make
+  test)` reports `make`.
 - Changed: `python3` and `pip3` now report as `bb.command.program`
   `python` and `pip`, like other versioned names. Dashboards that group or
   filter by `python3` or `pip3` see those commands under `python` and `pip`

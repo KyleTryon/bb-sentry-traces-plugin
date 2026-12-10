@@ -138,6 +138,10 @@ function shellCommands(command: string): string[][] {
       index++;
     } else if ((char === "(" || char === ")" || char === "{" || char === "}") && !inWord) {
       endCommand();
+    } else if (char === ")" && !word.endsWith("(")) {
+      // A subshell's end right after a word, `(cd web && npm ci)`, ends the command
+      // and is not part of the word. `spawn()` keeps its parentheses.
+      endCommand();
     } else {
       word += char;
       inWord = true;

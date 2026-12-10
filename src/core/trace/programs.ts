@@ -4,6 +4,7 @@
  * and its category, or `other`. Pure: no bb, no I/O.
  */
 import { basename, isSetup, isShellCode, simpleCommands } from "./shell.js";
+import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "./subcommands.js";
 import { scrubSecrets } from "../scrub/secrets.js";
 
 /** The name and category sent for a program not on the list, and for no program at all. */
@@ -23,6 +24,7 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "mvn", "mvnw", "gradle", "gradlew", "sbt", "lein", "dotnet", "nuget", "pod", "carthage",
     "mix", "hex", "rebar3", "opam", "cabal", "stack", "ghcup", "luarocks", "cpan", "cpanm",
     "conan", "vcpkg", "asdf", "mise", "pkgx", "jbang", "sdk", "dart", "pub", "flutter",
+    "nuxi",
   ],
   runtime: [
     "node", "python", "py", "ipython", "ruby", "irb", "php", "perl", "java", "kotlin",
@@ -69,6 +71,7 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "file", "xxd", "hexdump", "od", "strings", "realpath", "readlink", "dirname", "basename", "mktemp",
     "split", "paste", "join", "column", "nl", "fold", "fmt", "rev", "tac", "tee", "truncate", "shasum",
     "sha256sum", "sha1sum", "md5", "md5sum", "base64", "iconv", "dos2unix", "exa", "eza", "lsd",
+    "sha512sum", "b2sum", "cksum", "shuf", "numfmt", "envsubst", "gpg", "age", "lz4", "cpio", "unrar", "rename",
     "pbcopy", "pbpaste", "ditto", "install", "shred", "sqlite3", "csvlook", "mlr", "xsv", "qsv",
     "pandoc", "convert", "magick", "ffmpeg", "ffprobe", "sips", "pdftotext", "plutil", "vim", "nvim",
     "nano", "code", "cursor", "zed", "subl",
@@ -88,6 +91,8 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "gcloud", "gsutil", "bq", "az", "azd", "func", "doctl", "flyctl", "fly", "vercel", "netlify",
     "wrangler", "heroku", "railway", "render", "firebase", "supabase", "amplify", "serverless", "sls",
     "oci", "ibmcloud", "linode-cli", "hcloud", "scw", "stripe", "sentry-cli", "op", "doppler", "sops",
+    "limactl", "circleci", "bk", "buildkite-agent", "act", "jira", "snyk", "datadog-ci", "neonctl", "turso",
+    "pscale", "shopify", "twilio", "codecov", "sonar-scanner", "infisical", "tsh",
   ],
   system: [
     "ps", "top", "htop", "btop", "kill", "killall", "pkill", "pgrep", "lsof", "env", "printenv", "which",
@@ -100,11 +105,18 @@ const DEFAULT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
     "false", "test", "exit", "exec", "stdbuf", "dotenv", "cd", "pwd", "pushd", "popd", "export", "unset", "set", "source",
     "read", "seq", "yes", "expr", "bc", "dc", "tput", "stty", "say", "afplay", "mdls", "xattr",
     "security", "spctl", "csrutil", "scutil", "networksetup", "powershell", "pwsh", "cmd", "wsl",
+    "dd", "nmcli", "ufw", "iptables", "nft", "hostnamectl", "timedatectl", "loginctl", "resolvectl", "udevadm",
+    "busctl", "strace", "ltrace", "dtruss", "gdb", "lldb", "valgrind", "perf", "nm", "objdump", "otool", "readelf",
+    "ldd", "lsblk", "fdisk", "parted", "blkid", "mkfs", "lscpu", "nproc", "vmstat", "iostat", "iotop", "pidof",
+    "pstree", "getent", "useradd", "usermod", "userdel", "groupadd", "passwd", "visudo", "chroot", "shutdown",
+    "reboot", "modprobe", "lsmod", "ionice", "taskset", "chattr", "lsattr", "setfacl", "getfacl", "fallocate",
+    "update-alternatives", "ldconfig", "lsb_release", "man", "tldr", "entr", "fswatch", "inotifywait",
   ],
   shell: ["bash", "sh", "zsh", "dash", "ksh", "fish", "nu", "elvish", "xonsh", "tcsh", "csh"],
   agent: [
     "bb", "sentry", "claude", "codex", "gemini", "aider", "cursor-agent", "opencode", "amp", "goose",
     "copilot", "ollama", "llm", "mcp", "qwen", "crush", "cline", "grok", "kiro", "pi",
+    "agy", "hermes", "droid", "gt",
   ],
 };
 
@@ -193,6 +205,7 @@ const COMMON_SCRIPT_NAMES = new Set([
   "coverage", "standard", "render", "exit", "exec", "env", "source", "export", "echo", "true", "false",
   "date", "id", "reset", "clear", "history", "alias", "at", "patch", "diff", "stat", "tree", "touch",
   "next", "just", "make", "stack", "mix", "repo", "sdk", "parallel", "screen", "say", "yes", "seq",
+  "rename", "perf", "man", "act", "age",
 ]);
 
 /**
@@ -293,20 +306,6 @@ const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   op: ["--env-file", "--account"],
   python: ["-W", "-X"],
   py: ["-W", "-X"],
-  // Global options of programs with subcommands, before the subcommand.
-  git: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path", "--super-prefix", "--list-cmds"],
-  gh: ["-R", "--repo", "--hostname"],
-  cargo: ["-C", "-Z", "--config", "--color", "--manifest-path"],
-  go: ["-C"],
-  docker: ["-c", "--context", "-H", "--host", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"],
-  "docker compose": ["-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi", "--progress", "--parallel"],
-  "docker-compose": ["-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi", "--progress", "--parallel"],
-  podman: ["-c", "--connection", "--url", "--root", "--runroot", "--log-level"],
-  kubectl: ["-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s", "--server", "--as", "--as-group", "-l", "--selector", "-o", "--output", "--request-timeout", "-v"],
-  helm: ["-n", "--namespace", "--kube-context", "--kubeconfig", "--registry-config", "--repository-config", "--repository-cache"],
-  pip: ["--python", "--log", "--cache-dir", "--proxy", "--retries", "--timeout"],
-  make: ["-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "-W"],
-  just: ["-f", "--justfile", "-d", "--working-directory", "--set", "--dotenv-path", "--dotenv-filename", "--shell"],
 };
 
 /**
@@ -315,7 +314,7 @@ const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
  * end of the words. A `--` ends the options.
  */
 function pastOptions(words: readonly string[], from: number, program: string, skipped: RegExp): number {
-  const valued = VALUE_OPTIONS[program] ?? [];
+  const valued = [...(VALUE_OPTIONS[program] ?? []), ...(GLOBAL_OPTIONS[program] ?? [])];
   let at = from;
   while (at < words.length) {
     const word = words[at] ?? "";
@@ -381,8 +380,18 @@ function programOfWords(words: readonly string[], content: boolean, table: Progr
   return PROGRAM_NAME.test(name) && scrubSecrets(name) === name ? { name, category: OTHER } : UNKNOWN;
 }
 
-/** Commands that often only print a label before the command that matters: `echo "== tests =="; npm test`. */
-const LABELS = new Set(["echo", "printf"]);
+/**
+ * Commands that often only print a label or wait before the command that
+ * matters: `echo "== tests =="; npm test`, `sleep 30 && gh run view`,
+ * `npm run dev & sleep 5 && curl …` keeps `npm`.
+ */
+const LABELS = new Set(["echo", "printf", "sleep", "wait"]);
+
+/** A command that is only a label, or a wrapper left with nothing to run, as `time` in `time (make test)`. */
+function isLabel(words: readonly string[]): boolean {
+  const [first = ""] = words;
+  return LABELS.has(first) || (words.length === 1 && PREFIX_WRAPPERS.has(first));
+}
 
 /**
  * The program a command line ran and its category: the first simple command
@@ -400,7 +409,7 @@ export function commandProgram(command: string, content: boolean, table: Program
 function mainCommand(command: string): readonly string[] | null {
   const commands = simpleCommands(command);
   const main =
-    commands.find((words) => !isSetup(words) && !LABELS.has(words[0] ?? "")) ??
+    commands.find((words) => !isSetup(words) && !isLabel(words)) ??
     commands.find((words) => !isSetup(words)) ??
     commands[0];
   const first = main?.[0];
@@ -432,277 +441,6 @@ export function exitOneIsAnswer(command: string, table: ProgramTable): boolean {
   return ANSWERS_WITH_ONE.has(programOfWords(last, false, table).name);
 }
 
-/**
- * Project script names that say what a script does on any project: `npm run
- * test`, `pnpm lint`, `make build`. Any other script name is the project's
- * own word and is never sent without content capture.
- */
-const SCRIPT_NAMES: readonly string[] = [
-  "test", "tests", "unit", "e2e", "integration", "coverage", "bench", "build", "compile", "bundle", "lint",
-  "format", "fmt", "fix", "check", "typecheck", "type-check", "types", "tsc", "dev", "start", "serve",
-  "preview", "watch", "clean", "install", "setup", "bootstrap", "generate", "codegen", "docs", "deploy",
-  "release", "publish", "ci", "verify", "validate", "all", "help",
-];
-
-/** What may be sent of a program's subcommands without content capture. */
-interface SubcommandList {
-  /** Its subcommands, by their canonical name. */
-  names: readonly string[];
-  /** Subcommands whose next word is also kept when it is on their list: `gh pr create`, `npm run test`. */
-  verbs?: Readonly<Record<string, readonly string[]>>;
-  /** Other spellings of a subcommand, sent as its canonical name: `npm i` is `npm install`. */
-  aliases?: Readonly<Record<string, string>>;
-  /** Whether a project script runs by its own name, `pnpm lint`, so that names on `SCRIPT_NAMES` are kept. */
-  scripts?: boolean;
-}
-
-const COMPOSE_VERBS = [
-  "up", "down", "ps", "logs", "build", "run", "exec", "pull", "push", "start", "stop", "restart", "rm",
-  "config", "create", "kill", "ls", "images", "top", "watch", "version",
-];
-const CONTAINER_VERBS = [
-  "ls", "list", "ps", "run", "create", "start", "stop", "restart", "rm", "prune", "logs", "inspect", "exec",
-  "kill", "cp", "stats", "top", "build", "pull", "push", "tag", "history", "save", "load", "import", "use", "remove", "show", "connect", "disconnect", "df", "info", "events", "bake", "du",
-];
-const TERRAFORM: SubcommandList = {
-  names: [
-    "init", "plan", "apply", "destroy", "validate", "fmt", "output", "state", "import", "show", "workspace",
-    "providers", "refresh", "taint", "untaint", "console", "graph", "login", "logout", "version", "get",
-    "test", "force-unlock", "modules", "metadata", "help",
-  ],
-  verbs: {
-    state: ["list", "show", "mv", "rm", "pull", "push", "replace-provider", "identities"],
-    workspace: ["list", "select", "new", "delete", "show"],
-  },
-};
-
-const PACKAGE_SCRIPT_RUNNER = { run: SCRIPT_NAMES };
-
-/**
- * Subcommands that may be sent for each program, as `program subcommand`.
- * Every word here is a program's own command, never a name of the user's.
- */
-const SUBCOMMANDS: Readonly<Record<string, SubcommandList>> = {
-  git: {
-    names: [
-      "add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "check-ignore",
-      "checkout", "cherry", "cherry-pick", "clean", "clone", "commit", "config", "describe", "diff",
-      "diff-index", "diff-tree", "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object",
-      "help", "init", "lfs", "log", "ls-files", "ls-remote", "ls-tree", "maintenance", "merge", "merge-base",
-      "mv", "name-rev", "notes", "prune", "pull", "push", "range-diff", "rebase", "reflog", "remote",
-      "request-pull", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show",
-      "show-ref", "sparse-checkout", "stash", "status", "submodule", "switch", "symbolic-ref", "tag",
-      "update-index", "update-ref", "var", "version", "whatchanged", "worktree", "write-tree",
-    ],
-    verbs: {
-      stash: ["push", "pop", "apply", "list", "show", "drop", "clear", "save", "branch", "create", "store"],
-      worktree: ["add", "list", "remove", "prune", "move", "lock", "unlock", "repair"],
-      remote: ["add", "remove", "rename", "set-url", "get-url", "set-head", "set-branches", "show", "prune", "update"],
-      submodule: ["add", "status", "init", "deinit", "update", "set-branch", "set-url", "summary", "foreach", "sync", "absorbgitdirs"],
-      bisect: ["start", "bad", "good", "new", "old", "skip", "reset", "run", "log", "replay", "visualize", "terms"],
-      lfs: ["install", "track", "untrack", "pull", "push", "fetch", "ls-files", "status", "migrate", "prune", "checkout"],
-    },
-  },
-  gh: {
-    names: [
-      "pr", "issue", "run", "workflow", "repo", "release", "api", "auth", "browse", "cache", "codespace",
-      "gist", "label", "project", "search", "secret", "variable", "status", "extension", "ruleset", "attestation",
-      "config", "alias", "org", "ssh-key", "gpg-key", "completion", "help", "version",
-    ],
-    verbs: {
-      pr: [
-        "create", "list", "view", "checkout", "checks", "close", "comment", "diff", "edit", "lock", "merge",
-        "ready", "reopen", "revert", "review", "status", "unlock", "update-branch",
-      ],
-      issue: [
-        "create", "list", "view", "status", "close", "comment", "delete", "develop", "edit", "lock", "pin",
-        "reopen", "transfer", "unlock", "unpin",
-      ],
-      run: ["list", "view", "watch", "rerun", "download", "cancel", "delete"],
-      workflow: ["list", "view", "run", "enable", "disable"],
-      repo: [
-        "create", "list", "view", "clone", "fork", "sync", "edit", "delete", "rename", "archive", "unarchive",
-        "set-default", "deploy-key", "autolink", "gitignore", "license",
-      ],
-      release: ["create", "list", "view", "download", "upload", "edit", "delete", "delete-asset", "verify"],
-      auth: ["login", "logout", "refresh", "setup-git", "status", "switch", "token"],
-      cache: ["list", "delete"],
-      codespace: ["create", "list", "view", "code", "ssh", "stop", "delete", "logs", "ports", "cp", "rebuild", "edit"],
-      gist: ["create", "list", "view", "edit", "delete", "clone", "rename"],
-      label: ["create", "list", "edit", "delete", "clone"],
-      project: ["create", "list", "view", "edit", "close", "delete", "copy", "item-add", "item-create", "item-edit", "item-list", "field-list"],
-      search: ["repos", "issues", "prs", "code", "commits"],
-      secret: ["list", "set", "delete"],
-      variable: ["list", "get", "set", "delete"],
-      extension: ["install", "list", "upgrade", "remove", "create", "browse", "exec", "search"],
-      ruleset: ["list", "view", "check"],
-    },
-  },
-  npm: {
-    names: [
-      "install", "ci", "test", "run", "start", "stop", "restart", "uninstall", "update", "outdated", "audit",
-      "ls", "view", "init", "create", "link", "pack", "publish", "version", "exec", "config", "cache", "login",
-      "logout", "whoami", "doctor", "prune", "dedupe", "fund", "explain", "pkg", "rebuild", "query", "help",
-    ],
-    verbs: PACKAGE_SCRIPT_RUNNER,
-    aliases: {
-      i: "install", in: "install", add: "install", isntall: "install", t: "test", tst: "test",
-      "run-script": "run", rum: "run", urn: "run", un: "uninstall", r: "uninstall", rm: "uninstall",
-      remove: "uninstall", unlink: "uninstall", up: "update", upgrade: "update", x: "exec", c: "config",
-      list: "ls", la: "ls", ll: "ls", info: "view", show: "view", v: "view", ln: "link", innit: "init",
-      "install-clean": "ci", "clean-install": "ci", ic: "ci", why: "explain",
-    },
-  },
-  pnpm: {
-    names: [
-      "install", "add", "remove", "update", "run", "test", "exec", "dlx", "create", "init", "list", "outdated",
-      "audit", "why", "link", "unlink", "pack", "publish", "store", "prune", "dedupe", "rebuild", "fetch",
-      "import", "env", "setup", "licenses", "patch", "patch-commit", "approve-builds", "config", "deploy",
-      "self-update",
-    ],
-    verbs: PACKAGE_SCRIPT_RUNNER,
-    aliases: {
-      i: "install", t: "test", rm: "remove", un: "remove", uninstall: "remove", up: "update", upgrade: "update",
-      ls: "list", ll: "list", la: "list", "run-script": "run", x: "exec", rb: "rebuild", c: "config",
-    },
-    scripts: true,
-  },
-  yarn: {
-    names: [
-      "install", "add", "remove", "upgrade", "up", "run", "test", "exec", "dlx", "init", "info", "why", "link",
-      "unlink", "pack", "publish", "npm", "workspace", "workspaces", "dedupe", "cache", "config", "set",
-      "plugin", "global", "version", "outdated", "audit", "create", "node", "bin",
-    ],
-    verbs: PACKAGE_SCRIPT_RUNNER,
-    scripts: true,
-  },
-  bun: {
-    names: [
-      "install", "add", "remove", "update", "run", "test", "x", "build", "create", "init", "link", "unlink",
-      "pm", "publish", "outdated", "audit", "upgrade", "patch", "repl", "exec", "why", "info",
-    ],
-    verbs: PACKAGE_SCRIPT_RUNNER,
-    aliases: { i: "install", a: "add", rm: "remove", c: "create" },
-    scripts: true,
-  },
-  cargo: {
-    names: [
-      "build", "check", "clippy", "test", "run", "fmt", "doc", "bench", "new", "init", "add", "remove", "update",
-      "install", "uninstall", "publish", "clean", "tree", "metadata", "fix", "search", "vendor", "package",
-      "fetch", "generate-lockfile", "login", "logout", "nextest", "llvm-cov", "audit", "deny", "expand",
-      "watch", "machete", "udeps", "insta", "tauri", "make", "binstall", "outdated", "upgrade", "version", "help",
-    ],
-    aliases: { b: "build", c: "check", t: "test", r: "run", d: "doc", rm: "remove" },
-  },
-  rustup: {
-    names: ["show", "update", "install", "uninstall", "default", "toolchain", "target", "component", "override", "run", "which", "doc", "self", "check", "set"],
-  },
-  go: {
-    names: [
-      "build", "test", "run", "mod", "get", "install", "vet", "fmt", "generate", "env", "version", "clean",
-      "list", "work", "tool", "doc", "fix", "bug", "telemetry", "help",
-    ],
-    verbs: {
-      mod: ["tidy", "download", "init", "vendor", "why", "graph", "verify", "edit"],
-      work: ["init", "use", "sync", "edit", "vendor"],
-    },
-  },
-  pip: {
-    names: [
-      "install", "uninstall", "list", "freeze", "show", "download", "wheel", "check", "config", "cache",
-      "index", "inspect", "hash", "search", "debug", "lock", "help",
-    ],
-  },
-  uv: {
-    names: [
-      "run", "init", "add", "remove", "sync", "lock", "export", "tree", "tool", "python", "pip", "venv", "build",
-      "publish", "cache", "self", "version", "format", "help",
-    ],
-    verbs: {
-      pip: ["install", "uninstall", "list", "freeze", "compile", "sync", "show", "check", "tree"],
-      tool: ["run", "install", "uninstall", "list", "upgrade", "update-shell", "dir"],
-      python: ["install", "uninstall", "list", "find", "pin", "dir", "upgrade"],
-      cache: ["clean", "prune", "dir"],
-      self: ["update", "version"],
-    },
-  },
-  poetry: {
-    names: [
-      "install", "add", "remove", "update", "lock", "run", "shell", "build", "publish", "show", "init", "new",
-      "check", "env", "config", "version", "export", "self", "sync", "search", "source", "cache", "debug",
-    ],
-  },
-  docker: {
-    names: [
-      "run", "build", "ps", "exec", "logs", "pull", "push", "images", "stop", "start", "restart", "rm", "rmi",
-      "inspect", "login", "logout", "tag", "cp", "kill", "version", "info", "stats", "top", "create", "attach",
-      "commit", "port", "pause", "unpause", "wait", "events", "history", "save", "load", "search",
-      "compose", "image", "container", "volume", "network", "system", "buildx", "context", "builder",
-      "manifest", "plugin", "scout", "init", "debug", "model", "help",
-    ],
-    verbs: {
-      compose: COMPOSE_VERBS,
-      image: CONTAINER_VERBS,
-      container: CONTAINER_VERBS,
-      volume: CONTAINER_VERBS,
-      network: CONTAINER_VERBS,
-      system: CONTAINER_VERBS,
-      buildx: CONTAINER_VERBS,
-      context: CONTAINER_VERBS,
-      builder: CONTAINER_VERBS,
-    },
-  },
-  "docker-compose": { names: COMPOSE_VERBS },
-  podman: {
-    names: [
-      "run", "build", "ps", "exec", "logs", "pull", "push", "images", "stop", "start", "restart", "rm", "rmi",
-      "inspect", "login", "logout", "tag", "cp", "kill", "version", "info", "create", "compose", "image",
-      "container", "volume", "network", "system", "machine", "pod", "kube", "play", "generate", "help",
-    ],
-    verbs: { compose: COMPOSE_VERBS, machine: ["init", "start", "stop", "list", "ls", "rm", "ssh", "inspect", "set"] },
-  },
-  kubectl: {
-    names: [
-      "get", "describe", "apply", "delete", "logs", "exec", "create", "edit", "patch", "replace", "rollout",
-      "scale", "autoscale", "port-forward", "proxy", "config", "top", "run", "expose", "label", "annotate", "cp",
-      "wait", "diff", "explain", "version", "cluster-info", "auth", "set", "cordon", "uncordon", "drain",
-      "taint", "debug", "kustomize", "attach", "api-resources", "api-versions", "events", "certificate", "plugin",
-      "help",
-    ],
-    verbs: {
-      rollout: ["status", "restart", "undo", "history", "pause", "resume"],
-      config: [
-        "view", "current-context", "get-contexts", "use-context", "set-context", "get-clusters", "set-cluster",
-        "set-credentials", "delete-context", "rename-context", "set", "unset",
-      ],
-      auth: ["can-i", "whoami", "reconcile"],
-    },
-  },
-  helm: {
-    names: [
-      "install", "upgrade", "uninstall", "list", "template", "repo", "dependency", "lint", "package", "pull",
-      "push", "status", "rollback", "show", "search", "get", "history", "create", "test", "version", "plugin",
-      "env", "registry", "verify", "help",
-    ],
-    verbs: {
-      repo: ["add", "list", "update", "remove", "index"],
-      dependency: ["build", "list", "update"],
-    },
-  },
-  terraform: TERRAFORM,
-  tofu: TERRAFORM,
-  brew: {
-    names: [
-      "install", "uninstall", "reinstall", "upgrade", "update", "list", "info", "search", "services", "tap",
-      "untap", "cleanup", "doctor", "outdated", "link", "unlink", "deps", "uses", "bundle", "config", "pin",
-      "unpin", "leaves", "autoremove", "home", "edit", "fetch", "help",
-    ],
-    aliases: { remove: "uninstall", rm: "uninstall", ls: "list" },
-    verbs: { services: ["list", "start", "stop", "restart", "run", "info", "cleanup"] },
-  },
-  make: { names: [], scripts: true },
-  just: { names: [], scripts: true },
-};
 /** Before the subcommand: an option, a `+toolchain` (`cargo +nightly build`), a plain number (`make -j 8`). */
 const BEFORE_SUBCOMMAND = /^(?:[-+]|\d+$)/;
 /** A word sent as it is with content capture: no path, no spaces, not long. */

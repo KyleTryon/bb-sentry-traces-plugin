@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { commandProgram, commandSubcommand, exitOneIsAnswer, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
 import { simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
+import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "../src/core/trace/subcommands.js";
 
 const DEFAULTS = programTable(null);
 const program = (command: string, content = false, table = DEFAULTS) =>
@@ -381,5 +382,119 @@ describe("the subcommand of a command", () => {
 
   it("follows a program the user recategorized", () => {
     expect(subcommand("git push", false, programTable("git:mine"))).toBe("git push");
+  });
+});
+
+describe("the lists of subcommands", () => {
+  const programs = Object.keys(SUBCOMMANDS);
+  const lists = Object.values(SUBCOMMANDS);
+  const all = lists.flatMap((list) => [
+    ...list.names,
+    ...Object.keys(list.verbs ?? {}),
+    ...Object.values(list.verbs ?? {}).flat(),
+    ...Object.keys(list.aliases ?? {}),
+    ...Object.values(list.aliases ?? {}),
+  ]);
+
+  it("covers programs on the list only", () => {
+    expect(programs.length).toBeGreaterThanOrEqual(200);
+    for (const name of programs) expect(DEFAULTS.has(name), name).toBe(true);
+    for (const key of Object.keys(GLOBAL_OPTIONS)) expect(DEFAULTS.has(key.split(" ")[0] ?? ""), key).toBe(true);
+  });
+
+  it("holds only plain words that the reading can match", () => {
+    for (const word of [...all, ...SCRIPT_NAMES]) {
+      // A word with `-` or `+` first would be skipped as an option, and never matched.
+      expect(word, word).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
+    }
+  });
+
+  it("gives each subcommand with verbs a place among its program's subcommands", () => {
+    for (const [program, list] of Object.entries(SUBCOMMANDS)) {
+      for (const sub of Object.keys(list.verbs ?? {})) {
+        expect(list.names.includes(sub) || (list.scripts === true && SCRIPT_NAMES.includes(sub)), `${program} ${sub}`).toBe(true);
+      }
+      for (const [alias, target] of Object.entries(list.aliases ?? {})) {
+        expect(list.names.includes(target), `${program} ${alias}`).toBe(true);
+      }
+    }
+  });
+});
+
+describe("the subcommands of more programs", () => {
+  it.each([
+    ["circleci config validate", "circleci config validate"],
+    ["circleci local execute build", "circleci local execute"],
+    ["glab mr create --fill", "glab mr create"],
+    ["gt submit --stack", "gt submit"],
+    ["gt ss", "gt submit"],
+    ["jj git push -b main", "jj git push"],
+    ["sentry issue view PROJ-1", "sentry issue view"],
+    ["sentry-cli sourcemaps upload ./dist", "sentry-cli sourcemaps upload"],
+    ["claude mcp add docs -- npx docs-server", "claude mcp add"],
+    ["codex e 'fix the bug'", "codex exec"],
+    ["agy models", "agy models"],
+    ["cursor-agent status", "cursor-agent status"],
+    ["opencode run 'do it'", "opencode run"],
+    ["droid exec 'do it'", "droid exec"],
+    ["aws --profile prod s3 cp a s3://b/c", "aws s3 cp"],
+    ["aws sts get-caller-identity", "aws sts get-caller-identity"],
+    ["gcloud --project p run deploy web --source .", "gcloud run deploy"],
+    ["az aks get-credentials -g rg -n c", "az aks get-credentials"],
+    ["./gradlew --no-daemon assembleDebug", "gradlew assembleDebug"],
+    ["mvn -q -pl core clean install", "mvn clean"],
+    ["dotnet add package Serilog", "dotnet add package"],
+    ["flutter build apk --release", "flutter build apk"],
+    ["deno task dev", "deno task dev"],
+    ["turbo run build --filter web", "turbo run build"],
+    ["nx affected -t test", "nx affected test"],
+    ["npx prisma migrate dev --name init", "prisma migrate dev"],
+    ["wrangler d1 execute db --command 'select 1'", "wrangler d1 execute"],
+    ["vercel env pull .env.local", "vercel env pull"],
+    ["supabase db push", "supabase db push"],
+    ["fly deploy", "fly deploy"],
+    ["pulumi stack select prod", "pulumi stack select"],
+    ["helm repo update", "helm repo update"],
+    ["kind create cluster --name x", "kind create cluster"],
+    ["systemctl --user restart app.service", "systemctl restart"],
+    ["sudo ip addr show", "ip address"],
+    ["tmux new -s work", "tmux new-session"],
+    ["xcrun simctl boot 'iPhone 16'", "xcrun simctl boot"],
+    ["mise run test", "mise run test"],
+    ["rails g model User", "rails generate"],
+    ["ollama pull llama3", "ollama pull"],
+  ])("reads %s as %s", (command, expected) => {
+    expect(subcommand(command)).toBe(expected);
+  });
+
+  it("sends no subcommand for a common Linux command, whose next word is a path or pattern", () => {
+    for (const command of ["sed -i s/a/b/ file", "grep -rn secret .", "ls -la /secret", "dd if=/dev/zero of=x bs=1M"]) {
+      expect(subcommand(command)).toBeNull();
+    }
+    expect(program("dd if=/dev/zero of=x bs=1M")).toEqual({ name: "dd", category: "system" });
+  });
+});
+
+describe("compound lines", () => {
+  it("reads past a background job, a wait, and a subshell", () => {
+    expect(subcommand("sleep 30 && gh run view 123")).toBe("gh run view");
+    expect(program("sleep 30 && gh run view 123")).toEqual({ name: "gh", category: "vcs" });
+    expect(subcommand("npm run dev & sleep 5 && curl localhost:3000")).toBe("npm run dev");
+    expect(subcommand("sleep 5 & git push")).toBe("git push");
+    expect(subcommand("(cd web && npm ci) && npm test")).toBe("npm ci");
+    expect(subcommand("time (make test)")).toBe("make test");
+    expect(subcommand("npm test > out.log 2>&1 &")).toBe("npm test");
+    expect(subcommand("{ git status; git log; } | head")).toBe("git status");
+    expect(simpleCommands("(cd web && npm ci)")).toEqual([["cd", "web"], ["npm", "ci"]]);
+  });
+
+  it("still names a wait or a label when that is all there is", () => {
+    expect(program("sleep 5")).toEqual({ name: "sleep", category: "system" });
+    expect(program("wait")).toEqual({ name: "wait", category: "system" });
+    expect(program("time")).toEqual({ name: "time", category: "system" });
+  });
+
+  it("keeps a function definition shell code", () => {
+    expect(program("spawn() { git push; }")).toEqual({ name: "other", category: "other" });
   });
 });
