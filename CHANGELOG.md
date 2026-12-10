@@ -6,6 +6,10 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- New: **View in Sentry** thread action in bb's thread menus (header menu,
+  sidebar row menu, right-click menu, and customizable quick actions) opens
+  the thread's conversation in Sentry when `organization` is set and the
+  thread's project is not excluded.
 - New on command spans: `bb.command.subcommand` says what a command asked
   its program to do, such as `git commit`, `npm install`, `npm run test`,
   `gh pr create` or `docker compose up`, so a dashboard can tell commits

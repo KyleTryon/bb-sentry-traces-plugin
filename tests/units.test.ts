@@ -9,6 +9,7 @@ import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans } from "../src/sentry.js";
 import { conversationUrl, parseOrganization } from "../src/links.js";
+import { buildViewInSentryAction, readLinkActionData } from "../src/app.js";
 import { syntheticSpans } from "../src/synthetic.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { readRateLimit } from "../src/core/rate-limit.js";
@@ -154,6 +155,38 @@ describe("parseOrganization", () => {
     expect(conversationUrl("https://acme.sentry.io", "a/b?c")).toBe(
       "https://acme.sentry.io/explore/conversations/a%2Fb%3Fc/",
     );
+  });
+});
+
+describe("View in Sentry thread action", () => {
+  const thread = { id: "thr_q9", projectId: "proj_1" };
+
+  it("hides when organization is unset or invalid", () => {
+    const opened: string[] = [];
+    const nav = { openUrl: (url: string) => (opened.push(url), true) };
+    expect(buildViewInSentryAction(thread, readLinkActionData(undefined), nav)).toBeNull();
+    expect(buildViewInSentryAction(thread, readLinkActionData({ organization: "" }), nav)).toBeNull();
+    expect(buildViewInSentryAction(thread, readLinkActionData({ organization: "12345" }), nav)).toBeNull();
+    expect(opened).toEqual([]);
+  });
+
+  it("hides for threads in excluded projects", () => {
+    const data = readLinkActionData({ organization: "acme", excludedProjects: "proj_0, proj_1" });
+    const nav = { openUrl: () => true };
+    expect(buildViewInSentryAction(thread, data, nav)).toBeNull();
+    expect(buildViewInSentryAction({ id: "thr_q9", projectId: "proj_2" }, data, nav)).not.toBeNull();
+  });
+
+  it("opens the conversation URL when activated", () => {
+    const opened: string[] = [];
+    const nav = { openUrl: (url: string) => (opened.push(url), true) };
+    const data = readLinkActionData({ organization: "https://sentry.example.com/organizations/acme/issues/" });
+    const action = buildViewInSentryAction(thread, data, nav);
+    expect(action).not.toBeNull();
+    expect(action?.label).toBe("View in Sentry");
+    expect(action?.icon).toBe("sentry-traces/sentry");
+    void action?.run({ requestRename: () => {} });
+    expect(opened).toEqual(["https://sentry.example.com/organizations/acme/explore/conversations/thr_q9/"]);
   });
 });
 

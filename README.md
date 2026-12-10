@@ -55,7 +55,7 @@ unencrypted.
 | `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. See [What is sent](#what-is-sent). |
 | `environment` | none | A name for Sentry's environment filter, such as `laptop`: no spaces or slashes, not `None`, at most 64 characters. |
 | `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose threads are never read for export or sent. |
-| `organization` | none | Your Sentry organization's slug, such as `acme` (from `acme.sentry.io`), or the address of any of its pages; a self-hosted Sentry needs its `/organizations/<slug>/` address. Used only by `link` and `status` to print links. It is never sent. |
+| `organization` | none | Your Sentry organization's slug, such as `acme` (from `acme.sentry.io`), or the address of any of its pages; a self-hosted Sentry needs its `/organizations/<slug>/` address. Used for the **View in Sentry** thread menu action, `link`, and `status`. It is never sent. |
 | `commandPrograms` | none | More program names to report on command spans, such as `deploy-tool, ship:deploy`. `:category` sets a category; otherwise it is `custom`. See [Command programs](docs/attributes.md#command-programs). |
 
 Sending starts with the turns that finish after it is turned on. A thread's
