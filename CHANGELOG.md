@@ -10,6 +10,21 @@ All notable changes to this plugin are listed here. Versions follow
   sidebar row menu, right-click menu, and customizable quick actions) opens
   the thread's conversation in Sentry when `organization` is set and the
   thread's project is not excluded.
+- New: a thread that `bb thread spawn` started or `bb thread tell` messaged
+  is linked to the call that did it, and that call to the turn it started,
+  with OpenTelemetry span links. Sentry shows them in a span's Links
+  section, named by their `sentry.link.type` (`spawned_thread`,
+  `spawn_origin`, `messaged_thread`, `message_origin`); each opens the
+  other thread's span in its trace. Links are left out for a thread whose
+  project is not sent. A turn that spawned a thread waits up to 15 minutes
+  for that thread to start, so its call can link to the thread's first turn.
+  See [Threads that start or message other threads](docs/attributes.md#threads-that-start-or-message-other-threads).
+- Changed: `bb.thread.parent_id` is on every span of a turn, not only the
+  turn's own, so the `chat` spans with cost carry it: a parent's cost with
+  its children's is the sum over
+  `bb.thread.id:<id> OR bb.thread.parent_id:<id>`.
+- New: `bb sentry-traces test` also sends the first turn of a made-up thread
+  its tool call spawned, in a trace of its own, linked both ways.
 - New on command spans: `bb.command.subcommand` says what a command asked
   its program to do, such as `git commit`, `npm install`, `npm run test`,
   `gh pr create` or `docker compose up`, so a dashboard can tell commits

@@ -4,9 +4,14 @@
  */
 import { span as otlpSpan, spanIdFor, traceIdFor, type OtlpSpan } from "./core/otlp.js";
 
-/** One synthetic agent run: no thread data, fixed text, a new trace each time. */
+/**
+ * One synthetic agent run: no thread data, fixed text, a new trace each time.
+ * Its shell call spawns a second, made-up thread, whose turn is a trace of its
+ * own; the two link to each other as a real spawn's do.
+ */
 export function syntheticSpans(now: number, nonce: string): { traceId: string; spans: OtlpSpan[] } {
   const traceId = traceIdFor(`test/${nonce}`);
+  const childTraceId = traceIdFor(`test/${nonce}/child`);
   const id = (key: string) => spanIdFor(`test/${nonce}/${key}`);
   const conversation = `bb-sentry-traces-test-${nonce}`;
   const model = "claude-sonnet-4-5";
@@ -87,7 +92,16 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
           "gen_ai.tool.name": "shell",
           "gen_ai.tool.call.id": `test-${nonce}`,
           "process.exit.code": 0,
+          "bb.command.program": "bb",
+          "bb.command.subcommand": "bb thread spawn",
         },
+        links: [
+          {
+            traceId: childTraceId,
+            spanId: id("child"),
+            attributes: { "sentry.link.type": "spawned_thread" },
+          },
+        ],
       }),
       // A handoff: the tool call is its record, and the target agent's run nests under it.
       otlpSpan({
@@ -123,6 +137,31 @@ export function syntheticSpans(now: number, nonce: string): { traceId: string; s
         },
       }),
       chat("chat:1", start + 2_500, now, true),
+      // The spawned thread's first turn: its own trace and conversation.
+      otlpSpan({
+        traceId: childTraceId,
+        spanId: id("child"),
+        name: "invoke_agent bb-sentry-traces-test-child",
+        start: start + 1_500,
+        end: now,
+        attributes: {
+          ...shared,
+          "gen_ai.conversation.id": `${conversation}-child`,
+          "gen_ai.agent.name": "bb-sentry-traces-test-child",
+          "sentry.op": "gen_ai.invoke_agent",
+          "gen_ai.operation.name": "invoke_agent",
+          "bb.agent.role": "turn",
+          "bb.turn.source": "spawn",
+          "bb.thread.parent_id": conversation,
+        },
+        links: [
+          {
+            traceId,
+            spanId: id("tool"),
+            attributes: { "sentry.link.type": "spawn_origin" },
+          },
+        ],
+      }),
     ],
   };
 }

@@ -70,6 +70,7 @@ off, the DSN was unset, or a project was excluded.
 | A turn | An `invoke_agent <agent>` span, with the model it ran on |
 | A command, tool call, file read or edit, search | An `execute_tool <tool>` span, with status and exit code |
 | A subagent | Its own `invoke_agent <kind>` span, nested under the call that started it |
+| A thread another one spawned or messaged | Its own conversation, its turns [linked both ways](docs/how-it-works.md#threads-that-spawn-or-message-threads) to the call that started them |
 | Model time between calls | A `chat <model>` span, with the turn's token usage or cost on one of them |
 
 ![One turn in Sentry's Agent Activity timeline: the claude-code agent span with its chat and shell spans, and the prompt under Input](docs/images/trace-timeline.png)

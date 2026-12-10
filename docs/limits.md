@@ -60,6 +60,28 @@ from what an agent ran up.
 - **A workflow run links to the thread that started it by attribute only**
   (`bb.workflow.origin_thread_id`). That thread's `bb_workflow_run` tool call
   stays in its own trace.
+- **Threads are linked by time.** bb records no link from the call that
+  spawned or messaged a thread to that thread, so the call is the one
+  running when the thread was created or the message sent. Two calls running
+  then, neither of them a `bb thread` command, can be told apart only by
+  which is shorter. A child a person creates by hand while the parent's turn
+  runs is linked as spawned by whatever call the parent was running. A
+  message to a thread
+  that is neither a child nor the parent is linked only from the thread that
+  got it. A thread spawned into a provider's trace is linked by where its
+  turn was placed when the link was made.
+- **A spawned thread that starts late is linked one way only.** A turn that
+  spawned a thread waits up to 15 minutes for that thread to start before
+  it is sent. A thread that starts later, as one scheduled with `--send-at`
+  or held by a long queue, links back to the call that spawned it, but the
+  call has no link to it.
+- **Links carry only their type.** Sentry keeps `sentry.link.type` on a span
+  link and drops every other link attribute, so a link names no thread; the
+  span it opens does, in `bb.thread.id`. Sentry does not search, filter or
+  group by links.
+- **Spawned turns say `bb.turn.initiator: user`.** bb records a spawn with
+  no sender, even when an agent ran it; the plugin sends what bb records.
+  The turn's `spawn_origin` link opens the call that ran it.
 - **Tasks are not linked.** bb's Tasks offer no way to find a task from a
   thread. A task key appears only when a trace provider supplies one.
 - **Background work that outlives its turn** is closed at the turn's end and

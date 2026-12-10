@@ -18,12 +18,13 @@ import {
   WAIT_CHECK_MAX_MS,
   WAIT_CHECK_MIN_MS,
 } from "./constants.js";
+import { turnLinks } from "./links.js";
 import { placeNow, placeThread } from "./location.js";
 import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
 import { clearRetry, scheduleCheck, scheduleRetry } from "./retries.js";
 import { noteTrace, noteWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
-import { type TurnUsage, turnSpans } from "./spans.js";
+import { type TurnLinks, type TurnUsage, turnSpans } from "./spans.js";
 import { fromBeforeGap, kv, recordFailure, recordSuccess, threadSendingSince } from "./store.js";
 import type { ExportContext, ExportOutcome, Folded, ThreadState } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
@@ -82,6 +83,8 @@ export async function previewThread(
     }
   }
   const { workflow, trace } = await placeNow(ctx, thread);
+  // A preview shows what is known now: it does not wait for a spawned thread to start.
+  const { byTurn: links } = await turnLinks(ctx, await ctx.settings(), thread, picked);
   const now = ctx.now();
   const spans = picked.flatMap((turn) =>
     turnSpans(turn, {
@@ -92,6 +95,7 @@ export async function previewThread(
       now,
       usage,
       usageReported: usageReported(total, cost),
+      links,
     }),
   );
   return {
@@ -311,6 +315,7 @@ interface Plan {
   usage: ReadonlyMap<string, TurnUsage>;
   usageReported: UsageReported;
   partial: { turnId: string; spanIds: string[] } | null;
+  links: ReadonlyMap<string, TurnLinks>;
   baseline: number;
   now: number;
 }
@@ -370,6 +375,7 @@ async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
         now,
         usage,
         usageReported: plan.usageReported,
+        links: plan.links,
       });
     } catch (cause) {
       // The same turn would fail the same way every time: give it up so the turns after it still go.
@@ -513,7 +519,15 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
   // it count as done, so a first export that fails or waits keeps that turn.
   const baseline = sentTurn ?? oldestDue.index - 1;
   const knownTotal = knowsTotal(state, folded, due);
-  const { waits, waitUntil } = waitingOn(due, now);
+  const background = waitingOn(due, now);
+  // A turn that spawned a thread not started yet waits for it too, so its
+  // call can link to the thread's first turn; the turns after it go on.
+  const links = await turnLinks(ctx, settings, thread, due.filter((turn) => !background.waits(turn)));
+  const waits = (turn: Turn) => background.waits(turn) || links.holds.has(turn.id);
+  const waitUntil = [...links.holds.values()].reduce<number | null>(
+    (soonest, until) => Math.min(soonest ?? Number.POSITIVE_INFINITY, until + 1_000, now + WAIT_CHECK_MIN_MS),
+    background.waitUntil,
+  );
   const pending = due.filter((turn) => !waits(turn));
   let workflow: WorkflowContext | null = null;
   let trace: TraceContext | null = null;
@@ -552,6 +566,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     usage,
     usageReported: usageReported(current, currentCost),
     partial: state?.partial ?? null,
+    links: links.byTurn,
     baseline,
     now,
   });

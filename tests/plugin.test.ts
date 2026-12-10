@@ -1,7 +1,7 @@
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OtlpSpan } from "../src/core/otlp.js";
-import { attr, type History, SECRETS } from "./helpers.js";
+import { spanIdFor, traceIdFor, type OtlpSpan } from "../src/core/otlp.js";
+import { attr, History, SECRETS } from "./helpers.js";
 import {
   agentTurns,
   backgroundTurn,
@@ -1375,6 +1375,7 @@ describe("bb sentry-traces", () => {
       "execute_tool Agent",
       "invoke_agent bb-sentry-traces-test-helper",
       "chat claude-sonnet-4-5",
+      "invoke_agent bb-sentry-traces-test-child",
     ]);
     expect(must(sent[0], "request").spans.every((span) => attr(span, "bb.synthetic") === true)).toBe(true);
   });
@@ -1555,5 +1556,210 @@ describe("bb sentry-traces", () => {
     expect(spans().length).toBeGreaterThan(0);
     expect(rpc).not.toHaveBeenCalled();
     expect((await harness.behavior.runCli(["status"])).exitCode).toBe(0);
+  });
+});
+
+describe("links between threads", () => {
+  const CHILD = "thr_child";
+  const traceOf = (thread: string, turn: string) => traceIdFor(`thread/${thread}/turn/${turn}`);
+  const spanOf = (thread: string, turn: string, key: string) => spanIdFor(`thread/${thread}/turn/${turn}/${key}`);
+  const linkOf = (span: OtlpSpan) =>
+    (span.links ?? []).map((link) => ({
+      traceId: link.traceId,
+      spanId: link.spanId,
+      type: link.attributes.find((a) => a.key === "sentry.link.type")?.value,
+      flags: link.flags,
+    }));
+
+  /**
+   * A parent whose first turn runs `bb thread spawn` and whose second runs
+   * `bb thread tell`, and the child turn each of them started, as two rounds
+   * of a parent turn and then the child's.
+   */
+  function family(history: History, child: History) {
+    let createdAt = 0;
+    const spawned = () => {
+      history.request("req-1").wait(50).start("turn-1", "req-1");
+      const spawn = {
+        type: "commandExecution",
+        id: "turn-1-spawn",
+        command: `cat > p.md <<'EOF'\n${SECRETS.prompt}\nEOF\nbb thread spawn --parent-self --prompt-file p.md`,
+      };
+      history.push("item/started", { item: { ...spawn, status: "pending" } }, "turn-1");
+      createdAt = history.now + 200;
+      history.wait(1_000);
+      const done = { ...spawn, status: "completed", exitCode: 0, aggregatedOutput: `Thread spawned: ${CHILD}` };
+      history.push("item/completed", { item: done }, "turn-1");
+      history.complete("turn-1");
+      child.wait(createdAt - child.now);
+      child.request("c-req-1").start("c-turn-1", "c-req-1");
+      child.item("c-turn-1", { type: "commandExecution", id: "c-1", command: "ls" }, 300);
+      child.complete("c-turn-1");
+    };
+    const told = () => {
+      history.wait(Math.max(5_000, child.now - history.now + 1_000));
+      history.request("req-2").wait(50).start("turn-2", "req-2");
+      const tell = { type: "commandExecution", id: "turn-2-tell", command: `bb thread tell ${CHILD} "${SECRETS.prompt}"` };
+      history.push("item/started", { item: { ...tell, status: "pending" } }, "turn-2");
+      const toldAt = history.now + 100;
+      history.wait(500);
+      history.push("item/completed", { item: { ...tell, status: "completed", exitCode: 0 } }, "turn-2");
+      history.complete("turn-2");
+      child.wait(toldAt - child.now);
+      child.push("client/turn/requested", {
+        requestId: "c-req-2",
+        senderThreadId: THREAD,
+        initiator: "agent",
+        source: "tell",
+        input: [{ type: "text", text: `[bb message from thread:${THREAD}]\n\n${SECRETS.prompt}`, mentions: [] }],
+        execution: { model: "claude-fable-5-2" },
+      });
+      child.start("c-turn-2", "c-req-2");
+      child.complete("c-turn-2");
+    };
+    return { spawned, told, createdAt: () => createdAt };
+  }
+
+  async function sendBoth(
+    order: "parent-first" | "child-first",
+    threads: Record<string, Record<string, unknown>> = {},
+    settings: Record<string, string | boolean> = {},
+  ) {
+    const parent = new History();
+    const child = new History();
+    const rounds = family(parent, child);
+    const records: Record<string, Record<string, unknown>> = {
+      [CHILD]: { parentThreadId: THREAD, ...threads[CHILD] },
+      [THREAD]: { ...threads[THREAD] },
+    };
+    const host = await setup({ settings, threads: records });
+    host.histories[THREAD] = parent;
+    host.histories[CHILD] = child;
+    for (const round of [rounds.spawned, rounds.told]) {
+      round();
+      Object.assign(must(records[CHILD], "child record"), { createdAt: rounds.createdAt(), updatedAt: child.now });
+      for (const id of order === "parent-first" ? [THREAD, CHILD] : [CHILD, THREAD]) await host.emit("thread.idle", id);
+    }
+    return host;
+  }
+
+  const spanBy = (spans: OtlpSpan[], thread: string, id: string) =>
+    must(
+      spans.find((span) => attr(span, "bb.thread.id") === thread && attr(span, "gen_ai.tool.call.id") === id),
+      `${thread} call ${id}`,
+    );
+  const turnSpan = (spans: OtlpSpan[], thread: string, turn: string) =>
+    must(
+      spans.find((span) => span.spanId === spanOf(thread, turn, "turn")),
+      `${thread} turn ${turn}`,
+    );
+
+  it.each(["parent-first", "child-first"] as const)(
+    "links a spawn and a message both ways, the same whichever thread is sent first (%s)",
+    async (order) => {
+      const { spans, sent } = await sendBoth(order);
+      const all = spans();
+      expect(linkOf(spanBy(all, THREAD, "turn-1-spawn"))).toEqual([
+        { traceId: traceOf(CHILD, "c-turn-1"), spanId: spanOf(CHILD, "c-turn-1", "turn"), type: { stringValue: "spawned_thread" }, flags: 0x101 },
+      ]);
+      expect(linkOf(turnSpan(all, CHILD, "c-turn-1"))).toEqual([
+        { traceId: traceOf(THREAD, "turn-1"), spanId: spanOf(THREAD, "turn-1", "turn-1-spawn"), type: { stringValue: "spawn_origin" }, flags: 0x101 },
+      ]);
+      expect(linkOf(spanBy(all, THREAD, "turn-2-tell"))).toEqual([
+        { traceId: traceOf(CHILD, "c-turn-2"), spanId: spanOf(CHILD, "c-turn-2", "turn"), type: { stringValue: "messaged_thread" }, flags: 0x101 },
+      ]);
+      expect(linkOf(turnSpan(all, CHILD, "c-turn-2"))).toEqual([
+        { traceId: traceOf(THREAD, "turn-2"), spanId: spanOf(THREAD, "turn-2", "turn-2-tell"), type: { stringValue: "message_origin" }, flags: 0x101 },
+      ]);
+      // Each link points at a span that was sent, in the trace it was sent in.
+      for (const span of all) {
+        for (const link of span.links ?? []) {
+          expect(all.some((other) => other.traceId === link.traceId && other.spanId === link.spanId)).toBe(true);
+        }
+      }
+      // Nothing of a prompt or command line, which the parent's commands and the child's prompts carry.
+      expect(JSON.stringify(sent)).not.toContain(SECRETS.prompt);
+    },
+  );
+
+  it("puts the parent id on every span of a child's turn, its chat spans with cost too", async () => {
+    const { spans } = await sendBoth("child-first");
+    const child = spans().filter((span) => attr(span, "bb.thread.id") === CHILD);
+    expect(child.length).toBeGreaterThan(2);
+    for (const span of child) expect(attr(span, "bb.thread.parent_id"), span.name).toBe(THREAD);
+    for (const span of spans().filter((span) => attr(span, "bb.thread.id") === THREAD)) {
+      expect(attr(span, "bb.thread.parent_id"), span.name).toBeUndefined();
+    }
+  });
+
+  it("links no thread that is not sent, but still names an unsent parent", async () => {
+    const { spans } = await sendBoth("parent-first", { [THREAD]: { projectId: "proj_quiet" } }, { excludedProjects: "proj_quiet" });
+    const all = spans();
+    expect(all.some((span) => attr(span, "bb.thread.id") === THREAD)).toBe(false);
+    const child = all.filter((span) => attr(span, "bb.thread.id") === CHILD);
+    expect(child.length).toBeGreaterThan(0);
+    for (const span of child) {
+      expect(span.links, span.name).toBeUndefined();
+      expect(attr(span, "bb.thread.parent_id")).toBe(THREAD);
+    }
+  });
+
+  /** A parent turn that spawns a child, sent before the child has started; and the child, to start later. */
+  async function spawnNotStarted() {
+    const parent = new History();
+    const child = new History();
+    parent.request("req-1").wait(50).start("turn-1", "req-1");
+    const spawn = { type: "commandExecution", id: "turn-1-spawn", command: "bb thread spawn --parent-self --prompt-file p.md" };
+    parent.push("item/started", { item: { ...spawn, status: "pending" } }, "turn-1");
+    const createdAt = parent.now + 100;
+    parent.wait(500);
+    parent.push("item/completed", { item: { ...spawn, status: "completed", exitCode: 0 } }, "turn-1");
+    parent.complete("turn-1");
+    const host = await setup({ threads: { [CHILD]: { parentThreadId: THREAD, createdAt, updatedAt: createdAt } } });
+    host.histories[THREAD] = parent;
+    host.histories[CHILD] = child;
+    host.clock.now = parent.now + 2_000;
+    await host.emit("thread.idle", THREAD);
+    const start = () => {
+      child.wait(host.clock.now - child.now);
+      child.request("c-req-1").start("c-turn-1", "c-req-1");
+      child.complete("c-turn-1");
+    };
+    return { host, start, createdAt };
+  }
+  const parentSpans = (spans: OtlpSpan[]) => spans.filter((span) => attr(span, "bb.thread.id") === THREAD);
+
+  it("holds a turn back until the thread it spawned starts, then links its call to that thread's first turn", async () => {
+    const { host, start } = await spawnNotStarted();
+    expect(parentSpans(host.spans())).toHaveLength(0);
+    host.clock.now += 30_000;
+    start();
+    host.clock.now += 60_000;
+    await host.tick();
+    expect(linkOf(spanBy(parentSpans(host.spans()), THREAD, "turn-1-spawn"))).toEqual([
+      { traceId: traceOf(CHILD, "c-turn-1"), spanId: spanOf(CHILD, "c-turn-1", "turn"), type: { stringValue: "spawned_thread" }, flags: 0x101 },
+    ]);
+  });
+
+  it("sends the turn without the link once the spawned thread has not started for 15 minutes", async () => {
+    const { host, createdAt } = await spawnNotStarted();
+    expect(parentSpans(host.spans())).toHaveLength(0);
+    host.clock.now = createdAt + 15 * 60_000 + 2_000;
+    await host.tick();
+    const call = spanBy(parentSpans(host.spans()), THREAD, "turn-1-spawn");
+    expect(call.links).toBeUndefined();
+  });
+
+  it("sends a turn without links when the other thread cannot be read", async () => {
+    const parent = new History();
+    const child = new History();
+    const rounds = family(parent, child);
+    rounds.spawned();
+    const host = await setup({ threads: { [CHILD]: { parentThreadId: "thr_gone" } } });
+    host.histories[CHILD] = child;
+    await host.emit("thread.idle", CHILD);
+    const sentChild = host.spans().filter((span) => attr(span, "bb.thread.id") === CHILD);
+    expect(sentChild.length).toBeGreaterThan(0);
+    expect(sentChild.every((span) => span.links === undefined)).toBe(true);
   });
 });

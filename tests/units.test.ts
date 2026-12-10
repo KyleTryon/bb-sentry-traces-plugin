@@ -18,6 +18,7 @@ import { toThreadInfo } from "../src/thread.js";
 import { VERSION } from "../src/version.js";
 import type { Span, Turn } from "../src/core/trace/types.js";
 import { turnSpans } from "../src/export/spans.js";
+import { callAt } from "../src/core/trace/links.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr, DSN, fakeFetch, History, SECRETS } from "./helpers.js";
 
@@ -800,8 +801,24 @@ describe("syntheticSpans", () => {
     }
   });
 
+  it("links its shell call and the turn of the thread it spawned, each in a trace of its own", () => {
+    const tool = byKey("tool");
+    const child = byKey("child");
+    expect(child.traceId).not.toBe(root.traceId);
+    expect(tool.links).toEqual([
+      {
+        traceId: child.traceId,
+        spanId: child.spanId,
+        attributes: [{ key: "sentry.link.type", value: { stringValue: "spawned_thread" } }],
+        flags: 0x101,
+      },
+    ]);
+    expect(child.links?.[0]).toMatchObject({ traceId: tool.traceId, spanId: tool.spanId });
+    expect(attr(child, "gen_ai.conversation.id")).toBe("bb-sentry-traces-test-nonce-child");
+  });
+
   it("marks every span as synthetic", () => {
-    expect(spans).toHaveLength(6);
+    expect(spans).toHaveLength(7);
     for (const s of spans) {
       expect(attr(s, "bb.synthetic"), s.name).toBe(true);
     }
@@ -1375,6 +1392,7 @@ describe("turn dimensions and rollups", () => {
     ],
     activity: [],
     requestSeq: null,
+    requestedAt: null,
     firstSeq: 1,
     lastSeq: 2,
   };
@@ -1500,5 +1518,66 @@ describe("turn dimensions and rollups", () => {
   it("keeps the same span ids", () => {
     const again = turnSpans(turn, { thread, captureContent: false, now: T + 99_000, trace: null, usage });
     expect(again.map((s) => s.spanId)).toEqual(spans.map((s) => s.spanId));
+  });
+});
+
+describe("callAt", () => {
+  const T = 1_800_000_000_000;
+  const call = (id: string, from: number, to: number | null, more: Partial<Span> = {}): Span => ({
+    id,
+    parentId: null,
+    kind: "command",
+    toolName: "shell",
+    name: "shell",
+    detail: "",
+    start: T + from,
+    end: to === null ? null : T + to,
+    status: "completed",
+    background: false,
+    tokens: null,
+    agent: null,
+    callEnd: null,
+    exitCode: null,
+    program: { name: "cat", category: "file" },
+    subcommand: null,
+    chain: null,
+    errorType: null,
+    error: null,
+    args: null,
+    result: null,
+    seq: 0,
+    endSeq: null,
+    ...more,
+  });
+  const turnWith = (id: string, from: number, to: number | null, spans: Span[]) =>
+    ({ id, start: T + from, end: to === null ? null : T + to, spans }) as Turn;
+
+  it("finds the turn running at the time, and the call in it that ran `bb thread`", () => {
+    const spawn = call("spawn", 1_000, 2_000, { program: { name: "bb", category: "agent" }, subcommand: "bb thread spawn" });
+    const other = call("other", 500, 1_600, { program: { name: "bb", category: "agent" } });
+    const longer = call("watch", 0, 9_000, { program: { name: "npm", category: "package" } });
+    const turns = [turnWith("t1", 0, 500, []), turnWith("t2", 600, 10_000, [longer, other, spawn])];
+    expect(callAt(turns, T + 1_500)).toMatchObject({ turn: { id: "t2" }, span: { id: "spawn" } });
+    // Without a `bb thread` call, another `bb` call, then the shortest of the rest.
+    expect(callAt(turns, T + 800)?.span?.id).toBe("other");
+    expect(callAt(turns, T + 5_000)?.span?.id).toBe("watch");
+  });
+
+  it("finds `bb thread` in a line that writes the prompt file first", () => {
+    const spawn = call("spawn", 1_000, 3_000, { chain: "cat,bb thread spawn" });
+    const watch = call("watch", 1_500, 2_000, { program: { name: "bb", category: "agent" }, subcommand: "bb status" });
+    expect(callAt([turnWith("t1", 0, 10_000, [spawn, watch])], T + 1_800)?.span?.id).toBe("spawn");
+  });
+
+  it("takes a call of any program when it is the only one running, as a prompt written by `cat` first", () => {
+    const turns = [turnWith("t1", 0, null, [call("cat", 100, null)])];
+    expect(callAt(turns, T + 50_000)?.span?.id).toBe("cat");
+  });
+
+  it("gives the turn alone when no call ran then, and nothing when no turn did", () => {
+    const subagent = call("agent", 0, 5_000, { kind: "subagent", program: null });
+    const turns = [turnWith("t1", 0, 5_000, [subagent, call("early", 0, 100)])];
+    expect(callAt(turns, T + 1_000)).toMatchObject({ turn: { id: "t1" }, span: null });
+    expect(callAt(turns, T + 6_000)).toBeNull();
   });
 });

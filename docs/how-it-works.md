@@ -22,6 +22,28 @@ not follow redirects, so the key never goes anywhere but the DSN's host.
   changing the DSN takes effect before the next turn of an export in
   progress.
 
+## Threads that spawn or message threads
+
+A thread that `bb thread spawn` started, or that `bb thread tell` sent a
+message to, keeps its own conversation and its own traces. Its turns link to
+the call in the other thread that started them, and that call links back, so
+Sentry's trace view goes from one to the other:
+
+```
+parent turn trace                         child turn trace
+invoke_agent claude-code                  invoke_agent codex
+└─ execute_tool shell  ── spawned_thread ──▶  (first turn)
+   (bb thread spawn)   ◀── spawn_origin ──
+```
+
+Each side works the other's span ids out from the other thread's events, as
+it is sent, so the links are the same whichever thread is sent first. A
+turn that spawned a thread waits up to 15 minutes for it to start, so the
+call can link to its first turn. Every
+span of a child's turn carries `bb.thread.parent_id`, so a parent's cost
+with its children's is one query. See
+[threads that start or message other threads](attributes.md#threads-that-start-or-message-other-threads).
+
 ## Workflow runs
 
 A bb Workflows script runs outside any thread, so the only trace of it is the

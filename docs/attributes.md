@@ -30,6 +30,7 @@ calls by any of these without joining spans.
 | Attribute | Meaning |
 | --- | --- |
 | `gen_ai.conversation.id`, `bb.thread.id` | The thread. Sentry groups a thread's turns into one conversation. |
+| `bb.thread.parent_id` | The thread that is this one's parent, when it has one, such as the thread that spawned it. Also sent when the parent's project is not sent. |
 | `bb.project.id`, `bb.provider.id` | The bb project, and the agent provider, such as `claude-code`. |
 | `bb.turn.id`, `bb.turn.index` | The turn, and its place in the thread. |
 | `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
@@ -55,7 +56,7 @@ The turn's `invoke_agent` span also says where and how it ran.
 | `bb.model_fallback.reason` | Why the provider fell back to another model mid-turn. A short code, or nothing, without content capture. |
 | `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. |
 | `bb.environment.branch` | The branch. Only with content capture, because bb names branches after the thread's title. |
-| `bb.thread.parent_id`, `bb.thread.owner_id` | The parent thread, and the thread this one's life is tied to. |
+| `bb.thread.owner_id` | The thread this one's life is tied to. |
 | `bb.thread.origin_plugin` | The plugin that started the thread. |
 | `bb.thread.source_id` | The thread a fork came from. |
 | `bb.turn.sender` | The thread that sent the prompt, when another thread did. |
@@ -300,6 +301,46 @@ A subagent is named by its kind (`Explore`, `general-purpose`,
 `code-review`) when bb records one, and `subagent` when it does not. Its
 `invoke_agent` span carries `bb.agent.role: subagent`, and
 `bb.subagent.usage.total`, the tokens it used, when its agent reports them.
+
+## Threads that start or message other threads
+
+A thread that runs `bb thread spawn` or `bb thread tell` starts a turn of
+another thread, which is a conversation and a trace of its own. The two are
+joined by OpenTelemetry span links. Sentry shows them in a span's **Links**
+section, named after the link's type (`spawned_thread.trace_id`,
+`spawned_thread.span_id`), and each id opens the other span in its trace:
+
+| Span | Links to | `sentry.link.type` |
+| --- | --- | --- |
+| The `execute_tool` call that spawned a thread | That thread's first turn (`invoke_agent`) | `spawned_thread` |
+| The turn a spawn started | The call that spawned it | `spawn_origin` |
+| The `execute_tool` call that messaged a thread | The turn the message started | `messaged_thread` |
+| The turn a message started | The call that sent it | `message_origin` |
+
+`sentry.link.type` is the only attribute a link carries: Sentry keeps no
+other attribute on a span link, and counts any other as dropped.
+`message_origin` is Sentry's own type for the span that sent the message
+this one handles; the others are this plugin's. Each link is marked sampled.
+The other thread's id is on the linked span itself, as `bb.thread.id`.
+
+A turn that spawned a thread waits to be sent until that thread's first turn
+starts, up to 15 minutes after the thread was created, so its call can link
+to it; the turns after it are sent meanwhile, and the usage waits with it.
+A thread that has not started by then is not linked from the call, though
+its first turn still links back. The call is
+the one running in the other thread when the thread was created or the
+message sent: a `bb thread` command when there is one, else another `bb`
+command, else any call then running. When no call was running, the link is to
+or from the turn itself. A message is found from the side of the thread that
+sent it only when it went to one of its children or its parent; the thread
+that got it always links back to the call that sent it.
+
+Links are left out when the other thread is in a project that is not sent,
+its turn ended before sending was turned on, or it cannot be read. Sentry
+does not search or group by links, so to find a thread's children search
+`bb.thread.parent_id:<thread id>`. A parent's cost with its children's, one
+level down, is the sum of `gen_ai.cost.total_tokens` over
+`bb.thread.id:<thread id> OR bb.thread.parent_id:<thread id>`.
 
 ## Workflow runs and trace providers
 

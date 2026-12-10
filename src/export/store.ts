@@ -12,7 +12,7 @@ export function kv(ctx: ExportContext) {
 }
 
 /** When sending last became possible after it was not, or null if it never did while loaded. */
-async function sendingSince(ctx: ExportContext): Promise<number | null> {
+export async function sendingSince(ctx: ExportContext): Promise<number | null> {
   return (await kv(ctx).get<number>(SENDING_SINCE_KEY)) ?? null;
 }
 

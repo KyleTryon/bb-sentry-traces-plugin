@@ -74,6 +74,12 @@ export const WORKFLOW_LINK_WAIT_MS = 10 * 60_000;
 export const BACKGROUND_AGENT_WAIT_MS = 2 * 60 * 60_000;
 /** How often a waiting turn is looked at again: sooner while its wait is young. */
 export const WAIT_CHECK_MIN_MS = 60_000;
+/**
+ * How long a turn that spawned a thread waits for that thread to start, so
+ * the call that spawned it can link to its first turn. A worktree being made
+ * or a queue can take minutes; a thread scheduled for later is not waited for.
+ */
+export const CHILD_START_WAIT_MS = 15 * 60_000;
 export const WAIT_CHECK_MAX_MS = 15 * 60_000;
 /**
  * How long an export waits for a turn's context window reading that comes in
