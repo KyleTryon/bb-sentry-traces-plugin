@@ -9,11 +9,12 @@
  * input), then from the bb provider where its convention is known, then from
  * the numbers themselves: `totalTokens` says which parts were already counted.
  *
- * ACP agents report no tokens to bb yet (get-bb/bb#6968), but some (OpenCode)
- * report a running cost in USD with their context window usage; Sentry takes
- * that as `gen_ai.cost.total_tokens`. Once bb records an ACP prompt's usage,
- * it arrives as the same `thread/tokenUsage/updated` total and is read here
- * like any other provider's, with nothing to change.
+ * Newer bb records the tokens ACP agents send (OpenCode's recent threads have
+ * them) as the same `thread/tokenUsage/updated` total, read here like any
+ * other provider's. On older threads, or for an agent that sends none (Grok,
+ * Antigravity), there is no total: OpenCode's running cost in USD, from its
+ * context window usage, stands in as `gen_ai.cost.total_tokens`, and an agent
+ * with neither has no usage at all.
  */
 import { modelText, safeModel } from "./model.js";
 import { record, text, type Json } from "./text.js";

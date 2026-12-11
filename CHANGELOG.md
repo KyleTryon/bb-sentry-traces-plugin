@@ -12,6 +12,12 @@ All notable changes to this plugin are listed here. Versions follow
   (models.dev and LiteLLM). Other names, such as two words under a slash
   (`notes/plan`), a host or a file, are withheld: no model attributes,
   `chat unknown`, and `bb.model.withheld: true`.
+  Gateway ids such as `openrouter/~anthropic/claude-opus-latest` and
+  `groq/meta-llama/llama-4-scout-17b-16e-instruct` are sent when both the
+  gateway and the vendor are listed; Hugging Face's `hf.co/<org>/<model>`
+  and Fireworks' `accounts/<account>/models/<model>` (optionally under
+  `fireworks/` or `fireworks_ai/`) are sent as well. This replaces the
+  three-part rule of the previous unreleased change.
 - **Breaking:** `gen_ai.response.model` is now the bare name Sentry prices,
   without a gateway or vendor prefix, a leading `~`, `[1m]` or a
   routing-only suffix such as `:nitro` (`openrouter/z-ai/glm-5.3` answers
@@ -31,13 +37,6 @@ All notable changes to this plugin are listed here. Versions follow
 - Kept open provider traces eligible to send new spans and their root after
   Sentry rejects a payload. Status counts only the unaccepted spans due
   in that send as dropped.
-- Accepted three-part model IDs under any gateway slug when the vendor is
-  `openai`, `anthropic`, `google`, `meta-llama`, `qwen`, `moonshotai`,
-  `deepseek-ai`, `xai`, `mistralai` or `cohere`. Hugging Face and
-  OpenRouter namespaces continue to accept any vendor. OpenRouter aliases
-  such as `openrouter/~anthropic/claude-opus-latest` also work, including
-  with tags. Fireworks-style `accounts/<account>/models/<model>` IDs now
-  allow a gateway prefix.
 - Bounded the work to scrub and cut large captured text, including minified
   JSON and logs with authorization headers. When the end cannot be cut
   safely, the scrubber tries the start. If neither cut is safe, the span

@@ -79,11 +79,15 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 4. A turn is sent when its thread goes idle or fails, not while it runs.
 5. Token usage is missing on a thread's first exported turn when the thread
    already had history, on the first turn after export was turned back on,
-   and for providers that report no usage to bb. bb records no tokens for
-   ACP agents (OpenCode, Antigravity, Grok) yet (get-bb/bb#6968); where one
-   reports its own cost in USD, that is sent as the cost instead. Each turn's `bb.usage.reported`
-   (`tokens`, `cost` or `none`) says which; `none` means the agent sent bb
-   nothing to report.
+   and for providers that report no usage to bb. Newer bb records the tokens
+   ACP agents send (OpenCode's recent threads have them), and Sentry prices
+   them like any other model's. On older threads, or for an agent that sends
+   none (Antigravity, Grok), there are no tokens: where the agent reports its
+   own cost in USD (OpenCode), that is sent as the cost instead, and
+   otherwise the turn has no usage. OpenCode reports $0 for subscription
+   plans such as `zai-coding-plan`, which is not sent. Each turn's
+   `bb.usage.reported` (`tokens`, `cost` or `none`) says which; `none` means
+   the agent sent bb nothing to report.
 6. A model shows as `chat unknown` with `bb.model.withheld: true` when
    nothing vouched for its name: bb's model catalog did not list it, the
    `modelIds` setting does not name it, and it does not read as a model id.
