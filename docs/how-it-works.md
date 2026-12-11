@@ -150,9 +150,10 @@ full.
   `bb.trace.state: "open"`. A turn that starts after its trace ended gets a
   trace of its own.
 - **Workflow workers need no claim.** A worker takes its trace from the
-  thread that started its workflow.
-- **Provider input is checked.** Names and ids are sent only when they read
-  as ids, attributes are capped and cannot replace this plugin's own or carry
-  content or change token counts and cost, and text a provider marks as
-  content is kept and sent only with `captureContent`, scrubbed. Reports are
-  kept in plugin storage until sent.
+  thread that started its workflow once its run and call identify it.
+- **Provider input is checked.** Attributes use the provider's own keys
+  and can report usage on the provider's own model-call spans. With
+  `captureContent` off, attribute strings must read as identifiers or model
+  ids. Agent labels can use spaces and are scrubbed before cutting. Provider
+  content fields are scrubbed and kept only with `captureContent`. See the
+  [trace provider contract](trace-provider-contract.md#attributes).

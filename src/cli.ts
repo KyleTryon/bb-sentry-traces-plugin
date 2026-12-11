@@ -93,7 +93,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               enabled: settings.enabled,
               // The host and project only: the key never leaves the settings.
               dsn: dsn.ok
-                ? { configured: true, host: dsn.target.host, projectId: dsn.target.projectId }
+                ? { configured: true, host: dsn.target.host, projectId: dsn.target.projectId, warning: dsn.warning }
                 : { configured: false, problem: dsn.reason },
               sending: settings.enabled && dsn.ok,
               captureContent: settings.captureContent,
@@ -247,6 +247,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
             "Reads the thread's finished turns and prints the request body. Nothing is sent " +
             "and nothing is recorded as sent. Token usage is known per turn only at export time, " +
             "so it is left out unless every turn of the thread is included.",
+          constraints: [{ kind: "at-most-one", options: ["all", "turns"] }],
           positionals: [
             {
               name: "thread",

@@ -19,6 +19,27 @@ All notable changes to this plugin are listed here. Versions follow
   Sentry filters for custom agent names inferred from display text now
   need to include `subagent`. Custom names from structured kind fields
   still appear as recorded.
+- Reserved the plugin's span attribute keys against provider input. Providers
+  using formerly accepted reserved keys will see those attributes dropped.
+- Limited provider attribute strings to identifiers with content capture off.
+  Attribute text with capture on and provider agent labels are scrubbed before
+  cutting.
+- Prevented provider span content from overriding attributes or setting model
+  call keys.
+- Kept a receipt for finished provider traces so later turns cannot resend
+  their root and spans after snapshot cleanup.
+- Used the trace root for turns whose claimed parent span is missing from the
+  latest provider snapshot.
+- Kept other workflow runs eligible for placement when one lookup is refused
+  or returns malformed data.
+- Verified the run's call and child thread before placing a workflow worker.
+- Checked provider report size before validation and capped `report_threads`
+  calls at 16 MB. Split larger batches across calls.
+- Rejected `__proto__` as a claim id before it could create an unreported claim.
+- Accepted Sentry organization hostnames without a scheme and rejected reserved
+  Sentry hostnames as organization slugs.
+- Included the plain HTTP DSN warning in `status --json`.
+- Rejected combining `--all` and `--turns` in `export`.
 
 ## 0.4.0
 

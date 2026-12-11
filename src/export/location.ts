@@ -2,8 +2,9 @@
 import { WORKFLOW_LINK_WAIT_MS } from "./constants.js";
 import { type ExportContext, type WorkflowEntry } from "./types.js";
 import { workflowSpan } from "../integrations/providers/placement.js";
+import { agentLabel } from "../integrations/providers/schema.js";
 import { providerSpanId, providerTraceId, traceAttributes } from "../integrations/providers/spans.js";
-import { type TraceContext } from "../integrations/providers/types.js";
+import { ROOT_KEY, type TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
 import { type WorkflowContext, workflowTraceId } from "../integrations/workflows/ids.js";
 import { type WorkflowPlacement } from "../integrations/workflows/placement.js";
@@ -21,7 +22,12 @@ async function claimedTrace(
   workflow: WorkflowContext | null,
 ): Promise<TraceContext | null> {
   const own = await ctx.providers.claim(threadId);
-  if (own || !workflow) return own;
+  if (own || !workflow) {
+    if (!own || workflow || own.parentKey === ROOT_KEY) return own;
+    // The latest snapshot tells us whether the claimed parent can be sent.
+    const snapshot = await ctx.providers.snapshot(own.provider, own.traceKey);
+    return snapshot?.spans.some((span) => span.key === own.parentKey) ? own : { ...own, parentKey: ROOT_KEY };
+  }
   const origin = await ctx.providers.claim(workflow.originThreadId);
   return origin ? { ...origin, agentId: null, agentName: null, model: null, attributes: {} } : null;
 }
@@ -54,7 +60,7 @@ async function workerAgents(ctx: ExportContext, provider: string, view: Workflow
     if (!call.childThreadId) continue;
     const claim = await ctx.providers.claim(call.childThreadId);
     if (claim?.provider === provider) {
-      agents.set(call.childThreadId, { agentId: claim.agentId, agentName: claim.agentName });
+      agents.set(call.childThreadId, { agentId: agentLabel(claim.agentId), agentName: agentLabel(claim.agentName) });
     }
   }
   return agents;
@@ -70,6 +76,7 @@ export async function placeWorkflow(
   runId: string,
   entry: WorkflowEntry,
   view: WorkflowRunView | null,
+  captureContent: boolean,
 ): Promise<WorkflowPlacement | null> {
   const ref = entry.trace;
   if (!ref) {
@@ -85,7 +92,7 @@ export async function placeWorkflow(
   return {
     traceId: providerTraceId(ref.provider, ref.traceKey),
     parentSpanId: providerSpanId(ref.provider, ref.traceKey, owner?.key ?? ref.fallbackParentKey),
-    attributes: traceAttributes(ref),
+    attributes: traceAttributes(ref, captureContent),
     pipeline: !ref.pipeline,
     agents: await workerAgents(ctx, ref.provider, view),
   };

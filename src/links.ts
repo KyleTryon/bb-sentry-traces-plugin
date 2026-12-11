@@ -23,6 +23,9 @@ const NOT_ORGANIZATIONS = new Set(["us", "de", "www", "api"]);
 const EXAMPLE = "Give the organization's slug, such as acme, or the address of one of its pages in Sentry.";
 
 function saas(slug: string): OrganizationResult {
+  if (NOT_ORGANIZATIONS.has(slug)) {
+    return { ok: false, reason: `That Sentry hostname does not name an organization. ${EXAMPLE}` };
+  }
   return { ok: true, base: `https://${slug}.${SAAS_HOST}` };
 }
 
@@ -34,7 +37,10 @@ function saas(slug: string): OrganizationResult {
 export function parseOrganization(raw: string | undefined | null): OrganizationResult {
   const value = (raw ?? "").trim();
   if (!value) return { ok: false, reason: "No Sentry organization is set." };
-  if (SLUG.test(value.toLowerCase())) return saas(value.toLowerCase());
+  const name = value.toLowerCase();
+  const suffix = `.${SAAS_HOST}`;
+  const bareSlug = name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+  if (SLUG.test(bareSlug)) return saas(bareSlug);
   if (value.length > MAX_URL) return { ok: false, reason: `Use at most ${MAX_URL} characters.` };
 
   let url: URL;
@@ -65,7 +71,7 @@ export function parseOrganization(raw: string | undefined | null): OrganizationR
     const labels = host.split(".");
     const slug = labels[0] ?? "";
     // `<slug>.sentry.io`: longer hosts are ingest or region hosts, not an organization's.
-    if (labels.length === 3 && SLUG.test(slug) && !NOT_ORGANIZATIONS.has(slug)) return saas(slug);
+    if (labels.length === 3 && SLUG.test(slug)) return saas(slug);
   }
   return {
     ok: false,

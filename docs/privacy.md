@@ -45,11 +45,32 @@ conversation as untitled.
 The `organization` setting is never sent. It only builds the links that
 `bb sentry-traces link` and `status` print.
 
+### Trace providers
+
+A trace provider can report its own spans and attach attributes to spans in
+its trace. With content capture off, its attribute values can be finite
+numbers, booleans or strings that read as short identifiers or model ids.
+Known secret shapes in those strings are dropped. Span names, operations and
+error types are checked, and reserved keys keep a provider from setting the
+plugin's own fields on bb spans. Provider span content and free-text errors
+stay on the machine.
+
+Provider-supplied agent names and ids are an exception for labels such as
+`Senior Dev`. Both can be sent with content capture off after scrubbing for
+secrets and cutting to one line of at most 80 characters. Providers should
+use fixed labels for these fields. See the
+[trace provider contract](trace-provider-contract.md#attributes).
+
 ## With content capture on
 
 With `captureContent` on, spans also carry the prompt and replies
 (`gen_ai.input.messages`, `gen_ai.output.messages`), each call's arguments
 and result, error text, and the thread title.
+
+Provider strings in `attributes` are scrubbed and capped when stored and
+checked again on export. With content capture on, those strings may carry
+text, and provider `content` fields are scrubbed and capped before storage.
+With capture off, `content` fields are dropped at ingestion and on export.
 
 - **The transcript reads in order.** The prompt goes on the turn's first
   `chat` span and each reply on the `chat` span of the model time that wrote

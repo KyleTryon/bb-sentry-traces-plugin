@@ -5,10 +5,11 @@
  * repaired.
  */
 import { z } from "zod";
-import { scrub } from "../../core/scrub/cut.js";
+import { scrub, scrubLine } from "../../core/scrub/cut.js";
+import { scrubSecrets } from "../../core/scrub/secrets.js";
 import { rescrubText, scrubText } from "../../core/scrub/value.js";
 import { MAX_TIME_MS, type AttributeValue } from "../../core/otlp.js";
-import { head } from "../../core/text.js";
+import { head, identifier, modelId } from "../../core/text.js";
 import { ROOT_KEY, type TraceContext } from "./types.js";
 
 const MAX_SPANS = 2_000;
@@ -29,6 +30,7 @@ const MAX_TEXT_CHARS = 1_000;
 /** Error text is sent cut to 300 characters; this much is kept until then. */
 const MAX_ERROR_CHARS = 2_000;
 const MAX_KEY_CHARS = 200;
+const MAX_AGENT_NAME = 80;
 
 const key = z.string().min(1).max(MAX_KEY_CHARS);
 const optionalText = z.string().max(MAX_TEXT_CHARS).nullish();
@@ -95,7 +97,10 @@ export const traceSchema = z
 export const reportThreadsInput = z.object({
   contract: z.number(),
   threads: z
-    .array(z.object({ threadId: key, context: contextSchema.nullable() }))
+    .array(z.object({
+      threadId: key.refine((id) => id !== "__proto__", "This thread id cannot be returned in the results map."),
+      context: contextSchema.nullable(),
+    }))
     .max(MAX_THREADS_PER_CALL),
 });
 
@@ -125,13 +130,14 @@ export type ProviderSpan = z.infer<typeof spanSchema>;
  * Attribute keys a provider may not set: they are this plugin's or Sentry's
  * to set. Checked without regard to case, so `SENTRY.op` cannot slip past.
  */
-const RESERVED_KEY = /^(?:sentry\.|bb\.thread\.|bb\.turn\.|bb\.trace\.)|^gen_ai\.conversation\.id$/i;
+const RESERVED_KEY =
+  /^(?:bb\.|sentry\.|error\.type$|process\.exit\.code$|gen_ai\.(?:agent\.name$|context\.(?:utilization|window_size)$|conversation\.id$|pipeline\.name$|provider\.name$|tool\.(?:name|call\.id)$|transfer\.(?:mode|target\.name)$))/i;
 /**
  * Keys that hold what a user or model wrote. They belong in `content`, which
  * is sent only with content capture; in `attributes` they would go out always.
  */
 const CONTENT_KEY =
-  /^(?:gen_ai\.(?:input\.|output\.|tool\.call\.|prompt|completion|system_instructions$|request\.messages$|request\.available_tools$|response\.text$|response\.tool_calls$|tool\.(?:input|output|description|definitions)$)|bb\.environment\.branch$|bb\.span\.detail$)/i;
+  /^gen_ai\.(?:input\.|output\.|tool\.call\.|prompt|completion|system_instructions$|request\.messages$|request\.available_tools$|response\.text$|response\.tool_calls$|tool\.(?:input|output|description|definitions)$)/i;
 /**
  * Keys that describe one model call: what it was, which model, what it used,
  * what it cost and how hard it reasoned. A provider may set them on its own
@@ -142,20 +148,31 @@ const CONTENT_KEY =
 const CALL_KEY =
   /^gen_ai\.(?:usage\.|cost\.|operation\.name$|request\.model$|response\.model$|request\.reasoning\.level$)/i;
 const ATTRIBUTE_KEY = /^[A-Za-z][\w.-]{0,99}$/;
+const MODEL_KEY = /^gen_ai\.(?:request|response)\.model$/i;
+type AttributeMap = Record<string, unknown> | null | undefined;
 
-/** Plain keys and scalar values, bounded in number and size, leaving out keys `drop` names. */
-function keep(
-  values: Record<string, unknown> | null | undefined,
-  drop: (name: string) => boolean,
-  chars: number,
-): Record<string, AttributeValue> {
+function validKey(name: string): boolean {
+  return ATTRIBUTE_KEY.test(name) && !RESERVED_KEY.test(name);
+}
+
+/** Attribute strings may be read as text only when content capture is on. */
+function attributeText(name: string, value: string, captureContent: boolean): string | null {
+  if (captureContent) return head(scrubSecrets(value), MAX_ATTRIBUTE_CHARS);
+  const id = (MODEL_KEY.test(name) ? modelId : identifier)(value);
+  return id && scrubSecrets(id) === id ? id : null;
+}
+
+function keepAttributes(values: AttributeMap, captureContent: boolean, shared: boolean): Record<string, AttributeValue> {
   const kept: Record<string, AttributeValue> = {};
   let count = 0;
   for (const [name, value] of Object.entries(values ?? {})) {
     if (count >= MAX_ATTRIBUTES) break;
-    if (!ATTRIBUTE_KEY.test(name) || RESERVED_KEY.test(name) || drop(name)) continue;
-    if (typeof value === "string") kept[name] = head(value, chars);
-    else if (typeof value === "boolean") kept[name] = value;
+    if (!validKey(name) || CONTENT_KEY.test(name) || (shared && CALL_KEY.test(name))) continue;
+    if (typeof value === "string") {
+      const text = attributeText(name, value, captureContent);
+      if (text === null) continue;
+      kept[name] = text;
+    } else if (typeof value === "boolean") kept[name] = value;
     else if (typeof value === "number" && Number.isFinite(value)) kept[name] = value;
     else continue;
     count++;
@@ -169,9 +186,10 @@ function keep(
  * dropped, not repaired, and so are keys for user or model text.
  */
 export function sanitizeAttributes(
-  values: Record<string, unknown> | null | undefined,
+  values: AttributeMap,
+  captureContent = false,
 ): Record<string, AttributeValue> {
-  return keep(values, (name) => CONTENT_KEY.test(name), MAX_ATTRIBUTE_CHARS);
+  return keepAttributes(values, captureContent, false);
 }
 
 /**
@@ -180,25 +198,30 @@ export function sanitizeAttributes(
  * dropped as well.
  */
 export function sanitizeSharedAttributes(
-  values: Record<string, unknown> | null | undefined,
+  values: AttributeMap,
+  captureContent = false,
 ): Record<string, AttributeValue> {
-  return keep(values, (name) => CONTENT_KEY.test(name) || CALL_KEY.test(name), MAX_ATTRIBUTE_CHARS);
+  return keepAttributes(values, captureContent, true);
 }
 
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
 function keepContent(
-  values: Record<string, unknown> | null | undefined,
+  values: AttributeMap,
   clean: (value: string, max: number) => string,
+  occupied?: ReadonlySet<string>,
 ): Record<string, AttributeValue> {
   const kept: Record<string, AttributeValue> = {};
   let size = 2;
-  for (const [name, value] of Object.entries(keep(values, () => false, Number.POSITIVE_INFINITY))) {
-    if (typeof value !== "string") continue;
+  let count = 0;
+  for (const [name, value] of Object.entries(values ?? {})) {
+    if (count >= MAX_ATTRIBUTES) break;
+    if (typeof value !== "string" || !validKey(name) || CALL_KEY.test(name) || occupied?.has(name.toLowerCase())) continue;
     const text = clean(value, MAX_CONTENT_CHARS);
     size += bytes(name) + bytes(text) + 2;
     if (size > MAX_SPAN_CONTENT_BYTES) break;
     kept[name] = text;
+    count++;
   }
   return kept;
 }
@@ -209,7 +232,7 @@ function keepContent(
  * like one. Once the span carries `MAX_SPAN_CONTENT_BYTES`, the values after
  * are dropped; the span itself is kept.
  */
-export function sanitizeContent(values: Record<string, unknown> | null | undefined) {
+export function sanitizeContent(values: AttributeMap) {
   return keepContent(values, scrubText);
 }
 
@@ -217,21 +240,21 @@ export function sanitizeContent(values: Record<string, unknown> | null | undefin
  * Checks a stored provider's content attributes again on export without
  * rewriting cut markers already added on ingest.
  */
-export function resanitizeContent(values: Record<string, unknown> | null | undefined) {
-  return keepContent(values, rescrubText);
+export function resanitizeContent(values: AttributeMap, occupied?: ReadonlySet<string>) {
+  return keepContent(values, rescrubText, occupied);
 }
 
 /**
  * A reported trace as it is stored until sent: attributes checked, and its
- * text kept only while content capture is on, already scrubbed. So what sits
- * in storage is no more than what may be sent.
+ * content fields kept only while content capture is on. Attribute strings
+ * are scrubbed here and filtered for the current setting at export.
  */
 export function storedTrace(trace: ProviderTrace, captureContent: boolean): ProviderTrace {
   return {
     key: trace.key,
     ended: trace.ended,
     pipeline: trace.pipeline ?? null,
-    attributes: sanitizeSharedAttributes(trace.attributes),
+    attributes: sanitizeSharedAttributes(trace.attributes, true),
     spans: trace.spans.map((span) => ({
       key: span.key,
       parentKey: span.parentKey ?? null,
@@ -243,13 +266,18 @@ export function storedTrace(trace: ProviderTrace, captureContent: boolean): Prov
       errorType: span.errorType ?? null,
       errorMessage: captureContent && span.errorMessage ? scrub(span.errorMessage, MAX_ERROR_CHARS) : null,
       kind: span.kind ?? null,
-      attributes: sanitizeAttributes(span.attributes),
+      attributes: sanitizeAttributes(span.attributes, true),
       content: captureContent ? sanitizeContent(span.content) : null,
       workflowRunId: span.workflowRunId ?? null,
       workflowName: span.workflowName ?? null,
       final: span.final ?? null,
     })),
   };
+}
+
+/** Provider-defined agent labels may contain spaces, so scrub them before cutting. */
+export function agentLabel(value: string | null | undefined): string | null {
+  return value ? scrubLine(value, MAX_AGENT_NAME) || null : null;
 }
 
 /** A provider's claim of a thread, as the export reads it. */
@@ -259,11 +287,11 @@ export function claimContext(provider: string, context: ThreadContextInput): Tra
     traceKey: context.trace.key,
     endedAt: context.trace.endedAt ?? null,
     parentKey: context.parent || ROOT_KEY,
-    agentId: context.agent?.id || null,
-    agentName: context.agent?.name || null,
+    agentId: agentLabel(context.agent?.id),
+    agentName: agentLabel(context.agent?.name),
     model: context.model || null,
     pipeline: context.trace.pipeline || null,
-    traceAttributes: sanitizeSharedAttributes(context.trace.attributes),
-    attributes: sanitizeSharedAttributes(context.attributes),
+    traceAttributes: sanitizeSharedAttributes(context.trace.attributes, true),
+    attributes: sanitizeSharedAttributes(context.attributes, true),
   };
 }

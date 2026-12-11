@@ -56,6 +56,49 @@ describe("workflow runs", () => {
   );
   const threads = Object.fromEntries(WORKERS.map((id) => [id, worker]));
 
+  it.each(["not_found", "forbidden", "unexpected result"])("keeps another run eligible after %s", async (failure) => {
+    const otherRunId = "wf_other";
+    let refused = true;
+    const { histories, emit, spans } = await setup({
+      threads,
+      workflows: {
+        metadata: { ...metadata, thr_w2: { ...metadata['thr_w2'], runId: otherRunId } },
+        view: () => {
+          if (!refused) return view("running", { id: otherRunId });
+          if (failure === "unexpected result") return { id: WF };
+          throw Object.assign(new Error(failure), { code: failure, status: failure === "not_found" ? 404 : 403 });
+        },
+      },
+    });
+    for (const id of WORKERS) {
+      histories[id] = new History();
+      must(histories[id], id).turn();
+      await emit("thread.idle", id);
+      refused = false;
+    }
+    const first = must(spans().find((one) => attr(one, "bb.thread.id") === "thr_w1"), "first worker");
+    const second = must(spans().find((one) => attr(one, "bb.thread.id") === "thr_w2"), "second worker");
+    expect(first.parentSpanId).toBeUndefined();
+    expect(second.traceId).toBe(workflowTraceId(otherRunId));
+    expect(second.parentSpanId).toBe(workflowCallSpanId(otherRunId, "call_1"));
+  });
+
+  it.each(["missing_call", "call_1", "call_2"])("ignores metadata when %s does not belong to its thread", async (callId) => {
+    const { histories, emit, spans } = await setup({
+      threads,
+      workflows: {
+        metadata: { ...metadata, thr_w1: { ...metadata['thr_w1'], callId } },
+        view: () => view("running"),
+      },
+    });
+    histories['thr_w1'] = new History();
+    must(histories['thr_w1'], "thr_w1").turn();
+    await emit("thread.idle", "thr_w1");
+    const root = must(spans()[0], "first worker");
+    expect(root.parentSpanId).toBeUndefined();
+    expect(attr(root, "bb.workflow.run_id")).toBeUndefined();
+  });
+
   it("puts a workflow's workers in one trace, under their calls", async () => {
     let status = "running";
     const { histories, emit, tick, spans, sent } = await setup({

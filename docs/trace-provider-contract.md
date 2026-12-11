@@ -44,15 +44,15 @@ setting, is no longer supported.
 
 ### Errors
 
-A refused call fails with one of these codes, in the order they are checked,
-and nothing of it is kept:
+A refused call fails with one of these codes and nothing of it is kept. The
+plugin checks the version and wire size before parsing the report's fields.
 
 | Code | When |
 | --- | --- |
-| `invalid_input` | A call that names version 2, or no version, and does not match this page: a missing or mistyped field, more than 200 threads or 2,000 spans, a key over 200 characters, a name, op, pipeline, model or other short text over 1,000 characters, a time out of range, or a `report_trace` call with both or neither of `trace` and `deleted`. The error lists the fields. |
+| `invalid_input` | A call that names version 2, or no version, and does not match this page: a missing or mistyped field, more than 200 threads or 2,000 spans, the thread id `__proto__`, a key over 200 characters, a name, op, pipeline, model or other short text over 1,000 characters, a time out of range, or a `report_trace` call with both or neither of `trace` and `deleted`. The error lists the fields. |
 | `forbidden` | The caller is not another bb plugin: the app, the `bb` CLI, an agent, or this plugin itself. |
 | `invalid` | The call names a contract version other than 2, whatever else it holds. The message names version 2. |
-| `invalid` | A `report_trace` snapshot too large to keep: over 4 MB as sent, a span over 128 KB once checked (not counting its content and error message), or a trace whose pipeline and attributes take over 192 KB once checked. The message says which. |
+| `invalid` | A `report_threads` call over 16 MB as sent, or a `report_trace` snapshot over 4 MB as sent. Also applies to a span over 128 KB once checked (excluding its content and error message), or a trace whose pipeline and attributes take over 192 KB once checked. The message says which. |
 
 Any other code, such as `handler_error`, means the plugin could not store the
 report. Try again later.
@@ -105,7 +105,8 @@ exports it, as the thread goes idle, and a turn sent on its own stays there.
 Report again whenever a thread's context changes, such as when its trace
 ends.
 
-Input: at most 200 threads per call.
+Send at most 200 threads and 16 MB of UTF-8 JSON per call. Split larger
+batches across calls.
 
 ```json
 {
@@ -136,9 +137,9 @@ Input: at most 200 threads per call.
 | `trace.endedAt` | optional | When the trace ended. `null` while it can still grow. See [After a trace ends](#after-a-trace-ends). |
 | `trace.pipeline` | optional | The workflow or pipeline the trace belongs to. Sent as `gen_ai.pipeline.name` only when it is a plain name, as for `trace.key`. |
 | `trace.attributes` | optional | Attributes for every span of the trace, including spans the plugin builds itself. |
-| `parent` | optional | The `key` of the span this thread's turns hang under. `null` means the root. |
-| `agent.id`, `agent.name` | optional | The agent the thread runs as. `name` (one line, cut to 80 characters) becomes `gen_ai.agent.name`, the name Sentry lists agents by; `id` is sent as `bb.agent.id`. Without either, the thread is named by its bb provider, such as `claude-code`. |
-| `model` | optional | The model to report when bb recorded none for a turn. |
+| `parent` | optional | The `key` of the span this thread's turns hang under. A missing key, `null`, or a key absent from the latest snapshot at export time means the root. |
+| `agent.id`, `agent.name` | optional | The agent the thread runs as. Both labels are scrubbed for secrets and kept to one line of at most 80 characters. `name` becomes `gen_ai.agent.name`, the name Sentry lists agents by, and `id` is sent as `bb.agent.id`. Without either, the thread is named by its bb provider, such as `claude-code`. |
+| `model` | optional | The model to report when bb recorded none for a turn. Sent only when it reads as a model id. |
 | `attributes` | optional | Attributes for this thread's spans only. |
 
 A `null` context clears your claim of the thread.
@@ -303,7 +304,8 @@ Output:
 ### The root
 
 Exactly one span has the key `root` and no parent. Threads with
-`"parent": null` hang under it. If a trace has no `root` span, the plugin
+no parent in the current snapshot hang under it, including before the first
+snapshot arrives. If a trace has no `root` span, the plugin
 makes one that covers the other spans. For a trace with no spans at all, the
 root it makes covers the time the plugin knew of the trace.
 
@@ -336,7 +338,9 @@ Thread turns are sent as they finish, before the trace's own spans. Until the
 trace ends, it has no root in Sentry.
 
 A snapshot is dropped a day after its trace was sent, or after 30 days when
-no turn was ever sent into its trace.
+no turn was ever sent into its trace. The plugin keeps a small receipt for
+finished traces so later turns and reports cannot resend their structure.
+Use a new trace key for each new trace.
 
 ### Workflow runs
 
@@ -354,10 +358,12 @@ The plugin waits up to ten minutes after a workflow ends for a snapshot that
 names it. After that it hangs the workflow run where the thread that started
 it hangs.
 
-When Workflows is disabled or removed, workers export as threads of their
-own, and nothing waits for it. When it fails for a moment, a worker's turns
-wait for it to answer again, for up to 30 minutes, and then go out on their
-own.
+Workers join a run when the run has the named call and the call names their
+thread as its child. If Workflows refuses a run lookup or its answer fails
+validation, that worker exports on its own and other runs can still be
+looked up. When Workflows is disabled or removed, workers export on their
+own. When it fails for a moment, a worker's turns wait for it to answer again
+for up to 30 minutes and then go out on their own.
 
 ### Model calls
 
@@ -374,23 +380,39 @@ thread already accounts for: the plugin exports that thread too.
 
 ## Attributes
 
-Attribute values must be strings, finite numbers or booleans. The plugin drops
-anything else, and:
+Use strings, finite numbers or booleans as values. Each attribute map keeps
+at most 64 entries and each string value at most 2,000 characters. Keys in
+both `attributes` and `content` must start with an ASCII letter and contain
+at most 100 ASCII letters, digits, `.`, `_` or `-`.
 
-- keeps at most 64 attributes per span, and 2,000 characters per value;
-- drops a key that is not a plain name (letters, digits, `.`, `_`, `-`);
-- drops keys starting with `sentry.`, `bb.thread.`, `bb.turn.` or `bb.trace.`,
-  and `gen_ai.conversation.id`, in any case (`SENTRY.op` too);
-- drops keys for user or model text outside `content`, in any case:
+The plugin applies these key rules without regard to case:
+
+- `bb.*` and `sentry.*` are reserved, including `bb.environment.branch`
+  and `bb.span.detail`. Use the contract's dedicated fields for agent,
+  trace and workflow metadata.
+- Both maps also drop `error.type`, `process.exit.code`,
+  `gen_ai.agent.name`, `gen_ai.context.utilization`,
+  `gen_ai.context.window_size`, `gen_ai.conversation.id`,
+  `gen_ai.pipeline.name`, `gen_ai.provider.name`, `gen_ai.tool.name`,
+  `gen_ai.tool.call.id`, `gen_ai.transfer.mode`, and
+  `gen_ai.transfer.target.name`.
+- Keys for user or model text belong in `content`:
   `gen_ai.input.*`, `gen_ai.output.*`, `gen_ai.tool.call.*`, `gen_ai.prompt*`,
   `gen_ai.completion*`, `gen_ai.system_instructions`,
   `gen_ai.request.messages`, `gen_ai.request.available_tools`,
   `gen_ai.response.text`, `gen_ai.response.tool_calls`, `gen_ai.tool.input`,
   `gen_ai.tool.output`, `gen_ai.tool.description` and
-  `gen_ai.tool.definitions`;
-- drops keys for one model call's usage and cost from trace and thread
-  attributes, which land on every span;
-- lets its own attributes win over a provider's with the same key.
+  `gen_ai.tool.definitions`. The reserved keys above still apply.
+- Only `spans[].attributes` can set `gen_ai.usage.*`, `gen_ai.cost.*`,
+  `gen_ai.operation.name`, `gen_ai.request.model`, `gen_ai.response.model`,
+  and `gen_ai.request.reasoning.level`. Trace and thread attributes are
+  shared across spans, so these keys would misattribute usage and cost.
+
+With content capture off, strings must be identifiers of up to 80 ASCII
+letters, digits, `_`, `.`, `:`, `@`, `#` or `-` after trimming, with no
+recognized secret. Model attributes may use model ids of up to 100
+characters, including vendor/model forms. With content capture on,
+attribute strings are scrubbed for secrets before they are cut.
 
 Prefix your attributes with your plugin's name, such as `example.run_id`.
 
@@ -402,6 +424,9 @@ told its value; send content anyway, and the plugin decides.
 
 - Put text in `spans[].content` and `spans[].errorMessage`, never in `name`
   or `attributes`.
+- `content` accepts strings only and follows the [attribute key rules](#attributes).
+  An attribute on the span or shared by the trace takes precedence over the
+  same key in `content`, regardless of case.
 - While `captureContent` is off, those two fields are dropped as the snapshot
   comes in, and are never stored or sent.
 - While it is on, they are scrubbed for secrets and capped as they come in:
