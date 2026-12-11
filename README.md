@@ -96,9 +96,10 @@ invoke_agent claude-code                a turn you started
 Export settings may leave gaps in a request's trace without changing its
 ID. Turns more than 12 causal steps from its root start their own traces.
 
-A [workflow run](docs/how-it-works.md#workflow-runs) is one trace across its
-workers, and another plugin can group threads into a trace of its own as a
-[trace provider](docs/how-it-works.md#trace-providers).
+A [workflow run](docs/how-it-works.md#workflow-runs) and its workers join
+the request trace under the call that launched the run. A
+[trace provider](docs/how-it-works.md#trace-providers) can specify its own
+placement.
 
 Spans also carry turn totals (tool calls, errors, edits, time in model, tools
 and waiting on you), rate limit status, how full the context window got, and

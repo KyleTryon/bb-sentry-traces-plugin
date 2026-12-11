@@ -12,6 +12,7 @@
  * workflow's workers share the workflow run's trace, and a thread a trace
  * provider claims puts its turns in that provider's trace.
  */
+import type { PlacedWorkflow } from "./location.js";
 import { isToolCall, modelStretches, phaseTime, type ModelStretch } from "../core/breakdown.js";
 import {
   MAX_ATTRIBUTE_CHARS,
@@ -48,7 +49,6 @@ import {
   workflowAttributes,
   workflowCallSpanId,
   workflowTraceId,
-  type WorkflowContext,
 } from "../integrations/workflows/ids.js";
 import type { ThreadInfo } from "../thread.js";
 
@@ -71,7 +71,7 @@ export interface TurnSpanOptions {
   /** The provider trace the turn belongs to, if any. */
   trace: TraceContext | null;
   /** Set for a workflow worker: its turns hang under its call. */
-  workflow?: WorkflowContext | null;
+  workflow?: PlacedWorkflow | null;
   /** Usage for the turns that have one, by turn id. */
   usage: ReadonlyMap<string, TurnUsage>;
   /** What the thread's agent reports of its usage, sent on each turn as `bb.usage.reported`. */
@@ -102,17 +102,17 @@ export interface TurnLinks {
 }
 
 /**
- * A provider's trace holds everything in it. A workflow started outside one
- * gets a trace of its own. Any other turn is its own trace.
+ * A provider or workflow can set the trace of the turn. The default ID
+ * is for a turn at the root of its own request.
  */
 export function turnTraceId(
   threadId: string,
   turnId: string,
   trace: TraceContext | null,
-  workflow: WorkflowContext | null = null,
+  workflow: PlacedWorkflow | null = null,
 ): string {
   if (trace) return providerTraceId(trace.provider, trace.traceKey);
-  if (workflow) return workflowTraceId(workflow.runId);
+  if (workflow) return workflow.request?.traceId ?? workflowTraceId(workflow.runId);
   return traceIdFor(`thread/${threadId}/turn/${turnId}`);
 }
 
@@ -402,7 +402,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     "bb.turn.source": plainId(turn.source),
     // Why the turn is where it is in its trace, and the thread the trace began in.
     "bb.turn.cause": place?.cause,
-    "bb.trace.root_thread_id": threadId(place?.rootThreadId),
+    "bb.trace.root_thread_id": threadId(place?.rootThreadId ?? workflow?.request?.rootThreadId),
     "bb.permission_mode": plainId(turn.permissionMode),
     "bb.service_tier": plainId(turn.serviceTier),
     "bb.thread.origin": plainId(thread.originKind),

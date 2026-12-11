@@ -1,6 +1,8 @@
 /** Where a thread's turns and a workflow run's spans go: a provider trace, a workflow, or their own trace. */
-import { WORKFLOW_LINK_WAIT_MS } from "./constants.js";
-import { type ExportContext, type WorkflowEntry } from "./types.js";
+import { WORKFLOW_LINK_WAIT_MS, WORKFLOW_PREFIX } from "./constants.js";
+import { type ExportContext, type WorkflowEntry, type WorkflowRequest } from "./types.js";
+import { kv } from "./store.js";
+import { threadId as safeThreadId } from "../core/trace/cause.js";
 import { workflowSpan } from "../integrations/providers/placement.js";
 import { providerSpanId, providerTraceId, traceAttributes } from "../integrations/providers/spans.js";
 import { ROOT_KEY, type TraceContext } from "../integrations/providers/types.js";
@@ -31,8 +33,10 @@ async function claimedTrace(
   return origin ? { ...origin, agentId: null, agentName: null, model: null, attributes: {} } : null;
 }
 
+export type PlacedWorkflow = WorkflowContext & { request?: WorkflowRequest | null };
+
 export interface ThreadPlacement {
-  workflow: WorkflowContext | null;
+  workflow: (PlacedWorkflow & { createdAt: number }) | null;
   trace: TraceContext | null;
 }
 
@@ -43,10 +47,31 @@ export interface ThreadPlacement {
 export async function placeThread(ctx: ExportContext, thread: ThreadInfo): Promise<ThreadPlacement | typeof NOT_NOW> {
   const workflow = await ctx.workflows.workerContext(thread);
   if (workflow === NOT_NOW) return NOT_NOW;
-  return { workflow, trace: await claimedTrace(ctx, thread.id, workflow) };
+  const trace = await claimedTrace(ctx, thread.id, workflow);
+  const placed = { workflow, trace };
+  if (!workflow) return placed;
+  const saved = await kv(ctx).get<WorkflowEntry>(WORKFLOW_PREFIX + workflow.runId);
+  return saved && saved.request !== "pending" ? savedWorkflow(placed, saved) : placed;
 }
 
-/** Where a thread is placed as things stand, for a preview: a worker Workflows cannot place now shows on its own. */
+/** Uses the saved trace even if a claim changes before another worker is exported. */
+export function savedWorkflow(placed: ThreadPlacement, entry: WorkflowEntry): ThreadPlacement {
+  const { workflow, trace } = placed;
+  if (!workflow) return placed;
+  const ref = entry.trace;
+  return {
+    workflow: { ...workflow, request: entry.request === "pending" ? null : entry.request ?? null },
+    trace: !ref ? null : {
+      ...(trace?.provider === ref.provider && trace.traceKey === ref.traceKey
+        ? trace
+        : { agentId: null, agentName: null, parentKey: ref.fallbackParentKey, model: null, attributes: {} }),
+      ...ref,
+      endedAt: null,
+    },
+  };
+}
+
+/** Where a thread is placed for a preview if Workflows cannot answer. */
 export async function placeNow(ctx: ExportContext, thread: ThreadInfo): Promise<ThreadPlacement> {
   const placed = await placeThread(ctx, thread);
   return placed === NOT_NOW ? { workflow: null, trace: await claimedTrace(ctx, thread.id, null) } : placed;
@@ -79,18 +104,28 @@ export async function placeWorkflow(
 ): Promise<WorkflowPlacement | null> {
   const ref = entry.trace;
   if (!ref) {
-    return { traceId: workflowTraceId(runId), parentSpanId: null, attributes: {}, pipeline: true };
+    if (entry.request === "pending") return null;
+    const request = entry.request;
+    return {
+      traceId: request?.traceId ?? workflowTraceId(runId),
+      parentSpanId: request?.parentSpanId ?? null,
+      attributes: request ? { "bb.trace.root_thread_id": safeThreadId(request.rootThreadId) } : {},
+      pipeline: true,
+    };
   }
-  const trace = await ctx.providers.snapshot(ref.provider, ref.traceKey);
-  const owner = workflowSpan(trace, { runId, name: view?.name ?? null });
-  const finishedAt = view?.finishedAt ?? null;
-  const waited = finishedAt === null || ctx.now() - finishedAt >= WORKFLOW_LINK_WAIT_MS;
-  // Wait while the provider has not named the run, or has not reported the
-  // trace yet: placing it now would be for good. Only "deleted" is final.
-  if (trace !== null && !owner && !waited) return null;
+  let parentSpanId = entry.providerParent;
+  if (!parentSpanId) {
+    const trace = await ctx.providers.snapshot(ref.provider, ref.traceKey);
+    const owner = workflowSpan(trace, { runId, name: view?.name ?? null });
+    const finishedAt = view?.finishedAt ?? null;
+    const waited = finishedAt === null || ctx.now() - finishedAt >= WORKFLOW_LINK_WAIT_MS;
+    // A provider may need a moment to report the span that names the run.
+    if (trace !== null && !owner && !waited) return null;
+    parentSpanId = providerSpanId(ref.provider, ref.traceKey, owner?.key ?? ref.fallbackParentKey);
+  }
   return {
     traceId: providerTraceId(ref.provider, ref.traceKey),
-    parentSpanId: providerSpanId(ref.provider, ref.traceKey, owner?.key ?? ref.fallbackParentKey),
+    parentSpanId,
     attributes: traceAttributes(ref, captureContent),
     pipeline: !ref.pipeline,
     agents: await workerAgents(ctx, ref.provider, view),

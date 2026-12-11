@@ -18,11 +18,11 @@ import {
   WAIT_CHECK_MAX_MS,
   WAIT_CHECK_MIN_MS,
 } from "./constants.js";
-import { turnLinks } from "./links.js";
-import { placeNow, placeThread } from "./location.js";
+import { turnLinks, workflowRequest } from "./links.js";
+import { placeNow, placeThread, type PlacedWorkflow } from "./location.js";
 import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
 import { clearRetry, scheduleCheck, scheduleRetry, throttled } from "./retries.js";
-import { noteTrace, noteWorkflow } from "./runs.js";
+import { noteTrace, prepareWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
 import { type TurnLinks, type TurnPlace, type TurnUsage, turnSpans } from "./spans.js";
 import { fromBeforeGap, kv, readThreadState, recordFailure, recordSuccess, saveThreadProgress, threadSendingSince } from "./store.js";
@@ -30,7 +30,6 @@ import type { ExportContext, ExportOutcome, Folded, ThreadState } from "./types.
 import { contextForTurn } from "../integrations/providers/placement.js";
 import type { TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
-import type { WorkflowContext } from "../integrations/workflows/ids.js";
 import { SEND_TIMEOUT_MS, type SendResult, type SentryTarget, sendSpans } from "../sentry.js";
 import type { ThreadInfo } from "../thread.js";
 
@@ -58,7 +57,7 @@ export async function previewThread(
   spans: OtlpSpan[];
   turns: number;
   trace: TraceContext | null;
-  workflow: WorkflowContext | null;
+  workflow: PlacedWorkflow | null;
   /** The usage shown is the thread's total on the last turn, not what each turn sent. */
   usageIsTotal: boolean;
   /** The thread has more events than a preview reads: its newest turns may be missing. */
@@ -82,7 +81,16 @@ export async function previewThread(
       usage.set(newest.id, { usage: null, turns: picked.length, costUsd: cost });
     }
   }
-  const placement = await placeNow(ctx, thread);
+  let placement = await placeNow(ctx, thread);
+  if (placement.workflow && placement.workflow.request === undefined) {
+    const { workflow } = placement;
+    const active = contextForTurn({ startedAt: workflow.createdAt }, placement.trace);
+    const request = active ? null : await workflowRequest(ctx, workflow.originThreadId, workflow.createdAt);
+    placement = {
+      workflow: { ...workflow, request: request === NOT_NOW ? null : request },
+      trace: active && { ...active, endedAt: null },
+    };
+  }
   const { workflow, trace } = placement;
   // A preview shows what is known now: it does not wait for a spawned thread to start.
   const { byTurn: links, places } = await turnLinks(ctx, thread, picked, placement);
@@ -312,7 +320,7 @@ interface Plan {
   resource: ResourceInfo;
   due: Turn[];
   waits: (turn: Turn) => boolean;
-  workflow: WorkflowContext | null;
+  workflow: PlacedWorkflow | null;
   trace: TraceContext | null;
   usage: ReadonlyMap<string, TurnUsage>;
   usageReported: UsageReported;
@@ -546,8 +554,11 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
   const knownTotal = knowsTotal(state, folded, due);
   const background = waitingOn(due, now);
   const ready = due.filter((turn) => !background.waits(turn));
-  const placement = ready.length > 0 ? await placeThread(ctx, thread) : { workflow: null, trace: null };
-  // Workflows failed for a moment: sent now, the worker's turns would be outside its run for good.
+  let placement = ready.length > 0 ? await placeThread(ctx, thread) : { workflow: null, trace: null };
+  if (placement !== NOT_NOW && placement.workflow) {
+    placement = await prepareWorkflow(ctx, placement);
+  }
+  // Wait for Workflows or the origin before placing the worker's turns for good.
   if (placement === NOT_NOW) {
     await scheduleCheck(ctx, thread.id, now + WAIT_CHECK_MIN_MS);
     return { kind: "nothing" };
@@ -635,7 +646,6 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
       // Turns that started after the trace ended are the thread's own.
       const inTrace = pending.some((turn) => contextForTurn(turn, trace) !== null);
       if (trace && inTrace) await noteTrace(ctx, trace);
-      if (workflow) await noteWorkflow(ctx, workflow, inTrace ? trace : null);
     }
   }
   if (failure) return failed(ctx, thread.id, failure, waitUntil);

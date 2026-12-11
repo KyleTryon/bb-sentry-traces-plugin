@@ -22,6 +22,9 @@ All notable changes to this plugin are listed here. Versions follow
   carries a fixed withholding marker.
 - Honored backoff, including a longer `Retry-After`, for later turns when
   a retryable response fills the current turn's span checkpoint.
+- Workflow runs and their workers now join the request trace under the
+  launching tool call when it can be found. Existing runs keep their
+  original placement.
 
 ## 0.5.0
 

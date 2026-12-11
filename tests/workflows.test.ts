@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { turnSpanId, turnTraceId } from "../src/export/spans.js";
 import { providerSpanId, providerTraceId } from "../src/integrations/providers/spans.js";
 import {
   workflowCallSpanId,
@@ -55,6 +56,176 @@ describe("workflow runs", () => {
     ]),
   );
   const threads = Object.fromEntries(WORKERS.map((id) => [id, worker]));
+
+  function launchingRun(history: History, finish = true): number {
+    history.request("launch").start("launch", "launch");
+    const launch = { type: "commandExecution", id: "workflow-launch", command: `bb workflows run ${SECRETS.path}` };
+    const other = { type: "commandExecution", id: "other-call", command: "bb thread list" };
+    history.push("item/started", { item: { ...launch, status: "pending" } }, "launch");
+    history.push("item/started", { item: { ...other, status: "pending" } }, "launch");
+    const at = history.now;
+    if (finish) {
+      history.wait(10);
+      history.push("item/completed", { item: { ...other, status: "completed" } }, "launch");
+      history.push("item/completed", { item: { ...launch, status: "completed" } }, "launch");
+      history.complete("launch");
+    }
+    return at;
+  }
+
+  it("puts a workflow launched mid-turn under its launching call", async () => {
+    let createdAt = 0;
+    let status = "running";
+    const { history, histories, emit, tick, spans } = await setup({
+      threads,
+      workflows: { metadata, view: () => view(status, { createdAt }) },
+    });
+    createdAt = launchingRun(history, false);
+    histories['thr_w1'] = new History(createdAt + 10_000);
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+
+    const agent = must(spans().find((one) => one.name.startsWith("invoke_agent")), "worker turn");
+    const traceId = turnTraceId(THREAD, "launch", null);
+    expect(agent.traceId).toBe(traceId);
+    expect(agent.parentSpanId).toBe(workflowCallSpanId(WF, "call_0"));
+    expect(attr(agent, "bb.trace.root_thread_id")).toBe(THREAD);
+    expect(attr(agent, "bb.turn.cause")).toBeUndefined();
+    status = "succeeded";
+    await tick();
+    const root = must(spans().find((one) => one.spanId === workflowRootSpanId(WF)), "workflow root");
+    expect(root.parentSpanId).toBe(turnSpanId(THREAD, "launch", "workflow-launch"));
+    expect(new Set(spans().map((one) => one.traceId))).toEqual(new Set([traceId]));
+    for (const span of spans()) expect(attr(span, "bb.trace.root_thread_id")).toBe(THREAD);
+    for (const secret of Object.values(SECRETS)) expect(JSON.stringify(spans())).not.toContain(secret);
+  });
+
+  it("uses the request root when a spawned thread launches the workflow", async () => {
+    const child = "thr_child";
+    let createdAt = 0;
+    const childMetadata = { ...metadata, thr_w1: { ...metadata['thr_w1'], originThreadId: child } };
+    const { history, histories, emit, tick, spans } = await setup({
+      threads: { ...threads, [child]: { parentThreadId: THREAD } },
+      workflows: { metadata: childMetadata, view: () => view("succeeded", { createdAt }) },
+    });
+    history.request("parent").start("parent", "parent");
+    const spawn = { type: "commandExecution", id: "spawn", command: "bb thread spawn" };
+    history.push("item/started", { item: spawn }, "parent");
+    const origin = new History(history.now);
+    histories[child] = origin;
+    createdAt = launchingRun(origin);
+    history.wait(1_000).push("item/completed", { item: spawn }, "parent");
+    history.complete("parent");
+    histories['thr_w1'] = new History();
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    await emit("thread.idle", child);
+    await tick();
+
+    const launch = must(spans().find((one) => one.spanId === turnSpanId(child, "launch", "workflow-launch")), "launching call");
+    const root = must(spans().find((one) => one.spanId === workflowRootSpanId(WF)), "workflow root");
+    expect(root.parentSpanId).toBe(launch.spanId);
+    expect(root.traceId).toBe(launch.traceId);
+    expect(new Set(spans().map((one) => one.traceId))).toEqual(new Set([turnTraceId(THREAD, "parent", null)]));
+    expect(attr(root, "bb.trace.root_thread_id")).toBe(THREAD);
+  });
+
+  it.each(["outside a turn", "without a call", "past the age limit"])("stays standalone when created %s", async (reason) => {
+    let createdAt = 0;
+    const { history, histories, emit, tick, spans, clock } = await setup({
+      threads,
+      workflows: { metadata, view: () => view("succeeded", { createdAt }) },
+    });
+    if (reason === "without a call") {
+      history.request("launch").start("launch", "launch");
+      createdAt = history.wait(10).now;
+      history.wait(10).complete("launch");
+    } else {
+      createdAt = launchingRun(history);
+      if (reason === "outside a turn") createdAt = history.now;
+      else clock.now += 25 * 60 * 60_000;
+    }
+    histories['thr_w1'] = new History();
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    expect(new Set(spans().map((one) => one.traceId))).toEqual(new Set([workflowTraceId(WF)]));
+    const root = must(spans().find((one) => one.spanId === workflowRootSpanId(WF)), "workflow root");
+    expect(root.parentSpanId).toBeUndefined();
+  });
+
+  it.each(["recovers", "times out"])("holds a worker while its origin is unavailable and %s", async (outcome) => {
+    const origin = new History();
+    const createdAt = launchingRun(origin);
+    const { histories, emit, tick, spans, clock } = await setup({
+      threads,
+      workflows: { metadata, view: () => view("succeeded", { createdAt }) },
+    });
+    delete histories[THREAD];
+    histories['thr_w1'] = new History();
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    expect(spans()).toEqual([]);
+
+    if (outcome === "recovers") histories[THREAD] = origin;
+    clock.now += outcome === "recovers" ? 60_000 : 16 * 60_000;
+    await tick();
+    const traceId = outcome === "recovers" ? turnTraceId(THREAD, "launch", null) : workflowTraceId(WF);
+    expect(spans()).not.toEqual([]);
+    expect(new Set(spans().map((one) => one.traceId))).toEqual(new Set([traceId]));
+  });
+
+  it("keeps an existing standalone run in place after upgrading", async () => {
+    let createdAt = 0;
+    const { bb, history, histories, emit, tick, spans, clock } = await setup({
+      threads,
+      workflows: { metadata, view: () => view("succeeded", { createdAt }) },
+    });
+    createdAt = launchingRun(history);
+    await bb.storage.kv.set(`workflow:${WF}`, { originThreadId: THREAD, firstSeenAt: clock.now, sentAt: null, trace: null });
+    histories['thr_w1'] = new History();
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    expect(new Set(spans().map((one) => one.traceId))).toEqual(new Set([workflowTraceId(WF)]));
+  });
+
+  it("retries a partially sent request workflow with the same IDs after a restart", async () => {
+    let createdAt = 0;
+    let status = "running";
+    let requests = 0;
+    const calls = Array.from({ length: 450 }, (_, index) => call(index));
+    const workflows = { metadata, view: () => view(status, { createdAt, phases: [], unphasedCalls: calls }) };
+    const first = await setup({
+      threads,
+      workflows,
+      respond: () => (status === "succeeded" && ++requests === 2 ? 503 : 200),
+    });
+    createdAt = launchingRun(first.history);
+    first.histories['thr_w1'] = new History();
+    first.histories['thr_w1'].turn();
+    await first.emit("thread.idle", "thr_w1");
+    status = "succeeded";
+    const before = first.sent.length;
+    await first.tick();
+    const accepted = first.sent.slice(before).flatMap((request) => request.spans);
+    expect(accepted).toHaveLength(400);
+
+    const key = `workflow:${WF}`;
+    const checkpoint = await first.bb.storage.kv.get(key);
+    await first.harness.lifecycle.dispose();
+    const second = await setup({ threads, workflows });
+    await second.bb.storage.kv.set(key, must(checkpoint, "persisted run"));
+    second.clock.now = first.clock.now + 2 * 60_000;
+    // The new exporter cannot reconstruct the launch from its history.
+    await second.tick();
+    const all = [...accepted, ...second.spans()];
+    expect(new Set(all.map((one) => one.traceId))).toEqual(new Set([turnTraceId(THREAD, "launch", null)]));
+    expect(all.map((one) => one.spanId).sort()).toEqual(
+      [workflowRootSpanId(WF), ...calls.map((one) => workflowCallSpanId(WF, one.id))].sort(),
+    );
+  });
 
   it.each(["not_found", "forbidden", "unexpected result"])("keeps another run eligible after %s", async (failure) => {
     const otherRunId = "wf_other";
@@ -321,10 +492,12 @@ describe("workflow runs", () => {
     const trace = (spans: unknown[]) => ({ key: KEY, ended: false, spans: [span("root"), ...spans] });
 
     it("joins the trace through the thread that started the workflow", async () => {
-      const { histories, emit, tick, spans, sent, clock, claim, report } = await setup({
+      let createdAt = 0;
+      const { history, histories, emit, tick, spans, sent, clock, claim, report } = await setup({
         threads,
-        workflows: { metadata, view: () => view("succeeded") },
+        workflows: { metadata, view: () => view("succeeded", { createdAt }) },
       });
+      createdAt = launchingRun(history);
       // The provider claims the thread that started the workflow, not its workers.
       await claim({ [THREAD]: origin() });
       await report(trace([span("step-1")]));
@@ -359,6 +532,31 @@ describe("workflow runs", () => {
       expect(root.parentSpanId).toBe(providerSpanId(P, KEY, "step-1"));
       expect(attr(root, "example.run_id")).toBe(KEY);
       expect(attr(root, "gen_ai.pipeline.name")).toBe("feature");
+    });
+
+    it("keeps a provider workflow's parent across a failed send and a new snapshot", async () => {
+      let reject = false;
+      const { history, histories, emit, tick, spans, clock, claim, report } = await setup({
+        threads,
+        workflows: { metadata, view: () => view("succeeded", { createdAt }) },
+        respond: () => reject ? 503 : 200,
+      });
+      const createdAt = launchingRun(history);
+      await claim({ [THREAD]: origin() });
+      await report(trace([span("first", { workflowRunId: WF })]));
+      histories['thr_w1'] = new History();
+      histories['thr_w1'].turn();
+      await emit("thread.idle", "thr_w1");
+
+      reject = true;
+      await tick();
+      expect(spans().some((one) => one.spanId === workflowRootSpanId(WF))).toBe(false);
+      await report(trace([span("later", { workflowRunId: WF })]));
+      reject = false;
+      clock.now += 2 * 60_000;
+      await tick();
+      const root = must(spans().find((one) => one.spanId === workflowRootSpanId(WF)), "workflow root");
+      expect(root.parentSpanId).toBe(providerSpanId(P, KEY, "first"));
     });
 
     it("hangs the workflow under a span that names its script, without waiting", async () => {

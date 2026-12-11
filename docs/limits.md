@@ -60,9 +60,11 @@ from what an agent ran up.
   the provider's own id does not reach bb's events.
 - **A workflow script's own code is not traced.** Its calls and the threads
   they spawn are; what the script does between calls is not.
-- **A standalone workflow run names its originating thread by attribute**
-  (`bb.workflow.origin_thread_id`). Inside a trace provider's trace, the
-  provider can also name a span to parent the workflow run.
+- **Workflow launch calls are matched by time.** A run uses its creation
+  time to find an active call in the originating thread, within the 24-hour
+  trace age limit. A standalone run identifies its origin through
+  `bb.workflow.origin_thread_id`. Trace providers can name a parent span
+  for runs in their traces.
 - **Threads are joined by time.** bb records no link from the call that
   spawned or messaged a thread to that thread, so the call a turn hangs
   under is the one running when the thread was created or the message sent.
