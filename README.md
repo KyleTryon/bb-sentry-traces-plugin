@@ -25,7 +25,7 @@ bb plugin install 'git:https://github.com/KyleTryon/bb-sentry-traces-plugin.git@
 
 ## Set up
 
-Nothing leaves your machine until you set a DSN and turn sending on:
+Automatic export starts when you set a DSN and turn sending on:
 
 ```sh
 bb plugin config sentry-traces set dsn 'https://<key>@o<org>.ingest.us.sentry.io/<project>'
@@ -57,7 +57,7 @@ unencrypted.
 | --- | --- | --- |
 | `dsn` | none | The Sentry project to send to. A DSN that cannot send is refused when it is saved. Until one is set the plugin reports needs-configuration; a new DSN takes effect at once, and `bb plugin reload sentry-traces` clears the notice. |
 | `enabled` | `false` | Send traces. |
-| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. See [What is sent](#what-is-sent). |
+| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles, branch names and free-text agent labels. See [What is sent](#what-is-sent). |
 | `environment` | none | A name for Sentry's environment filter, such as `laptop`: up to 64 letters, digits, underscores, dots and hyphens. Sentry reserves `None`. |
 | `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose turns are never sent. Related threads may be read with content capture off to place other turns. |
 | `organization` | none | Your Sentry organization's slug (`acme`), hostname (`acme.sentry.io`), or the address of one of its pages. A self-hosted Sentry needs its `/organizations/<slug>/` address. Used for the **View in Sentry** thread menu action, `link`, and `status`. It is never sent. |
@@ -110,14 +110,14 @@ lists every attribute, with example queries.
 With `captureContent` off (the default), spans carry names, times, statuses,
 exit codes, the model, token counts and ids. They never carry prompts,
 replies, the model's thinking, command lines, file paths, tool arguments or
-outputs, error text or thread titles. Without the first prompt, Sentry lists
-each conversation as untitled.
+outputs, free-text errors, thread titles or free-text agent labels. Without
+the first prompt, Sentry lists each conversation as untitled.
 
 With `captureContent` on, spans also carry the prompt and any steering
 accepted during the turn, replies, each call's arguments and result, error
-text and the thread title. All of it is scrubbed of common secret shapes
-first, as a best effort, so only turn it on for a Sentry project you would
-trust with the transcript.
+text, the thread title and free-text agent labels. The plugin scrubs common
+secret shapes as a best effort, so only turn it on for a Sentry project you
+would trust with the transcript.
 
 [What is sent](docs/privacy.md) has the details.
 
@@ -153,8 +153,8 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
 - **Usage is per turn at best**, and some agents report none: bb records no
   tokens for most ACP agents yet, and Claude Code's subagents are left out.
 - **Sentry prices the tokens** from the model id at list prices.
-- **A trace is a whole request.** It can run for hours, and Sentry's totals
-  for it cover every thread the request started.
+- **A trace can span a whole request.** It can run for hours. Sentry's totals
+  cover the turns sent in that trace.
 - **Spans take a few minutes** to show in Sentry.
 
 [Known limits](docs/limits.md) has the full list.

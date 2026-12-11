@@ -126,10 +126,11 @@ are sent only with `captureContent`; without it, phases and calls are
 numbered.
 
 This reads each worker thread's Workflows metadata and the `workflowRunView`
-RPC of bb's bundled Workflows plugin. That RPC is internal to Workflows and
-may change. If it does, or Workflows is disabled or removed, workers export
-on their own, as any other thread. If Workflows fails for a moment, a worker's
-turns wait for it for up to 30 minutes, then go out on their own.
+RPC of bb's bundled Workflows plugin. The run must contain the worker's
+call, and the call must name the worker thread as its child. Workers with
+unmatched metadata, or a refused or invalid run lookup, export without
+workflow placement. The same applies if Workflows is disabled or removed.
+A temporary failure holds a worker's turns for up to 30 minutes.
 
 ## Trace providers
 
@@ -170,6 +171,7 @@ full.
 - **Provider input is checked.** Attributes use the provider's own keys
   and can report usage on the provider's own model-call spans. With
   `captureContent` off, attribute strings must read as identifiers or model
-  ids. Agent labels can use spaces and are scrubbed before cutting. Provider
-  content fields are scrubbed and kept only with `captureContent`. See the
+  ids. With `captureContent` on, agent labels can use spaces and are scrubbed
+  before cutting. Provider content fields are scrubbed and kept only with
+  `captureContent`. See the
   [trace provider contract](trace-provider-contract.md#attributes).

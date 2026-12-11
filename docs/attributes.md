@@ -67,8 +67,8 @@ The turn's `invoke_agent` span also says where and how it ran.
 | `gen_ai.agent.name` | The agent on an agent run, chat or tool call. Uses the claimed agent's name, then its id, then the bb provider or `bb-agent`. Claim fields must be identifiers with content capture off. Subagents use their kind or `subagent`. |
 | `gen_ai.request.model`, `gen_ai.response.model` | The model the turn was requested with, and the one that answered, when each reads as a model identifier. |
 | `gen_ai.provider.name` | The model provider on the turn and its `chat` spans, inferred from the model name or bb provider when known. |
-| `gen_ai.request.reasoning.level` | The requested reasoning level, on the turn's `invoke_agent` and `chat` spans and on workflow calls that report it. |
-| `gen_ai.input.messages` | The scrubbed prompt on the turn's own span and first `chat` span. Only with content capture on exported turns. |
+| `gen_ai.request.reasoning.level` | The requested reasoning level when it reads as a plain id, on the turn's `invoke_agent` and `chat` spans and on workflow calls that report it. |
+| `gen_ai.input.messages` | The scrubbed prompt and accepted steering, in order, on the turn's own span and first `chat` span. Only with content capture on exported turns. |
 | `gen_ai.output.messages` | The scrubbed answer on the turn's own span, and replies and thinking on the `chat` spans that produced them. Only with content capture on exported turns. |
 | `bb.model_fallback.reason` | Why the provider fell back to another model mid-turn. A short code, or nothing, without content capture. |
 | `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. |
@@ -358,18 +358,20 @@ in the same trace, as a child span: one request is
 | `system` | A turn bb itself started (`bb.turn.initiator: system`), as when a child finishes and bb wakes its parent | The trace of the thread's latest earlier turn that bb did not start | That turn's `invoke_agent` span |
 
 The call is the one running in the other thread when the thread was created
-or the message sent: a `bb thread` command when there is one, else another
-`bb` command, else any call then running. When no call was running, the
-parent is the sending turn's `invoke_agent` span. A turn bb started with no
-prompt of its own, as when a background agent finishes, counts as `system`.
+or the message sent. A `bb thread` command ranks first, then another `bb`
+command, then any other call. Among equally ranked calls the one that
+started most recently wins. When no call was running, the parent is the
+sending turn's `invoke_agent` span. A turn bb started with no prompt of its
+own, as when a background agent finishes, counts as `system`.
 
 A turn that has no trace to join is the root of a trace of its own, and
 keeps its `bb.turn.cause`; its `bb.trace.root_thread_id` is then its own
 thread. That is a `system` turn whose earlier turn started more than 24
 hours before, or that has none, and a `spawn` or `message` turn whose
-sender is in a workflow run or a trace provider's trace. Turns beyond 12
-causal steps also start their own traces. Export settings and limits can
-leave the root or other spans missing without changing the trace ID.
+sender is in a workflow run or a trace provider's trace. A turn also starts
+its own trace beyond 12 causal steps or after a temporary placement failure
+outlasts the 15-minute wait. Export settings and limits can leave the root
+or other spans missing without changing the trace ID.
 
 `bb.trace.root_thread_id` is the same on every turn of a trace, however
 deep, so `bb.trace.root_thread_id:<thread id>` finds every span the

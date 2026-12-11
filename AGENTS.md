@@ -26,9 +26,9 @@ contract other plugins use to report traces to it.
 - **Never break bb.** Plugin code runs in bb's server process. Event handlers
   return at once and never throw; the export reports its own failures. No
   Sentry SDK, no global instrumentation.
-- **Send each turn once.** What was sent lives in plugin storage, and trace and
-  span ids are hashes of stable keys. A restart or retry must never send a
-  turn twice or fork a trace.
+- **Send each turn once.** Checkpoint each accepted turn before sending the
+  next one. Retries skip spans whose checkpoint was saved. Keep trace and
+  span ids stable across retries, including after a crash before a save.
 - **Every agent provider.** Claude Code, Codex, Pi and ACP agents record events
   differently. Detect shapes, not provider names, and add a fixture to
   `tests/providers-compat.test.ts` (with all user content replaced) for a new

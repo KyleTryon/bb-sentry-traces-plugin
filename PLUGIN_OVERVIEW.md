@@ -27,7 +27,7 @@ other plugin. This is a community plugin, not made by Sentry.
 
 ## Off until you turn it on
 
-Nothing leaves your machine until you set a Sentry DSN and turn on `enabled`.
+Automatic export starts after you set a Sentry DSN and turn on `enabled`.
 By default the plugin sends only names, timing, status and token counts.
 Prompts, replies, command lines, tool arguments, outputs and error text are
 sent only if you also turn on `captureContent`, and then pass through a secret
@@ -44,5 +44,5 @@ from the gaps between events and token usage is per turn.
 
 `bb sentry-traces status` shows whether export is on and how the last exports
 went. `bb sentry-traces test` sends a synthetic request trace and a small
-linked trace. `bb sentry-traces export <thread-id>` prints what a thread would
-send without sending it.
+linked trace, even while automatic export is off. `bb sentry-traces export
+<thread-id>` prints what a thread would send without sending it.

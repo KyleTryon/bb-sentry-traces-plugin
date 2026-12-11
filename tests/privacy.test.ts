@@ -145,16 +145,20 @@ describe("provider attributes", () => {
     expect(wire(withContent)).not.toMatch(/ghp_|hunter2|\\ud[89ab][0-9a-f]{2}/i);
   });
 
-  it("scrubs provider agent labels before cutting even with content off", () => {
+  it("scrubs provider agent labels before cutting with capture on and omits them with capture off", () => {
     const history = new History();
     history.turn();
     const trace = context({
       agentName: "Senior Dev ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
       agentId: `${"a".repeat(68)} ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`,
     });
-    const [root] = spansFor(oneTurn(history, false), false, trace);
+    const [root] = spansFor(oneTurn(history, true), true, trace);
     expect(attr(root!, "gen_ai.agent.name")).toBe("Senior Dev [redacted]");
     expect(attr(root!, "bb.agent.id")).toBe(`${"a".repeat(68)} [redacted]`);
+
+    const [redacted] = spansFor(oneTurn(history, false), false, trace);
+    expect(attr(redacted!, "gen_ai.agent.name")).toBe("claude-code");
+    expect(attr(redacted!, "bb.agent.id")).toBeUndefined();
   });
 
   it("keeps provider content from overriding attributes or spoofing protected keys", () => {

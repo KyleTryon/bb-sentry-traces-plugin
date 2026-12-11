@@ -71,8 +71,8 @@ for the attribute rules.
 
 With `captureContent` on, spans also carry accepted prompts and replies
 (`gen_ai.input.messages`, `gen_ai.output.messages`), each call's arguments
-and result, error text, the thread title, and display names and ids from
-agent claims, scrubbed and kept to one short line.
+and result, error text, and the thread title. The plugin also scrubs display
+names and ids from agent claims and keeps them to one short line.
 
 Provider strings in `attributes` are scrubbed and capped when stored and
 checked again on export. With content capture on, those strings may carry
