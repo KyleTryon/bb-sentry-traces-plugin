@@ -1615,6 +1615,12 @@ describe("scrubber coverage", () => {
     expect(out).toContain("[redacted]");
   });
 
+  it("redacts a cookie header for at most 4,096 characters and the word that runs past them", () => {
+    const out = scrubSecrets(`curl -H Cookie: sid=abc123; theme=dark ${"plain words ".repeat(800)}END`);
+    expect(out).not.toContain("abc123");
+    expect(out).toContain("plain words END");
+  });
+
   it("scrubs a JWT embedded after an identifier separator", () => {
     const token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
     expect(scrubSecrets(`MY_${token}`)).toBe("MY_[redacted]");

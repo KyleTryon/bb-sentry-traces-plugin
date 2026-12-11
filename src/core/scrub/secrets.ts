@@ -459,7 +459,9 @@ function isBasicCredential(encoded: string): boolean {
 const AUTH_HEADER = /(\b(?:Proxy-)?Authorization\s{0,8}:\s{0,8})((?:[A-Za-z][\w-]{0,20}\s+)?)[^\s"'\\]+/gi;
 const NAMED_KEY_HEADER =
   /(\b(?:X-[A-Za-z0-9-]{0,32}(?:Key|Token|Secret|Auth|Signature)|Api-?Key|Private-Token)\s{0,8}:\s{0,8})[^\s"'\\]+/gi;
-const COOKIE_HEADER = /(\b(?:Set-)?Cookie\s{0,8}:\s{0,8})[^\s"'\\][^"'\r\n\\]*/gi;
+// A cookie header holds several values with spaces between them: up to 4,096
+// characters are taken, then the rest of the word that runs past them.
+const COOKIE_HEADER = /(\b(?:Set-)?Cookie\s{0,8}:\s{0,8})[^\s"'\\][^"'\r\n\\]{0,4095}[^\s"'\\]*/gi;
 
 /** Passwords given as command flags: `curl -u user:pass` and `mysql -ppass`. */
 const CURL_USER = /(\bcurl\b[^\n|;&]{0,256}?\s(?:-u|--user)(?:\s{1,8}|=)?["']?)[^\s"':]{0,256}:[^\s"']+/g;

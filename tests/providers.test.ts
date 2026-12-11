@@ -534,7 +534,7 @@ describe("trace providers", () => {
   });
 
   const stats = async (bb: Awaited<ReturnType<typeof setup>>["bb"]) =>
-    (await bb.storage.kv.get<{ spansSent: number; spansDropped: number }>("stats"))!;
+    (await bb.storage.kv.get<{ spansSent: number; spansDropped: number; tracesSent: number }>("stats"))!;
 
   it.each([
     { label: "started more than 60 days ago", start: -61 * 24 * 60 * 60_000 },
@@ -618,7 +618,23 @@ describe("trace providers", () => {
     expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, "root"))).toHaveLength(1);
     expect(await bb.storage.kv.list("trace:")).toEqual([]);
     expect(await bb.storage.kv.get(`trace-sent:${providerTraceId(P, KEY)}`)).toMatchObject({ sentAt: clock.now });
-    expect((await stats(bb)).spansDropped).toBe(2);
+    expect(await stats(bb)).toMatchObject({ spansDropped: 2, tracesSent: 1 });
+  });
+
+  it("counts only the trace's own spans as dropped when Sentry refuses its stand-in root", async () => {
+    let status = 200;
+    const { bb, history, emit, tick, clock, claim, report } = await setup({ respond: () => status });
+    await claim({ [THREAD]: context() });
+    history.turn();
+    await emit("thread.idle");
+    status = 413;
+    const old = clock.now - 61 * 24 * 60 * 60_000;
+    await report({ ...trace(true), spans: [
+      span("root", { parentKey: null, start: old, end: old + 3 }), span("step-1", { start: old + 1, end: old + 2 }),
+    ] });
+    const before = (await stats(bb)).spansDropped;
+    await tick();
+    expect((await stats(bb)).spansDropped - before).toBe(2);
   });
 
   it("dates a receipt kept from before receipts expired, so it expires in its turn", async () => {
