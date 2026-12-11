@@ -7,7 +7,8 @@ All notable changes to this plugin are listed here. Versions follow
 ## Unreleased
 
 - Fixed: here-strings, arithmetic shifts and missing heredoc delimiters
-  no longer hide later commands in a trace.
+  no longer hide later commands in a trace. Quoted and punctuated heredoc
+  delimiters match the closing line, so the body stays out of the chain.
 - Fixed: a POSIX shell wrapper reports the commands in its script and
   any commands that follow it on the outer line.
 - Fixed: shell punctuation in an argument array stays inside its argument

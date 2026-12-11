@@ -179,9 +179,11 @@ shell wrapper such as `bash -c`, the script argument is parsed as shell
 source. A string such as `bash -c 'git status' && git push` contributes
 commands from the script and from the rest of the outer line.
 
-Heredoc bodies are skipped when their closing delimiters are present.
-Parsing resumes on the next line for a missing delimiter. Here-strings
-(`<<<`) and arithmetic shifts inside `((…))` or `$((…))` open no heredoc.
+Heredoc bodies are skipped up to the exact closing delimiter. The opening
+delimiter can be quoted or contain punctuation. With `<<-`, leading tabs
+are ignored on the closing line. Parsing resumes on the next line for a
+missing delimiter. Here-strings (`<<<`) and arithmetic shifts inside
+`((…))` or `$((…))` open no heredoc.
 
 Shell code is read through to the commands it runs:
 `if [ -f x ]; then git pull; fi` is `git`, and

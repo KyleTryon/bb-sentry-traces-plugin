@@ -12,27 +12,85 @@ export function basename(path: string): string {
 const SETUP_COMMANDS = new Set(["cd", "export", "set", "source", ".", "mkdir", "true", ":", "tee"]);
 const SHELL_KEYWORDS = new Set(["for", "while", "until", "if", "case", "do", "then", "{", "("]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const HEREDOC_START = /<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/y;
 const HEREDOC_WORD = "<<…";
 const ARITHMETIC_WORD = "((";
 /** A command line longer than this is read up to here: no real one comes near it. */
 const MAX_PARSED_LENGTH = 1_048_576;
 
+/** Quote removal shared by command arguments and heredoc delimiters. */
+function quotedWord(command: string, start: number, quote: "'" | '"'): { word: string; end: number } {
+  if (quote === "'") {
+    const close = command.indexOf(quote, start + 1);
+    const end = close === -1 ? command.length : close;
+    return { word: command.slice(start + 1, end), end };
+  }
+  let word = "";
+  let end = start + 1;
+  for (; end < command.length && command[end] !== quote; end++) {
+    if (command[end] === "\\" && '"\\$`\n'.includes(command[end + 1] ?? "x")) {
+      end++;
+      if (command[end] === "\n") continue;
+    }
+    word += command[end] ?? "";
+  }
+  return { word, end };
+}
+
+interface Heredoc {
+  delimiter: string;
+  stripTabs: boolean;
+  end: number;
+}
+
+/** A delimiter is one shell word with quote removal and no expansion. */
+function readHeredoc(command: string, start: number): Heredoc | null {
+  const stripTabs = command[start] === "-";
+  let end = stripTabs ? start + 1 : start;
+  while (command[end] === " " || command[end] === "\t") end++;
+  if (command[end] === "#") return null;
+  let delimiter = "";
+  let found = false;
+  for (; end < command.length; end++) {
+    const char = command.charAt(end);
+    if (" \t\n|&;()<>".includes(char)) break;
+    if (char === "'" || char === '"') {
+      const quoted = quotedWord(command, end, char);
+      if (quoted.end === command.length) return null;
+      delimiter += quoted.word;
+      end = quoted.end;
+    } else if (char === "\\") {
+      end++;
+      if (end === command.length) return null;
+      if (command[end] === "\n") continue;
+      delimiter += command[end];
+    } else {
+      delimiter += char;
+    }
+    found = true;
+  }
+  return found ? { delimiter, stripTabs, end } : null;
+}
+
+type LineIndex = Map<string, { offsets: number[]; next: number }>;
+
 /** Index terminators once so a missing delimiter never costs a scan of the remaining script. */
-function heredocEnds(command: string): Map<string, { offsets: number[]; next: number }> {
-  const ends = new Map<string, { offsets: number[]; next: number }>();
+function heredocEnds(command: string): { exact: LineIndex; withoutTabs: LineIndex } {
+  const exact: LineIndex = new Map();
+  const withoutTabs: LineIndex = new Map();
+  const addLine = (lines: LineIndex, line: string, offset: number) => {
+    const entries = lines.get(line);
+    if (entries) entries.offsets.push(offset);
+    else lines.set(line, { offsets: [offset], next: 0 });
+  };
   let offset = 0;
   for (const line of command.split("\n")) {
+    if (offset === command.length) break;
     offset += line.length;
-    const marker = line.trim();
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(marker)) {
-      const entries = ends.get(marker);
-      if (entries) entries.offsets.push(offset);
-      else ends.set(marker, { offsets: [offset], next: 0 });
-    }
+    addLine(exact, line, offset);
+    addLine(withoutTabs, line.replace(/^\t+/, ""), offset);
     offset++;
   }
-  return ends;
+  return { exact, withoutTabs };
 }
 
 /**
@@ -52,8 +110,8 @@ function writesFile(words: readonly string[]): boolean {
  * `|`, `;`, `&`, and newlines separate.
  */
 function* shellCommands(command: string): Generator<{ words: string[]; end: number }, void> {
-  const ends = command.includes("<<") ? heredocEnds(command) : undefined;
-  const heredocs: string[] = [];
+  let ends: ReturnType<typeof heredocEnds> | undefined;
+  const heredocs: Heredoc[] = [];
   let words: string[] = [];
   let word = "";
   let inWord = false;
@@ -71,21 +129,11 @@ function* shellCommands(command: string): Generator<{ words: string[]; end: numb
   for (let index = 0; index < command.length; index++) {
     const char = command.charAt(index);
     const next = command[index + 1];
-    if (char === "'") {
-      const close = command.indexOf(char, index + 1);
-      const end = close === -1 ? command.length : close;
-      word += command.slice(index + 1, end);
+    if (char === "'" || char === '"') {
+      const quoted = quotedWord(command, index, char);
+      word += quoted.word;
       inWord = true;
-      index = end;
-    } else if (char === '"') {
-      // Inside double quotes, a backslash escapes `"`, `\\`, `$`, and backticks.
-      let end = index + 1;
-      for (; end < command.length && command[end] !== '"'; end++) {
-        if (command[end] === "\\" && '"\\$`'.includes(command[end + 1] ?? "x")) end++;
-        word += command[end] ?? "";
-      }
-      inWord = true;
-      index = end;
+      index = quoted.end;
     } else if ((char === "$" && next === "(") || char === "`" || (char === "(" && next === "(" && !inWord)) {
       // Substitution stays one word, nested parentheses included. An arithmetic command is shell code.
       let depth = 0;
@@ -109,14 +157,12 @@ function* shellCommands(command: string): Generator<{ words: string[]; end: numb
         word += "<<<";
         index += 2;
       } else {
-        HEREDOC_START.lastIndex = index;
-        const start = HEREDOC_START.exec(command);
-        const marker = start?.[2];
-        if (start && marker) {
+        const heredoc = readHeredoc(command, index + 2);
+        if (heredoc) {
           endWord();
           word = HEREDOC_WORD;
-          heredocs.push(marker);
-          index += start[0].length - 1;
+          heredocs.push(heredoc);
+          index = heredoc.end - 1;
         } else {
           word += "<<";
           index++;
@@ -154,8 +200,10 @@ function* shellCommands(command: string): Generator<{ words: string[]; end: numb
       inWord = true;
     }
     if (char === "\n" && heredocs.length > 0) {
-      for (const marker of heredocs) {
-        const entries = ends?.get(marker);
+      ends ??= heredocEnds(command);
+      for (const { delimiter, stripTabs } of heredocs) {
+        const lines = stripTabs ? ends.withoutTabs : ends.exact;
+        const entries = lines.get(delimiter);
         if (!entries) continue;
         while ((entries.offsets[entries.next] ?? Infinity) <= index) entries.next++;
         // Recover at the next line when no terminator follows this declaration.

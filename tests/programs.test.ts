@@ -648,6 +648,22 @@ describe("the chain of a command line", () => {
     expect(reading.program.name).toBe(expected.split(/[ ,]/)[0]);
   });
 
+  it.each([
+    ["<<EOF-1", "EOF", "EOF-1"],
+    ["<<END.marker", "END", "END.marker"],
+    ["<<'END MARKER'", "END MARKER ", "END MARKER"],
+    ['<<"END MARKER"', " END MARKER", "END MARKER"],
+    ['<<"END\\"MARKER"', "END", 'END"MARKER'],
+    ["<<EOF'-1'", "\tEOF-1", "EOF-1"],
+    ["<<END\\ MARKER", "END", "END MARKER"],
+    ["<<-'END MARKER'", " END MARKER", "\tEND MARKER"],
+    ["<<''", " ", ""],
+  ])("skips the body up to the exact terminator for %s", (opener, near, end) => {
+    const command = `cat ${opener}\ngit push\n${near}\ngit pull\n${end}\nnpm test`;
+    expect(simpleCommands(command)).toEqual([["cat", "<<…"], ["npm", "test"]]);
+    expect(readCommand(command, false, DEFAULTS)).toMatchObject({ program: { name: "npm" }, chain: "npm test" });
+  });
+
   it.each(["constructor", "valueOf", "toString", "__proto__"])("looks up %s without consulting prototypes", (word) => {
     const table = programTable(word);
     const name = word.toLowerCase();
@@ -676,10 +692,12 @@ describe("the chain of a command line", () => {
     const nearMiss = "cat <<'" + long + "\nnpm test";
     const missing = "cat <<MISSING\n".repeat(74_000) + "npm test";
     const nearDelimiter = `cat <<EOF\n${long}!\nEOF\nnpm test`;
+    const tabbedDelimiter = `cat <<-EOF\n${"\t".repeat(1_000_000)}EOF\nnpm test`;
     const nearWrapper = `bash${" ".repeat(1_000_000)}-cx git status`;
     expect(simpleCommands(nearMiss)).toHaveLength(1);
     expect(simpleCommands(missing).at(-1)).toEqual(["npm", "test"]);
     expect(simpleCommands(nearDelimiter).map(([program]) => program)).toEqual(["cat", "npm"]);
+    expect(simpleCommands(tabbedDelimiter).at(-1)).toEqual(["npm", "test"]);
     expect(unwrapCommand(nearWrapper)).toBe(nearWrapper);
     expect(performance.now() - started).toBeLessThan(1_000);
   });
