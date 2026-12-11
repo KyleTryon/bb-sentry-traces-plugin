@@ -18,10 +18,11 @@ contract other plugins use to report traces to it.
   `docs/attributes.md`.
 - **Content is scrubbed, then cut.** Use the helpers in `src/core/scrub/`; never
   cut text before scrubbing it, and never split a surrogate pair.
-- **No third-party plugins.** This plugin calls no other plugin except bb's
-  bundled Workflows, and names none in code, settings, tests or docs. Other
-  plugins integrate by calling its RPC methods. `tests/architecture.test.ts`
-  checks this.
+- **No third-party integrations.** bb's bundled Workflows is this plugin's
+  only outbound plugin integration. `tests/architecture.test.ts` checks that
+  `callRpc` is used only by the Workflows client and targets Workflows. Other
+  plugins integrate by calling this plugin's RPC methods. Keep attribution for
+  adapted code in its source and credits.
 - **Never break bb.** Plugin code runs in bb's server process. Event handlers
   return at once and never throw; the export reports its own failures. No
   Sentry SDK, no global instrumentation.
@@ -40,8 +41,14 @@ contract other plugins use to report traces to it.
 | `src/core/` | Pure event-to-trace logic: folding events into turns (`trace/`), OTLP building, token usage, rate limits, scrubbing. Imports nothing outside `core/` but Node builtins. |
 | `src/integrations/` | What other plugins report: trace providers (`providers/`, the RPC methods this plugin serves) and bb Workflows (`workflows/`). Never imports `export/`. |
 | `src/export/` | The export loop: what to send and when, storage, retries, sweeps. |
-| `src/server.ts`, `src/cli.ts` | Settings, event wiring, background service, the `bb sentry-traces` CLI. |
+| `src/server.ts`, `src/cli.ts` | Event wiring, background service, the `bb sentry-traces` CLI. |
+| `src/settings.ts` | Plugin settings and validation. |
+| `src/sentry.ts` | DSN parsing and OTLP delivery to Sentry. |
+| `src/links.ts` | Sentry organization and conversation URLs. |
+| `src/thread.ts` | Thread metadata read by the exporter. |
+| `src/synthetic.ts` | Sample spans for `bb sentry-traces test`. |
 | `src/app.ts` | bb's UI: the **View in Sentry** thread action. Reads settings only; sends nothing. |
+| `src/core/queue.ts` | Runs work in order for each key. |
 | `src/core/trace/` | `builder.ts` folds events into turns; `describe.ts` decides what each row keeps, with and without content; `shell.ts` reads command lines. |
 | `tests/` | `plugin.test.ts`, `providers.test.ts` and `workflows.test.ts` drive the whole plugin through the fake bb host in `host.ts`; the other files cover one subject each. |
 

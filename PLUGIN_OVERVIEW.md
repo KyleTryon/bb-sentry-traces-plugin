@@ -43,5 +43,6 @@ from the gaps between events and token usage is per turn.
 ## For agents
 
 `bb sentry-traces status` shows whether export is on and how the last exports
-went. `bb sentry-traces test` sends one synthetic trace. `bb sentry-traces
-export <thread-id>` prints what a thread would send without sending it.
+went. `bb sentry-traces test` sends a synthetic request trace and a small
+linked trace. `bb sentry-traces export <thread-id>` prints what a thread would
+send without sending it.

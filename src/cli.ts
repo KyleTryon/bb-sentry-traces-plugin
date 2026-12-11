@@ -146,7 +146,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
         }),
 
         test: cliCommand({
-          summary: "Send one synthetic trace to Sentry to check the DSN",
+          summary: "Send a synthetic request and a linked trace to Sentry to check the DSN",
           description:
             "Sends one made-up request as one trace, with fixed text: an agent run with a tool call and a handoff " +
             "to a subagent, the turn of a made-up thread its tool call spawned, nested under that call, and a later " +

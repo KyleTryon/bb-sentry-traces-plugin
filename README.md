@@ -15,8 +15,13 @@ This is a community plugin. It is not made or supported by Sentry.
 bb plugin install git:https://github.com/KyleTryon/bb-sentry-traces-plugin.git
 ```
 
-Requires bb 0.50.0 or later. To stay on a release line instead of the default
-branch, add a version range to the URL, such as `….git@^0.2.0`.
+Requires bb 0.50.0 or later. The command above tracks the default branch.
+To track tagged releases across version lines, append `@semver:*` to the
+quoted source URL. Use a narrower range to stay on a specific release line.
+
+```sh
+bb plugin install 'git:https://github.com/KyleTryon/bb-sentry-traces-plugin.git@semver:*'
+```
 
 ## Set up
 
@@ -32,7 +37,7 @@ stored as a secret setting and is never logged or printed. Then check the
 connection:
 
 ```sh
-bb sentry-traces test     # sends one small, made-up agent run
+bb sentry-traces test     # sends a synthetic request and a small linked trace
 bb sentry-traces status
 ```
 
@@ -46,7 +51,7 @@ unencrypted.
 
 ### Settings
 
-![The plugin's page in bb: its description and the settings Sentry DSN, Send traces to Sentry, Send conversation content, Environment, Projects not to send and Extra command programs, each with a line of help](docs/images/settings.png)
+![The plugin settings in bb, including the DSN and export controls. The table below also covers Sentry organization.](docs/images/settings.png)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -129,7 +134,8 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
   key), what was sent, the last failure, and the trace providers that
   reported in the last 30 days. A plain HTTP DSN warning also appears at
   `dsn.warning` in JSON when applicable.
-- `test` sends one synthetic trace. It works while `enabled` is off.
+- `test` sends a synthetic request trace and a small linked trace. It works
+  while `enabled` is off.
 - `link` prints the address of a thread's conversation in Sentry, where
   every turn of it shows, whatever trace each went to. It needs the
   `organization` setting, asks Sentry nothing, and says so when the plugin
@@ -165,6 +171,8 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
   authors
 
 ## Development
+
+Use Node 22.12 or later on the Node 22 release line for local development.
 
 ```sh
 git clone https://github.com/KyleTryon/bb-sentry-traces-plugin.git

@@ -20,7 +20,8 @@ It sends nothing until a DSN is set and `enabled` is on.
 | Command | Effect |
 | --- | --- |
 | `bb sentry-traces status` | Shows whether export is on, the Sentry host and project, counts, the last failure, and the trace providers that reported in the last 30 days. Add `--json` for code. A plain HTTP DSN warning appears at `dsn.warning` when applicable. |
-| `bb sentry-traces test` | Sends one synthetic trace with fixed text and prints its trace id. Works while `enabled` is off. |
+| `bb sentry-traces test` | Sends a synthetic request trace and a small linked trace with fixed text. Prints the request's trace id. Works while `enabled` is off. |
+| `bb sentry-traces link [thread-id]` | Prints the Sentry conversation URL and says when the plugin has no record of sending the thread. Defaults to the current thread. Requires `organization`. Add `--json` for code. |
 | `bb sentry-traces export [thread-id]` | Prints the OTLP JSON the thread would send. Sends nothing. Defaults to the current thread and its newest finished turn. Token usage appears only with `--all`, as the thread's whole total on the last turn; what was sent has each turn's own. |
 
 Choose at most one of `--turns N` (1-50) and `--all` for `export`. Other
@@ -38,6 +39,7 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 | `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. |
 | `environment` | none | Sentry environment identifier of up to 64 letters, digits, underscores, dots and hyphens. |
 | `excludedProjects` | none | bb project ids (from `bb project list`) whose threads are never sent. |
+| `organization` | none | Sentry organization slug (such as `acme`) or the URL of one of its pages. Used by `link`, `status` and **View in Sentry**. The setting stays local. |
 | `commandPrograms` | none | More program names to report on command spans. |
 
 ## Rules
