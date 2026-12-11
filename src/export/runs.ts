@@ -4,6 +4,7 @@
  * sent from the snapshot its provider last reported.
  */
 import { type OtlpSpan } from "../core/otlp.js";
+import { queue } from "../core/queue.js";
 import { errorMessage } from "../core/text.js";
 import {
   MAX_PARTIAL_IDS,
@@ -11,18 +12,21 @@ import {
   MAX_RUN_ENTRIES,
   MAX_SENT_KEYS_BYTES,
   OPEN_RUN_KEEP_MS,
+  PLACE_WAIT_MS,
   SENT_RUN_KEEP_MS,
   TRACE_PREFIX,
   WORKFLOW_PREFIX,
 } from "./constants.js";
-import { placeWorkflow } from "./location.js";
+import { workflowRequest } from "./links.js";
+import { placeWorkflow, savedWorkflow, type ThreadPlacement } from "./location.js";
 import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
 import { entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
-import { type ExportContext, type ExportSettings, type RunEntry, type TraceEntry, type TraceRef, type WorkflowEntry } from "./types.js";
+import { type ExportContext, type ExportSettings, type RunEntry, type TraceEntry, type TraceRef, type WorkflowEntry, type WorkflowRequest } from "./types.js";
+import { contextForTurn } from "../integrations/providers/placement.js";
 import { deletedTraceSpans, keysToSend, providerSpanId, providerSpans } from "../integrations/providers/spans.js";
 import { type TraceContext } from "../integrations/providers/types.js";
-import { type WorkflowContext } from "../integrations/workflows/ids.js";
+import { NOT_NOW } from "../integrations/workflows/client.js";
 import { workflowEnded } from "../integrations/workflows/schema.js";
 import { deletedWorkflowSpans, workflowSpans } from "../integrations/workflows/spans.js";
 import { type SendResult, type SentryTarget, sendSpans } from "../sentry.js";
@@ -277,21 +281,48 @@ export function workflowEntries(ctx: ExportContext): Promise<Record<string, Work
   return entries<WorkflowEntry>(ctx, WORKFLOW_PREFIX);
 }
 
-/** Remembers a workflow run whose own spans still have to be sent when it ends. */
-export async function noteWorkflow(
+function workflowTrace(trace: TraceContext | null, createdAt: number): WorkflowEntry["trace"] {
+  const active = contextForTurn({ startedAt: createdAt }, trace);
+  return active ? { ...traceRef(active), fallbackParentKey: active.parentKey } : null;
+}
+
+/** Saves one placement before any worker can send a turn into the run. */
+export async function prepareWorkflow(
   ctx: ExportContext,
-  workflow: WorkflowContext,
-  trace: TraceContext | null,
-): Promise<void> {
+  placed: ThreadPlacement,
+): Promise<ThreadPlacement | typeof NOT_NOW> {
+  const { workflow } = placed;
+  if (!workflow || workflow.request !== undefined) return placed;
   const key = WORKFLOW_PREFIX + workflow.runId;
-  if ((await kv(ctx).get(key)) !== undefined) return;
-  await kv(ctx).set(key, {
-    originThreadId: workflow.originThreadId,
-    firstSeenAt: ctx.now(),
-    sentAt: null,
-    trace: trace ? { ...traceRef(trace), fallbackParentKey: trace.parentKey } : null,
-  } satisfies WorkflowEntry);
-  await trim<WorkflowEntry>(ctx, WORKFLOW_PREFIX, MAX_RUN_ENTRIES, dropFirst);
+  return queue(ctx.locks, key, async () => {
+    const stored = await kv(ctx).get<WorkflowEntry>(key);
+    if (stored && stored.request !== "pending") return savedWorkflow(placed, stored);
+
+    const trace = workflowTrace(placed.trace, workflow.createdAt);
+    const entry: WorkflowEntry = {
+      originThreadId: workflow.originThreadId,
+      firstSeenAt: stored?.firstSeenAt ?? ctx.now(),
+      sentAt: null,
+      trace,
+      request: null,
+    };
+    if (!trace) {
+      entry.request = await decideRequest(ctx, entry, workflow.createdAt);
+    }
+    if (!stored || entry.request !== "pending") await kv(ctx).set(key, entry);
+    if (!stored) await trim<WorkflowEntry>(ctx, WORKFLOW_PREFIX, MAX_RUN_ENTRIES, dropFirst);
+    return entry.request === "pending" ? NOT_NOW : savedWorkflow(placed, entry);
+  });
+}
+
+async function decideRequest(
+  ctx: ExportContext,
+  entry: WorkflowEntry,
+  createdAt: number,
+): Promise<WorkflowRequest | "pending" | null> {
+  const request = await workflowRequest(ctx, entry.originThreadId, createdAt);
+  if (request !== NOT_NOW) return request;
+  return ctx.now() - entry.firstSeenAt < PLACE_WAIT_MS ? "pending" : null;
 }
 
 /** Sends the structure of every remembered workflow run that has ended, once. */
@@ -318,8 +349,25 @@ async function sweepWorkflow(
   const view = await ctx.workflows.runView(entry.originThreadId, runId);
   // No answer: ask again later. Still queued or running: its spans wait.
   if (view === undefined || (view !== null && !workflowEnded(view))) return "next";
+  if (entry.request === "pending") {
+    // The worker may have gone away while waiting, so an ended run can
+    // finish placing itself. Recheck under the same lock as the workers.
+    entry = await queue(ctx.locks, key, async () => {
+      const current = await kv(ctx).get<WorkflowEntry>(key);
+      if (!current || current.request !== "pending") return current ?? entry;
+      const trace = view ? workflowTrace(await ctx.providers.claim(current.originThreadId), view.createdAt) : null;
+      const request = view && !trace ? await decideRequest(ctx, current, view.createdAt) : null;
+      const placed = { ...current, trace, request };
+      if (request !== "pending") await kv(ctx).set(key, placed);
+      return placed;
+    });
+  }
   const placement = await placeWorkflow(ctx, runId, entry, view, settings.captureContent);
   if (!placement) return "next";
+  if (entry.trace && !entry.providerParent && placement.parentSpanId) {
+    entry = { ...entry, providerParent: placement.parentSpanId };
+    await kv(ctx).set(key, entry);
+  }
   const sentIds = new Set(entry.sentSpanIds ?? []);
   const spans = (
     view === null

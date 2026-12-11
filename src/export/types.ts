@@ -117,9 +117,20 @@ export interface TraceEntry extends TraceRef, RunEntry {
   seenVersion?: string | null;
 }
 
+/** The workflow's parent span and the root thread of its request. */
+export interface WorkflowRequest {
+  traceId: string;
+  parentSpanId: string;
+  rootThreadId: string;
+}
+
 /** A workflow run whose own spans still have to be sent when it ends. */
 export interface WorkflowEntry extends RunEntry {
   originThreadId: string;
+  /** Missing on legacy entries, whose workers have already used the old placement. */
+  request?: WorkflowRequest | "pending" | null;
+  /** The provider parent, fixed before the first send of the run's own spans. */
+  providerParent?: string;
   /** Span IDs accepted before a later batch failed. */
   sentSpanIds?: string[] | null;
   /**

@@ -16,7 +16,7 @@ import { CHILD_START_WAIT_MS, MAX_PAGES_LONG_TURN, MAX_TRACE_HOPS, MAX_TRACE_MS,
 import { placeThread, type ThreadPlacement } from "./location.js";
 import { type TurnLinks, type TurnPlace, turnSpanId, turnTraceId } from "./spans.js";
 import { kv } from "./store.js";
-import type { ExportContext } from "./types.js";
+import type { ExportContext, WorkflowRequest } from "./types.js";
 
 /** How Sentry labels the span on the other end of a link. */
 type LinkType = "spawned_thread" | "spawn_origin" | "messaged_thread" | "message_origin";
@@ -34,8 +34,10 @@ type TurnHead = Pick<Turn, "id" | "startedAt" | "firstSeq" | "requestSeq" | "req
 
 type TurnStart = Pick<TurnHead, "id" | "startedAt" | "firstSeq">;
 
-/** Null cause and root thread identify a trace owned by Workflows or a provider. */
-type Where = TurnPlace | { traceId: string; cause: null };
+type RequestTurn = TurnPlace & { rootStartedAt: number };
+
+/** A null cause ends request ancestry at a workflow or provider turn. */
+type Where = RequestTurn | { traceId: string; cause: null };
 
 interface Origin {
   sender: ThreadInfo;
@@ -74,8 +76,8 @@ function startOf(row: TraceEvent): TurnStart | null {
   return { id, startedAt: row.createdAt, firstSeq: row.seq };
 }
 
-function ownTrace(thread: ThreadInfo, turn: TurnHead, cause: TurnCause): TurnPlace {
-  return { traceId: turnTraceId(thread.id, turn.id, null, null), parentSpanId: null, cause, rootThreadId: thread.id };
+function ownTrace(thread: ThreadInfo, turn: TurnHead, cause: TurnCause): RequestTurn {
+  return { traceId: turnTraceId(thread.id, turn.id, null, null), parentSpanId: null, cause, rootThreadId: thread.id, rootStartedAt: turn.startedAt };
 }
 
 function promptless({ id, firstSeq, startedAt }: TurnStart): TurnHead {
@@ -102,9 +104,11 @@ class Lookup {
   private readonly startPages = new Map<string, Promise<TraceEvent[]>>();
   private readonly savedRoots = new Map<string, Promise<Set<string>>>();
 
-  constructor(readonly ctx: ExportContext, thread: ThreadInfo, place: ThreadPlacement) {
-    this.infos.set(thread.id, Promise.resolve(thread));
-    this.places.set(thread.id, Promise.resolve(place));
+  constructor(readonly ctx: ExportContext, thread?: ThreadInfo, place?: ThreadPlacement) {
+    if (thread && place) {
+      this.infos.set(thread.id, Promise.resolve(thread));
+      this.places.set(thread.id, Promise.resolve(place));
+    }
   }
 
   info(threadId: string): Promise<ThreadInfo | null> {
@@ -216,7 +220,7 @@ class Lookup {
     return (await keys).has(key) ? store.get<TurnCause>(key) : undefined;
   }
 
-  async timedOut(thread: ThreadInfo, turn: TurnHead, persist: boolean): Promise<TurnPlace> {
+  async timedOut(thread: ThreadInfo, turn: TurnHead, persist: boolean): Promise<RequestTurn> {
     const cause = sentBy(thread, turn)?.cause ?? (turn.requestSeq === null || startedByBb(turn) ? "system" : "user");
     const key = keyOf(thread, turn);
     if (persist) await kv(this.ctx).set(rootPrefix(thread.id) + turn.id, cause);
@@ -482,6 +486,34 @@ class Lookup {
     };
     const children = (await Promise.all([all(false), all(true)])).flat();
     return [...new Map(children.map((child) => [child.info.id, child])).values()];
+  }
+}
+
+/** Finds a workflow's origin turn and any identifiable launch using thread event history. */
+export async function workflowRequest(
+  ctx: ExportContext,
+  originThreadId: string,
+  at: number,
+): Promise<WorkflowRequest | null | typeof NOT_NOW> {
+  if (!originThreadId || ctx.now() - at > MAX_TRACE_MS) return null;
+  const lookup = new Lookup(ctx);
+  try {
+    const origin = await lookup.info(originThreadId);
+    if (!origin) return NOT_NOW;
+    const turn = await lookup.turnAround(origin.id, at);
+    const found = turn && callAt([turn], at, "workflow");
+    if (!found) return null;
+    const where = await lookup.where(origin, found.turn);
+    if (!where) return NOT_NOW;
+    if (where.cause === null || at - where.rootStartedAt > MAX_TRACE_MS) return null;
+    return {
+      traceId: where.traceId,
+      parentSpanId: turnSpanId(origin.id, found.turn.id, found.span?.id ?? "turn"),
+      rootThreadId: where.rootThreadId,
+    };
+  } catch (cause) {
+    ctx.bb.log.debug(`Could not place a workflow from ${originThreadId}: ${errorMessage(cause)}`);
+    return NOT_NOW;
   }
 }
 

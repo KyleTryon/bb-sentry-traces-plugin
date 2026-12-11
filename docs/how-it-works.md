@@ -39,8 +39,8 @@ not follow redirects, so the key never goes anywhere but the DSN's host.
 
 A turn a person starts is the root of a trace. Everything that request
 causes joins the same trace as child spans: the threads it spawns, the turns
-its messages start in other threads, and the later turns bb starts in the
-same thread. Sentry shows the whole request as one waterfall:
+its messages start, workflows it launches, and the later turns bb starts in
+the same thread. Sentry shows the whole request as one waterfall:
 
 ```
 invoke_agent <agent>                    a turn a person started (the trace's root)
@@ -49,6 +49,8 @@ invoke_agent <agent>                    a turn a person started (the trace's roo
 │  └─ invoke_agent <agent>              the spawned thread's first turn
 │     ├─ chat …
 │     └─ execute_tool …
+├─ execute_tool shell                   bb workflows run
+│  └─ invoke_workflow <name>            phases, calls, and worker turns
 ├─ execute_tool shell                   bb thread tell
 │  └─ invoke_agent <agent>              the turn that message started in the other thread
 └─ invoke_agent <agent>                 a later turn of the same thread that bb started
@@ -105,18 +107,29 @@ caused.
   ID while export is off or a project is excluded. Its root or other spans
   may be missing in Sentry.
 - **Workflow runs and trace providers come first.** A thread in a workflow
-  run or a trace provider's trace keeps its place there, and carries neither
-  `bb.turn.cause` nor `bb.trace.root_thread_id`. Provider placement uses bb's
-  recorded start, even when the prompt was queued before the trace ended.
+  run or a trace provider's trace keeps its place there. Workflow worker
+  turns omit `bb.turn.cause` and carry `bb.trace.root_thread_id` when the run
+  joins a request. Provider turns use bb's recorded start, even when the
+  prompt was queued before the trace ended.
 
 Every span of a child's turn also carries `bb.thread.parent_id`. See
 [threads that start or message other threads](attributes.md#threads-that-start-or-message-other-threads).
 
 ## Workflow runs
 
-A bb Workflows script runs outside any thread, so the only trace of it is the
-worker threads it spawns. The plugin ties them back together into one trace
-per workflow run:
+A bb Workflows run brings its phases, calls, and worker turns into one trace.
+For a run started during a thread's request, `invoke_workflow` hangs under
+the `execute_tool` span when exactly one recognizable launch, such as
+`bb workflows run`, was active at creation. Otherwise it hangs under the
+originating turn's `invoke_agent` span.
+
+Provider placement takes precedence when a trace provider claims the
+workflow's origin or worker. A run uses a standalone trace if the exporter
+finds no active origin turn, the request is older than 24 hours, or
+the origin still cannot be read after a 15-minute wait. The exporter saves
+the placement before sending any worker turns or workflow spans, so
+retries and restarts keep it. Runs already recorded on upgrade retain their
+existing trace.
 
 ```
 invoke_workflow <name>                    sent when the run ends

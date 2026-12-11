@@ -51,7 +51,7 @@ calls by any of these without joining spans.
 | `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
 | `bb.turn.initiator`, `bb.turn.source` | Who started the turn (`user`, `agent`, `system`) and how the prompt arrived (such as `spawn`). |
 | `bb.turn.cause` | What started the turn, which decides where it is in its trace: `user` (a person; the root of its own trace), `spawn` or `message` (another thread's call sent its prompt, and the turn is in that turn's trace), or `system` (bb started it, and it is in the trace of the thread's earlier turn). Left out for a turn in a workflow run or a trace provider's trace. See [threads that start or message other threads](#threads-that-start-or-message-other-threads). |
-| `bb.trace.root_thread_id` | The thread whose turn is the root of the trace: the thread's own id for a root turn. Left out for a turn in a workflow run or a trace provider's trace. |
+| `bb.trace.root_thread_id` | The thread whose turn is the root of the trace: the thread's own id for a root turn. Also on workflow spans and worker turns when the run joins a request trace. Omitted in standalone workflow and provider traces. |
 | `bb.permission_mode` | The permission mode the turn ran with. |
 | `bb.service_tier` | The service tier the turn was requested with. |
 | `bb.thread.origin`, `bb.thread.hidden` | How the thread came to be, and whether it is hidden. |
@@ -379,9 +379,9 @@ or other spans missing without changing the trace ID.
 deep, so `bb.trace.root_thread_id:<thread id>` finds every span the
 thread's requests caused, and the sum of `gen_ai.cost.total_tokens` over it
 is what they cost. `bb.thread.parent_id:<thread id>` finds a thread's
-children, one level down. Neither `bb.turn.cause` nor
-`bb.trace.root_thread_id` is on a turn in a workflow run or a trace
-provider's trace, which keeps its place there.
+children, one level down. Workflow worker turns in a request trace share
+its `bb.trace.root_thread_id` and omit `bb.turn.cause`. Standalone workflow
+runs and provider traces omit both attributes.
 
 A turn that spawned a thread can wait for its first turn to start, up to
 15 minutes after the thread was created. It waits if it is in a workflow
@@ -431,7 +431,7 @@ Providers can also supply their own keys under the
 | Attribute | Meaning |
 | --- | --- |
 | `bb.workflow.run_id`, `bb.workflow.name`, `bb.workflow.origin_thread_id` | The run, the workflow, and the thread that started it. |
-| `gen_ai.pipeline.name` | The workflow name for a workflow in its own trace, or the pipeline name a trace provider supplies. |
+| `gen_ai.pipeline.name` | The workflow name in a standalone or request trace, or the pipeline name a trace provider supplies. |
 | `bb.workflow.status` | The run status, or `deleted` on a stand-in root for a run Workflows no longer has. |
 | `bb.workflow.call_id`, `bb.workflow.call.index` | The workflow call's id and index in the run. |
 | `bb.workflow.call.status` | The status of a workflow call. |

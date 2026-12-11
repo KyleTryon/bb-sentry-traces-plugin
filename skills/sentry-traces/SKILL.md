@@ -94,7 +94,11 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
    that call's child. Workers export without workflow placement if the run
    lookup is refused or invalid, the metadata does not match, or Workflows
    is disabled or removed. A temporary failure delays export up to 30 minutes.
-   The run's own spans are sent when the run ends.
+   A workflow launched by a request joins its trace under a single
+   recognizable launch call active at creation, or under the originating
+   turn if the call is unclear. It waits up to 15 minutes for origin
+   placement before using a standalone trace. Provider placement comes
+   first. The run's own spans are sent when the run ends.
 9. Rate limit attributes (`bb.rate_limit.*`) are on a turn only when its
    provider reported rate limits to bb during the turn. The window ones
    (`bb.rate_limit.window`, `.window_status`, `.resets_in_ms`) are set only

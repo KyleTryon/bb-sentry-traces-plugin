@@ -2364,6 +2364,7 @@ describe("links between threads", () => {
       metadata: { [THREAD]: { runId: "wf_one", callId: "call_0", originThreadId: "thr_owner" } },
       view: workflowView,
     } });
+    host.histories['thr_owner'] = new History();
     host.history.turn();
     await host.emit("thread.idle", THREAD);
     const reads = host.harness.inspection.sdk.calls.filter((call) => JSON.stringify(call).includes("getPluginMetadata"));

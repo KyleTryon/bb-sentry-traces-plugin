@@ -118,7 +118,7 @@ export class WorkflowsClient {
    * Where a worker thread sits in a workflow run, null when it is not a
    * worker, or `NOT_NOW` while Workflows fails for a moment.
    */
-  async workerContext(thread: ThreadInfo): Promise<WorkflowContext | null | typeof NOT_NOW> {
+  async workerContext(thread: ThreadInfo): Promise<(WorkflowContext & { createdAt: number }) | null | typeof NOT_NOW> {
     if (thread.originPluginId !== WORKFLOWS_PLUGIN_ID) return null;
     let metadata: Record<string, unknown>;
     try {
@@ -151,6 +151,7 @@ export class WorkflowsClient {
       originThreadId,
       name: identifier(run.name),
       callIndex: call.index,
+      createdAt: run.createdAt,
     };
   }
 }

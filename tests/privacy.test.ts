@@ -1925,6 +1925,23 @@ describe("parent threads and links", () => {
     }
   });
 
+  it("sends only a validated request root ID on workflow worker spans with content off", () => {
+    const history = new History();
+    history.turn();
+    const turn = oneTurn(history, false);
+    const request = { traceId: "c".repeat(32), parentSpanId: "d".repeat(16), rootThreadId: "thr_root" };
+    const workflow = { runId: "wf_1", callId: "call_1", originThreadId: "thr_origin", name: "review", callIndex: 1 };
+    const options = { thread: THREAD, captureContent: false, now: history.now, trace: null, usage: new Map() };
+    for (const rootThreadId of [request.rootThreadId, SECRETS.prompt, SECRETS.path]) {
+      const spans = turnSpans(turn, { ...options, workflow: { ...workflow, request: { ...request, rootThreadId } } });
+      for (const span of spans) {
+        expect(attr(span, "bb.trace.root_thread_id")).toBe(rootThreadId === request.rootThreadId ? rootThreadId : undefined);
+        expect(attr(span, "bb.turn.cause")).toBeUndefined();
+      }
+      for (const secret of Object.values(SECRETS)) expect(wire(spans)).not.toContain(secret);
+    }
+  });
+
   it("sends the parent id on every span, and links with only ids and a fixed type, with content off", () => {
     const history = new History();
     history.turn();
