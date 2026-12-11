@@ -151,6 +151,12 @@ export interface Turn {
    * replaces an inherited model, never a requested one.
    */
   modelSource: ModelSource | null;
+  /**
+   * The models the provider's own reports named, whatever was requested, and
+   * when: the model behind an alias such as `opus`, which can change mid-turn.
+   * A new entry only when the model changes, at most MAX_MODEL_REPORTS.
+   */
+  reports: { model: string; at: number }[];
   reasoningLevel: string | null;
   serviceTier: string | null;
   permissionMode: string | null;
@@ -215,12 +221,24 @@ export interface TraceBuilderOptions {
 type ModelSource = "request" | "reported" | "inherited";
 
 /** A model the provider reported for a turn, over the one it had unless that was requested. */
-export function reportModel(turn: Pick<Turn, "model" | "modelSource">, model: string | null): boolean {
-  if (!model || turn.modelSource === "request") return false;
+export function reportModel(
+  turn: Pick<Turn, "model" | "modelSource" | "reports">,
+  model: string | null,
+  at: number,
+): boolean {
+  if (!model) return false;
+  if (turn.reports.at(-1)?.model !== model) {
+    // The first report and the latest ones are what price the turn.
+    if (turn.reports.length >= MAX_MODEL_REPORTS) turn.reports.splice(1, 1);
+    turn.reports.push({ model, at });
+  }
+  if (turn.modelSource === "request") return false;
   turn.model = model;
   turn.modelSource = "reported";
   return true;
 }
+
+const MAX_MODEL_REPORTS = 16;
 
 /** Per-field caps for captured content, in characters. */
 export const MAX_INPUT = 16_000;

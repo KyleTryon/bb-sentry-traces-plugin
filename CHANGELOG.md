@@ -6,16 +6,36 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- **Breaking:** with content capture on or off, a model name is sent only
+  when bb's model catalog lists it, the new `modelIds` setting names it, or
+  it reads as a model id under provider and vendor names from a bundled list
+  (models.dev and LiteLLM). Other names, such as two words under a slash
+  (`notes/plan`), a host or a file, are withheld: no model attributes,
+  `chat unknown`, and `bb.model.withheld: true`.
+  Gateway ids such as `openrouter/~anthropic/claude-opus-latest` and
+  `groq/meta-llama/llama-4-scout-17b-16e-instruct` are sent when both the
+  gateway and the vendor are listed; Hugging Face's `hf.co/<org>/<model>`
+  and Fireworks' `accounts/<account>/models/<model>` (optionally under
+  `fireworks/` or `fireworks_ai/`) are sent as well.
+- **Breaking:** `gen_ai.response.model` is now the bare name Sentry prices,
+  without a gateway or vendor prefix, a leading `~`, `[1m]` or a
+  routing-only suffix such as `:nitro` (`openrouter/z-ai/glm-5.3` answers
+  as `glm-5.3`). `:free`, `:batch`, `:tee` and `:extended` stay.
+  `gen_ai.request.model` keeps the full id. An alias such as `opus` answers
+  as the model the provider reported running for each model request.
+- **Breaking:** `gen_ai.provider.name` names the gateway or provider a model
+  went through first (`openrouter/anthropic/x` is `openrouter`), then the
+  model's family, and uses OpenTelemetry's current names (`mistral`, not
+  `mistral_ai`; `moonshot_ai`, `azure.ai.inference`, `ibm.watsonx.ai`).
+- Added the `modelIds` setting: exact ids, `prefix/*`, or `id=model-name`
+  to price a custom, orchestrator or reseller model as a model Sentry knows.
+- `bb sentry-traces status` shows how many turns had their model withheld
+  and whether bb's model catalog could be read; `export --summary` names
+  the withheld models, locally.
+
 - Kept open provider traces eligible to send new spans and their root after
   Sentry rejects a payload. Status counts only the unaccepted spans due
   in that send as dropped.
-- Accepted three-part model IDs under any gateway slug when the vendor is
-  `openai`, `anthropic`, `google`, `meta-llama`, `qwen`, `moonshotai`,
-  `deepseek-ai`, `xai`, `mistralai` or `cohere`. Hugging Face and
-  OpenRouter namespaces continue to accept any vendor. OpenRouter aliases
-  such as `openrouter/~anthropic/claude-opus-latest` also work, including
-  with tags. Fireworks-style `accounts/<account>/models/<model>` IDs now
-  allow a gateway prefix.
 - Bounded the work to scrub and cut large captured text, including minified
   JSON and logs with authorization headers. When the end cannot be cut
   safely, the scrubber tries the start. If neither cut is safe, the span

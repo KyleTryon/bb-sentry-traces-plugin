@@ -19,6 +19,9 @@ import { VERSION } from "../src/version.js";
 import { MAX_INPUT, type Span, type Turn } from "../src/core/trace/types.js";
 import { turnSpans } from "../src/export/spans.js";
 import { callAt } from "../src/core/trace/links.js";
+import { type CatalogEntry, checkModel, invalidModelPatterns, modelPatterns, pricingName, providerName } from "../src/core/model.js";
+import { MODEL_NAMESPACES } from "../src/core/model-namespaces.js";
+import { ModelCatalog, savedCatalog, vouchedBy } from "../src/export/models.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr, DSN, fakeFetch, History, SECRETS } from "./helpers.js";
 
@@ -1754,6 +1757,7 @@ describe("turn dimensions and rollups", () => {
     sender: null,
     model: "claude-fable-5-2",
     modelSource: "request",
+    reports: [],
     reasoningLevel: "high",
     serviceTier: "default",
     permissionMode: "auto",
@@ -1974,5 +1978,322 @@ describe("callAt", () => {
     const turns = [turnWith("t1", 0, 5_000, [subagent, call("early", 0, 100)])];
     expect(callAt(turns, T + 1_000)).toMatchObject({ turn: { id: "t1" }, span: null });
     expect(callAt(turns, T + 6_000)).toBeNull();
+  });
+});
+
+describe("model names", () => {
+  // Public ids from provider docs, OpenRouter, models.dev, LiteLLM and Hugging Face.
+  const REAL = [
+    "claude-opus-4-1",
+    "claude-sonnet-4-20250514",
+    "claude-opus-4@20250514",
+    "claude-sonnet-4-5@20250929",
+    "claude-opus-4-6[1m]",
+    "gpt-5",
+    "gpt-4o-mini-2024-07-18",
+    "o3",
+    "o3-pro-2025-06-10",
+    "gpt-oss:20b",
+    "deepseek-chat",
+    "mistral-large-latest",
+    "grok-4-0709",
+    "llama3.1:8b",
+    "qwen2.5-coder:32b-instruct-q4_K_M",
+    "gemini-2.5-pro",
+    "hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M",
+    "openai/gpt-5",
+    "anthropic/claude-sonnet-4.5",
+    "google/gemini-2.5-pro",
+    "x-ai/grok-4",
+    "deepseek/deepseek-r1:nitro",
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "Qwen/Qwen2.5-Coder-32B-Instruct",
+    "moonshotai/Kimi-K2-Instruct",
+    "~anthropic/claude-opus-latest",
+    "openrouter/~anthropic/claude-opus-latest",
+    "openrouter/anthropic/claude-sonnet-4",
+    "groq/openai/gpt-oss-120b",
+    "vercel/openai/gpt-5",
+    "groq/meta-llama/llama-4-scout-17b-16e-instruct",
+    "lmstudio/openai/gpt-oss-20b",
+    "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "fireworks_ai/accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "accounts/fireworks/models/qwen3-coder-480b-a35b-instruct",
+    "nebius/Qwen/Qwen3-235B-A22B",
+    "deepinfra/meta-llama/Meta-Llama-3.1-70B-Instruct",
+    "bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0",
+    "vertex_ai/gemini-2.5-pro",
+    "anthropic.claude-sonnet-4-20250514-v1:0",
+    "us.anthropic.claude-sonnet-4-20250514-v1:0",
+    "zai-coding-plan/glm-4.6",
+    "cerebras/gpt-oss-120b",
+    "minimax/MiniMax-M2",
+    "mistralai/devstral-small-2505",
+    "azure/gpt-4o",
+    "gemini-2.5-flash@eu",
+    "gpt-4.1",
+    "qwen3.5-coder",
+    "glm-5.3",
+    "MiniMax-M3.1-Flash",
+    "minimax/MiniMax-M3.1-Flash",
+    "deepseek-r1:8b",
+    "openrouter/openai/gpt-4o:extended",
+  ];
+  // Paths, files, hosts, addresses, secrets and free words that must never pass as a model.
+  const ADVERSARIAL = [
+    "/Users/bob/models/acme.gguf",
+    "~/models/llama.gguf",
+    "../acquire-acme/model",
+    "C:\\Users\\bob\\model.bin",
+    "C:/Users/bob/model",
+    "Desktop/acquire-acme-corp",
+    "bob/salary-2027",
+    "notes/merger-with-globex",
+    "drafts/press-release",
+    "hello/world",
+    "summarize/secret",
+    "public/plan",
+    "acme/layoffs-2027",
+    "Documents/layoffs-q3",
+    "src/index.ts",
+    "a/b/c/d",
+    "please/rewrite/the/auth/module",
+    "random/openai/whatever",
+    "openrouter/bob/salary-2027",
+    "vercel/acme/layoff-list",
+    "report.final.pdf",
+    "secrets.env",
+    "weights.safetensors",
+    "acme-corp.internal",
+    "db.acme.internal:5432",
+    "db01.prod.acme-internal.com",
+    "192.168.0.10:11434/llama3",
+    "localhost:11434/llama3",
+    "john@acme.com",
+    "user@host",
+    "claude-opus-4@20250514@001",
+    "https://api.acme.com/v1/models",
+    "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "openai/sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+    "fix the login bug in auth.ts",
+    "gateway/accounts/team/models/x.gguf",
+    "line\nbreak",
+    "x".repeat(129),
+    // Hosts under any top-level domain, host and port, and IPv6.
+    "gitlab.acme.de",
+    "build-01.acme.de:11434",
+    "build-01.acme.de:11434/llama3",
+    "nas.fritz.box",
+    "intranet.acme.co.uk",
+    "acme.xyz",
+    "openai/gitlab.acme.de",
+    "myserver:11434/llama3",
+    "fd00:1:2:3",
+    "fd00::1",
+    "[fd00::1]:11434/llama3",
+  ];
+
+  it.each(REAL)("sends the public model id %s", (id) => {
+    expect(checkModel(id), id).toMatchObject({ id: id.replace(/\[1m\]$/, "") });
+  });
+
+  it.each(ADVERSARIAL)("withholds %j", (text) => {
+    expect(checkModel(text)).toBe("withheld");
+  });
+
+  it("vouches only for ids that pass the basic checks, whatever the catalog or setting says", () => {
+    const everything = { catalog: () => ({ route: null, alias: false }), allowed: modelPatterns("bob/*") };
+    expect(checkModel("bob/salary-2027", everything)).toMatchObject({ id: "bob/salary-2027" });
+    for (const text of ["/Users/bob/model.gguf", "db.acme.internal", "bob/plan.pdf", "192.168.0.1"]) {
+      expect(checkModel(text, everything), text).toBe("withheld");
+    }
+    expect(checkModel("")).toBeNull();
+    expect(checkModel(null)).toBeNull();
+  });
+
+  it.each([
+    ["claude-opus-5-5[1m]", "claude-opus-5-5"],
+    ["openrouter/z-ai/glm-4.6", "glm-4.6"],
+    ["openrouter/~anthropic/claude-opus-latest", "claude-opus-latest"],
+    ["openrouter/deepseek/deepseek-r1:nitro", "deepseek-r1"],
+    ["openrouter/openai/gpt-5:online:nitro", "gpt-5"],
+    // Priced on its own, as :free, :batch and :tee are.
+    ["openrouter/openai/gpt-4o:extended", "gpt-4o:extended"],
+    ["deepseek/deepseek-r1:thinking", "deepseek-r1"],
+    // Priced on their own, so kept.
+    ["meta-llama/llama-3.3-70b-instruct:free", "llama-3.3-70b-instruct:free"],
+    ["openai/gpt-5:batch", "gpt-5:batch"],
+    ["example/model-1:tee", "model-1:tee"],
+    // Names that carry a meaning are never rewritten.
+    ["claude-opus-4-7-thinking", "claude-opus-4-7-thinking"],
+    ["example-coder-fast", "example-coder-fast"],
+    ["gpt-5-mini", "gpt-5-mini"],
+    ["gemini-2.5-flash@eu", "gemini-2.5-flash@eu"],
+    ["hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M", "Llama-3.2-3B-Instruct-GGUF:Q4_K_M"],
+    ["us.anthropic.claude-sonnet-4-20250514-v1:0", "us.anthropic.claude-sonnet-4-20250514-v1:0"],
+  ])("prices %s as %s", (id, name) => {
+    expect(pricingName(id)).toBe(name);
+  });
+
+  it.each([
+    ["openrouter/anthropic/claude-opus-5-5", "claude-code", "openrouter"],
+    ["zai-coding-plan/glm-4.6", "acp-opencode", "zai-coding-plan"],
+    ["venice/qwen3-235b", "acp-opencode", "venice"],
+    ["x-ai/grok-4", null, "x_ai"],
+    ["xai/grok-4", null, "x_ai"],
+    ["mistralai/devstral-small-2505", null, "mistral"],
+    ["moonshotai/Kimi-K2-Instruct", null, "moonshot_ai"],
+    ["google/gemini-2.5-pro", null, "gcp.gemini"],
+    ["vertex/gemini-2.5-pro", null, "gcp.vertex_ai"],
+    ["google-vertex/gemini-2.5-pro", null, "gcp.vertex_ai"],
+    ["bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0", null, "aws.bedrock"],
+    ["amazon-bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0", null, "aws.bedrock"],
+    ["azure/gpt-4o", null, "azure.ai.openai"],
+    ["azure-openai/gpt-4o", null, "azure.ai.openai"],
+    ["claude-opus-5-5", "acp-opencode", "anthropic"],
+    ["us.anthropic.claude-sonnet-4-20250514-v1:0", null, "anthropic"],
+    ["gpt-5", null, "openai"],
+    ["mistral-large-latest", null, "mistral"],
+    ["llama3.1:8b", "pi", "pi"],
+    ["hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M", "pi", "pi"],
+    ["accounts/fireworks/models/qwen3-coder-480b-a35b-instruct", "pi", "pi"],
+  ])("names the provider of %s (bb provider %s) %s", (id, providerId, name) => {
+    const model = checkModel(id);
+    expect(model).not.toBe("withheld");
+    expect(providerName(model === "withheld" ? null : model, providerId)).toBe(name);
+  });
+
+  it("prefers the route bb's catalog names, and says nothing of a withheld model", () => {
+    const routed = checkModel("glm-4.6", { catalog: () => ({ route: "zai-coding-plan", alias: false }) });
+    expect(providerName(routed === "withheld" ? null : routed, "acp-opencode")).toBe("zai-coding-plan");
+    expect(providerName(null, "claude-code")).toBe("anthropic");
+    expect(providerName(null, "not a plain id")).toBeNull();
+  });
+
+  it("keeps a bundled namespace list that is sorted, lower case, and free of common words", () => {
+    const names = [...MODEL_NAMESPACES];
+    expect(names).toEqual([...names].sort());
+    expect(names.length).toBeGreaterThan(300);
+    for (const name of names) expect(name, name).toMatch(/^[a-z][a-z0-9_-]{1,39}$/);
+    const common = `public private auto pro prime acme notes note src models model data default free latest
+      desktop documents downloads drafts draft home users user tmp temp test tests docs lib bin app api chat
+      secret secrets team work project projects config scripts code dev local internal recursive orca particle
+      quartz sparrow topaz tee`.split(/\s+/);
+    for (const word of common) expect(MODEL_NAMESPACES.has(word), word).toBe(false);
+    const vendors = ["openai", "anthropic", "openrouter", "zai-coding-plan", "groq", "vercel", "mistral", "meta-llama"];
+    // Provider keys stay though they are words, and so do vendors named in several parts.
+    const words = ["meta", "kilo", "poe", "merge-gateway", "aleph-alpha", "cline-pass", "io-net", "amazon", "writer"];
+    for (const vendor of [...vendors, "together-ai", "cohere", "perplexity", "amazon-bedrock", ...words]) {
+      expect(MODEL_NAMESPACES.has(vendor), vendor).toBe(true);
+    }
+  });
+
+  it("withholds an id that starts with an English word no registry names as a provider", () => {
+    for (const id of ["recursive/merger-plan", "orca/q3-layoffs", "particle/acme-deal", "notes/review"]) {
+      expect(checkModel(id), id).toBe("withheld");
+    }
+    // `meta` is a provider key in LiteLLM, so `meta/<anything>` reads as a vendor's model, as
+    // `openai/<anything>` does: a residual docs/limits.md names.
+    expect(checkModel("meta/llama-4-maverick")).toMatchObject({ price: "llama-4-maverick", route: null });
+    expect(checkModel("meta/review-notes")).toMatchObject({ id: "meta/review-notes" });
+    expect(checkModel("meta-llama/llama-4-maverick")).toMatchObject({ id: "meta-llama/llama-4-maverick" });
+  });
+
+  it("reads the modelIds setting: ids, prefixes and pricing names that read as model ids", () => {
+    const patterns = modelPatterns("my-deployment, myproxy/* my-orchestrator=gpt-5");
+    expect(checkModel("my-deployment!x", { allowed: patterns })).toBe("withheld");
+    expect(checkModel("myproxy/coder-2", { allowed: patterns })).toMatchObject({ id: "myproxy/coder-2", price: "coder-2" });
+    expect(checkModel("myproxy", { allowed: patterns })).toMatchObject({ id: "myproxy" });
+    expect(checkModel("otherproxy/coder-2", { allowed: patterns })).toBe("withheld");
+    expect(checkModel("my-orchestrator", { allowed: patterns })).toMatchObject({ price: "gpt-5" });
+    expect(invalidModelPatterns("ok-model, ../x, a=notes/plan, b=gpt-5=x, c/*=gpt-5, d=gpt-5")).toEqual([
+      "../x",
+      "a=notes/plan",
+      "b=gpt-5=x",
+      "c/*=gpt-5",
+    ]);
+    // A prefix no id under it could ever pass.
+    expect(invalidModelPatterns("notes/*, src/*, Desktop/*, projects/*, myproxy/*")).toEqual([
+      "notes/*",
+      "src/*",
+      "Desktop/*",
+      "projects/*",
+    ]);
+    // Invalid entries never match.
+    expect(modelPatterns("../x a=notes/plan")).toEqual([]);
+  });
+
+  it("marks Claude Code's aliases, and those bb's catalog calls aliases", () => {
+    expect(checkModel("opus")).toMatchObject({ alias: true });
+    expect(checkModel("claude-opus-5-5")).toMatchObject({ alias: false });
+    expect(checkModel("best-model", { catalog: () => ({ route: null, alias: true }) })).toMatchObject({ alias: true });
+  });
+});
+
+describe("bb's model catalog", () => {
+  const answer = (ids: string[]) => ({
+    modelLoadError: null,
+    models: ids.map((id) => ({ id, model: id, displayName: id })),
+    providers: [{ id: "codex", capabilities: { modelCatalogScope: "host" } }],
+  });
+
+  it("reads a saved catalog by its own entries only", () => {
+    const vouched = new Map([["__proto__", { route: null, alias: false }]]);
+    const saved = JSON.parse(JSON.stringify(savedCatalog(vouched))) as Record<string, CatalogEntry>;
+    const lookup = vouchedBy(saved);
+    expect(lookup("__proto__")).toEqual({ route: null, alias: false });
+    for (const id of ["constructor", "toString", "hasOwnProperty", "valueOf"]) expect(lookup(id), id).toBeNull();
+    expect(vouchedBy({})("__proto__")).toBeNull();
+    expect(vouchedBy(undefined)("constructor")).toBeNull();
+  });
+
+  it("gives up after two seconds and leaves the name check to decide", async () => {
+    vi.useFakeTimers();
+    try {
+      const models = vi.fn(() => new Promise(() => undefined));
+      const catalog = new ModelCatalog({ sdk: { providers: { models } }, log: { debug: () => undefined } } as never, Date.now);
+      const lookup = catalog.lookup({ providerId: "codex" }, ["myproxy/x"]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await lookup)("myproxy/x")).toBeNull();
+      expect(catalog.status()).toEqual({ state: "unavailable", unavailable: ["codex"] });
+      // The abort reached bb.
+      expect((models.mock.calls[0] as unknown as [{ signal: AbortSignal }])[0].signal.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares one read, and at most one fresh read, among lookups that overlap", async () => {
+    const models = vi.fn(async ({ preferCached }: { preferCached: boolean }) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return answer(preferCached ? ["gpt-5"] : ["gpt-5", "myproxy/new"]);
+    });
+    const catalog = new ModelCatalog({ sdk: { providers: { models } }, log: { debug: () => undefined } } as never, () => 0);
+    const scope = { providerId: "codex", hostId: "host_1" };
+    const lookups = await Promise.all(Array.from({ length: 5 }, () => catalog.lookup(scope, ["myproxy/new"])));
+    for (const lookup of lookups) expect(lookup("myproxy/new")).toEqual({ route: null, alias: false });
+    expect(models.mock.calls.map(([options]) => options.preferCached)).toEqual([true, false]);
+  });
+
+  it("keeps lists by host for host-wide catalogs, and asks again after a failure only a minute later", async () => {
+    let now = 0;
+    let fail = true;
+    const models = vi.fn(async () => {
+      if (fail) throw new Error("down");
+      return answer(["gpt-5"]);
+    });
+    const catalog = new ModelCatalog({ sdk: { providers: { models } }, log: { debug: () => undefined } } as never, () => now);
+    const scope = { providerId: "codex", environmentId: "env_1", hostId: "host_1" };
+    await catalog.lookup(scope, ["gpt-5"]);
+    await catalog.lookup(scope, ["gpt-5"]);
+    expect(models).toHaveBeenCalledTimes(1);
+    fail = false;
+    now = 61_000;
+    expect((await catalog.lookup(scope, ["gpt-5"]))("gpt-5")).toEqual({ route: null, alias: false });
+    expect(catalog.status().state).toBe("ok");
+    // Another environment on the same host shares the host's list.
+    const calls = models.mock.calls.length;
+    await catalog.lookup({ ...scope, environmentId: "env_2" }, ["gpt-5"]);
+    expect(models).toHaveBeenCalledTimes(calls);
   });
 });

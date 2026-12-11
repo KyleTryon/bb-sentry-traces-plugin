@@ -79,40 +79,6 @@ export function plainId(value: string | null | undefined): string | null {
   return /^[A-Za-z0-9][\w-]{0,79}$/.test(id) ? id : null;
 }
 
-const MODEL_SLUG = "[A-Za-z0-9][\\w-]*";
-const MODEL_PART = String.raw`${MODEL_SLUG}(?:\.${MODEL_SLUG})*`;
-// Recognize model vendors under gateway slugs without admitting arbitrary three-part paths.
-const MODEL_VENDOR = "(?:openai|anthropic|google|meta-llama|qwen|moonshotai|deepseek-ai|xai|mistralai|cohere)";
-const MODEL_PREFIX = String.raw`(?:${MODEL_SLUG}/|hf\.co/${MODEL_SLUG}/|openrouter/~?${MODEL_SLUG}/|${MODEL_SLUG}/${MODEL_VENDOR}/|(?:${MODEL_SLUG}/)?accounts/${MODEL_SLUG}/models/)`;
-// A numeric revision lets Vertex-style names through without accepting user@host.
-const MODEL_ID = new RegExp(
-  String.raw`^${MODEL_PREFIX}?${MODEL_PART}(?::${MODEL_PART})?(?:@(?:\d+|v\d+(?:\.\d+){0,2}))?(?:\[\d+[km]\])?$`,
-  "i",
-);
-const FILE_EXTENSION = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile|ts|tsx|js|jsx|py|json|yaml|yml|txt|md)(?=[/:@[]|$)/i;
-const LOCAL_MODEL_ROOT = /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc|srv|usr|Documents|src)\//i;
-const IP_ADDRESS = /^\d{1,3}(?:\.\d{1,3}){3}(?=[:@[]|$)/;
-
-/** A model id as providers write it, with optional namespace, tag and version. */
-export function modelId(value: string | null | undefined): string | null {
-  const id = (value ?? "").trim();
-  if (id.length > 100 || !MODEL_ID.test(id) || /^[A-Za-z]:/.test(id)) return null;
-  if (FILE_EXTENSION.test(id) || LOCAL_MODEL_ROOT.test(id)) return null;
-  const model = id.slice(id.lastIndexOf("/") + 1);
-  return IP_ADDRESS.test(model) || scrubSecrets(id) !== id ? null : id;
-}
-
-/**
- * A model id as pricing tables know it. Claude Code marks a long context
- * window with a suffix such as `[1m]`, which no model name has. Checked
- * wherever a model is sent from: one a trace provider named, a workflow call
- * named, or one kept in storage from before the check, is not sent unless it
- * reads as a model id.
- */
-export function modelName(model: string | null | undefined): string | null {
-  return modelId(model)?.replace(/\[\d+[km]\]$/i, "") ?? null;
-}
-
 /** A provider or MCP tool name. Tools have no script suffix such as `#1`. */
 export function toolName(value: string | null | undefined): string | null {
   const name = identifier(value);

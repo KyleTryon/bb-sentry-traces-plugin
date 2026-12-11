@@ -34,17 +34,18 @@ from what an agent ran up.
   only one token count with no input, output or cache split
   (`bb.subagent.usage.total`), which no cost can be worked out from. A thread
   that delegates a lot shows less usage and cost in Sentry than it ran up.
-- **Agents that report no tokens.** bb records no token usage for ACP agents
-  yet, though most send it ([get-bb/bb#6968](https://github.com/get-bb/bb/issues/6968)).
-  OpenCode reports its own running cost in USD, which is sent as
-  `gen_ai.cost.total_tokens`, and Sentry keeps it as the cost. Grok and
-  Antigravity report only how full the context window is, which is not what
-  was used, so their threads show no tokens and no cost; their turns say so
-  with `bb.usage.reported:none`. Once bb records an ACP agent's tokens, the
-  plugin sends them like any other provider's, with no update needed, and
-  Sentry prices them in place of OpenCode's own cost.
-- **Sentry prices the tokens.** With token counts, Sentry looks the model id
-  (`gen_ai.request.model`, sent without a suffix such as `[1m]`) up on
+- **Agents that report no tokens.** Newer bb records the tokens ACP agents
+  send (OpenCode's recent threads have them; see
+  [get-bb/bb#6968](https://github.com/get-bb/bb/issues/6968)), and the plugin
+  sends them like any other provider's, for Sentry to price. On older
+  threads there are none: OpenCode's own running cost in USD is sent as
+  `gen_ai.cost.total_tokens` instead, and Sentry keeps it as the cost. Grok
+  and Antigravity report only how full the context window is, which is not
+  what was used, so their threads show no tokens and no cost; their turns
+  say so with `bb.usage.reported:none`.
+- **Sentry prices the tokens.** With token counts, Sentry looks the model's
+  bare name (`gen_ai.response.model`, without a gateway prefix or a suffix
+  such as `[1m]`) up on
   [models.dev](https://models.dev) and OpenRouter at its list prices, with no
   long-context tiers. The plugin sends a provider's own cost only where there
   are no tokens, so every agent's cost is worked out the same way. A turn bb
@@ -159,12 +160,46 @@ from what an agent ran up.
 - **Provider trace receipts stay in local storage.** The plugin keeps one
   small receipt per retired trace so that a late turn or report cannot resend
   its spans. The receipts have no expiry or count limit.
-- **Two-part model IDs are checked by shape.** Any valid
-  `<namespace>/<model>` can be exported, including with content capture off.
-  Path, file extension, drive letter, IP address and known secret checks
-  still apply. A path-like string such as `draft/review` passes because it
-  also has the shape of a model ID. Trace providers should put only model
-  identifiers in model fields.
+- **Some model names cannot be told from other text.** <a id="model-names"></a>
+  A model is sent when bb's model catalog lists it, the `modelIds` setting
+  names it, or it reads as a model id (see
+  [privacy](privacy.md#model-names)). What still gets through when placed in
+  a model field: a single bare word such as `acquire-acme-corp`, which reads
+  like a deployment or model name; a listed provider followed by a word
+  (`openai/bob-salary-2027`), including providers whose names are English
+  words, because the registries name them as providers (`meta/review-notes`,
+  `concentrate/q3-layoffs`, `inference/...`), and anything under `hf.co/<org>/` or Fireworks'
+  `accounts/<account>/models/`; and anything a user lists in `customModels`,
+  an agent's own model configuration or `modelIds`, which is a declaration
+  that it is a model. Put only model identifiers in model fields.
+- **Models bb does not list fall back to the name check.** bb's catalog is
+  read with its stored list, at most every ten minutes per provider and
+  environment (or host), with one fresh read when a model is missing. A
+  model added since, a trace provider's span, or a bb whose catalog cannot be
+  read is checked by name only, which withholds a model under a namespace no
+  public registry lists (a user's own proxy), or a vendor named by a single
+  word that the registries give only at the start of model ids and that
+  has not been reviewed as a vendor. Add it to `customModels` or the
+  `modelIds` setting. `bb sentry-traces status` shows whether the
+  catalog could be read. A workflow call's model is looked up in the
+  catalog of the thread that launched it. A turn sent part way keeps the
+  models the catalog vouched for, so its retry names them the same way
+  even when bb cannot be read.
+- **Sentry may price an unknown model by the end of its name.** Sentry
+  prices `gen_ai.response.model` by an exact match in its table (from
+  OpenRouter and models.dev), then by the first entry the name ends with.
+  A model it does not list can then be priced as another: a made-up
+  `example-coder-fast` as a model named `fast`. The plugin sends the bare
+  name and cannot stop that match. Map such a model with `modelIds`
+  (`example-coder-fast=gpt-5`) if the price matters. Names that carry a meaning, such as `-thinking`,
+  `-fast`, `-mini`, `:free` or `@eu`, are never rewritten: those are priced
+  as models of their own, and a wrong cost is worse than none.
+- **Coding plans report no cost.** OpenCode reports a cost of $0 for
+  subscription plans such as `zai-coding-plan`, and bb has recorded tokens
+  for OpenCode turns only recently. A turn with neither carries no usage,
+  so Sentry shows no cost. The plugin does not send the $0, which Sentry
+  would show as free, and with tokens it would override Sentry's price.
+  When bb records the tokens, Sentry prices them like any other model's.
 - **Custom error codes are checked by shape.** With content capture off,
   lowercase text separated by hyphens or underscores can pass as a code
   even when it reads as a phrase. Trace providers should send a fixed code

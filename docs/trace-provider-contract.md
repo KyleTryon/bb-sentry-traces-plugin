@@ -139,7 +139,7 @@ batches across calls.
 | `trace.attributes` | optional | Attributes for every span of the trace, including spans the plugin builds itself. |
 | `parent` | optional | The `key` of the span this thread's turns hang under. A missing key, `null`, or a key absent from the latest snapshot at export time means the root. |
 | `agent.id`, `agent.name` | optional | The agent the thread runs as. Sentry groups runs by `gen_ai.agent.name`, which uses the first usable value from `name`, `id`, the bb provider id and `bb-agent`. `id` also becomes `bb.agent.id`, and `name` becomes `bb.agent.name` on the thread's workflow call. With capture off, `name` follows the same identifier rules as `trace.key`. `id` starts with a letter or digit and allows only letters, digits, `_` and `-`, up to 80 characters. Values shaped like secrets are dropped. With capture on, both are scrubbed and cut to one line of at most 80 characters. |
-| `model` | optional | The model to report when bb recorded none for a turn. Sent only when it reads as a model id. |
+| `model` | optional | The model to report when bb recorded none for a turn. Sent only when bb's catalog lists it, the `modelIds` setting names it, or it reads as a model id; see [Attributes](#attributes). |
 | `attributes` | optional | Attributes for this thread's spans only. |
 
 A `null` context clears your claim of the thread.
@@ -370,7 +370,9 @@ A span that is a model call of your own, such as a decision, can use
 OpenTelemetry's `gen_ai` attributes, and Sentry will count its tokens and cost:
 
 - `gen_ai.operation.name`, such as `decide` or `chat`;
-- `gen_ai.request.model`, a model identifier such as `example/decider-1`;
+- `gen_ai.request.model`, a model identifier such as `openai/gpt-5` (see
+  [Attributes](#attributes) for which are sent; the plugin sends the bare
+  name, `gpt-5`, as `gen_ai.response.model`, which Sentry prices);
 - `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`, where input
   includes cached tokens and output includes reasoning tokens.
 
@@ -413,23 +415,27 @@ characters can also include `.`, `#` and `-`. A colon may separate parts
 when the next part starts with a letter or underscore. With content capture
 off, ordinary attribute strings must be identifiers.
 
-Model IDs are up to 100 characters after trimming. A segment starts with an
-ASCII letter or digit and can also contain underscores and hyphens. A
-two-part ID can use any such slug before the model. Three-part IDs can
-start with `hf.co/<vendor>/`, `openrouter/<vendor>/`, or
-`openrouter/~<vendor>/` for aliases. Under any other gateway slug, the
-vendor must be `openai`, `anthropic`, `google`, `meta-llama`, `qwen`,
-`moonshotai`, `deepseek-ai`, `xai`, `mistralai` or `cohere`. Values such
-as `foo/bar/baz` are refused. Fireworks-style
-`accounts/<account>/models/<model>` IDs can have an optional gateway slug
-before `accounts`. The final model has optional
-dot-separated segments and can end with
-a tag like `:q4` or `:3.5`, a revision like `@20250514` or `@v1.2.3`, or both
-in that order. A context suffix like `[1m]` is accepted and stripped on
-export. The plugin refuses absolute paths, drive letters, dot-relative paths,
-known path roots like `Users/`, `home/` and `src/`, known file extensions,
-IP addresses and known secret shapes. A relative string is treated as a model
-ID if it matches the accepted syntax and passes those checks.
+Model IDs in `gen_ai.request.model` and `gen_ai.response.model`, and a
+thread context's `model`, are sent with content capture on or off only when
+something vouches for them, as for bb's own turns (see
+[model names](privacy.md#model-names)):
+
+- They pass the basic checks: up to 128 characters, no whitespace, no path,
+  file extension, IP address, `host:port`, host name or known secret shape.
+- And bb's model catalog lists them (a thread context's `model` only, for
+  the thread's provider), the user's `modelIds` setting names them, or they
+  read as a model id: a bare name such as `gpt-5` or `llama3.1:8b`, a name
+  under a provider or vendor on the plugin's bundled list (`openai/gpt-5`),
+  under a listed gateway and vendor (`openrouter/anthropic/claude-sonnet-4`),
+  `hf.co/<org>/<model>`, or `[fireworks/]accounts/<account>/models/<model>`.
+  The model can end with a tag like `:q4`, a revision like `@20250514` or
+  `@eu`, and a context suffix like `[1m]`, which is stripped.
+
+A model under your own namespace (`example/decider-1`) is withheld unless the
+user lists it in `modelIds`. A withheld model is dropped and the span gets
+`bb.model.withheld: true` instead. `gen_ai.response.model` is sent as the
+bare pricing name: the last part of the id, without `~`, `[1m]` or a
+routing-only suffix such as `:nitro`.
 
 Reasoning levels use plain IDs of up to 80 ASCII letters, digits, underscores
 or hyphens, starting with a letter or digit. With content capture on, other

@@ -129,6 +129,7 @@ export function emptyStats(): Stats {
     spansDropped: 0,
     tracesSent: 0,
     workflowsSent: 0,
+    modelsWithheld: 0,
     failures: 0,
     lastSuccessAt: null,
     lastFailureAt: null,
@@ -138,13 +139,14 @@ export function emptyStats(): Stats {
 
 export async function recordSuccess(
   ctx: ExportContext,
-  sent: { turns: number; spans: number; traces?: number; workflows?: number },
+  sent: { turns: number; spans: number; traces?: number; workflows?: number; modelsWithheld?: number },
 ): Promise<void> {
   await mutate<Stats>(ctx, STATS_KEY, emptyStats, (stats) => {
     stats.turnsSent = (stats.turnsSent ?? 0) + sent.turns;
     stats.spansSent = (stats.spansSent ?? 0) + sent.spans;
     stats.tracesSent = (stats.tracesSent ?? 0) + (sent.traces ?? 0);
     stats.workflowsSent = (stats.workflowsSent ?? 0) + (sent.workflows ?? 0);
+    stats.modelsWithheld = (stats.modelsWithheld ?? 0) + (sent.modelsWithheld ?? 0);
     stats.lastSuccessAt = ctx.now();
   });
 }

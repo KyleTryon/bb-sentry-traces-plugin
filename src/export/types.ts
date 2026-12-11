@@ -3,11 +3,13 @@
  * stats, the outcome of an export, and the context the export functions share.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { type CatalogEntry } from "../core/model.js";
 import { type AttributeValue } from "../core/otlp.js";
 import { TraceBuilder } from "../core/trace/builder.js";
 import { type Turn } from "../core/trace/types.js";
 import { type RawUsage } from "../core/usage.js";
 import { type HostInfoReader } from "./host-info.js";
+import { type ModelCatalog } from "./models.js";
 import { type ProviderStore } from "../integrations/providers/store.js";
 import { WorkflowsClient } from "../integrations/workflows/client.js";
 import { type Fetch } from "../sentry.js";
@@ -21,6 +23,8 @@ export interface ExportSettings {
   commandPrograms?: string;
   /** Project ids whose threads are not sent, as the setting holds them. */
   excludedProjects?: string;
+  /** Model ids, `prefix/*` or `id=pricing-name` to send besides those bb lists, as the setting holds them. */
+  modelIds?: string;
 }
 
 /** What is remembered about a thread between exports. */
@@ -48,9 +52,11 @@ export interface ThreadState {
   usageTurns?: number;
   /**
    * A turn whose spans went out in several requests and stopped part way:
-   * the ids of the spans Sentry already has, so they are not sent twice.
+   * the ids of the spans Sentry already has, so they are not sent twice, and
+   * the models bb's catalog vouched for then, so a retry that cannot read the
+   * catalog names them as the spans already sent did.
    */
-  partial?: { turnId: string; spanIds: string[] } | null;
+  partial?: PartialTurn | null;
   /**
    * Set while the thread's project is not sent. Once it is again, the turns
    * that finished in between are not owed, as after export was turned off.
@@ -68,6 +74,8 @@ export interface Stats {
   /** Provider traces whose own spans were sent. */
   tracesSent: number;
   workflowsSent: number;
+  /** Turns sent with their model withheld: nothing vouched for its name. */
+  modelsWithheld: number;
   failures: number;
   lastSuccessAt: number | null;
   lastFailureAt: number | null;
@@ -170,10 +178,19 @@ export interface ExportContext {
   workflows: WorkflowsClient;
   /** The bb this runs in, read once, for each request's resource. */
   host: HostInfoReader;
+  /** bb's model catalog, read only here, for the names it vouches for. */
+  models: ModelCatalog;
   /** Read-modify-write of a shared storage key, one at a time. */
   locks: Map<string, Promise<unknown>>;
   /** Whether 0.1.0's one-map-per-kind records have been moved over this run. */
   migrated: boolean;
   /** Set when the plugin unloads: work still running stops at its next turn or entry. */
   disposed: boolean;
+}
+
+/** What is kept of a turn that was sent part way. */
+export interface PartialTurn {
+  turnId: string;
+  spanIds: string[];
+  catalog?: Record<string, CatalogEntry>;
 }

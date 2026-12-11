@@ -52,6 +52,7 @@ export function createPlugin(options: PluginOptions = {}) {
         environment: values['environment'],
         commandPrograms: values['commandPrograms'],
         excludedProjects: values['excludedProjects'],
+        modelIds: values['modelIds'],
       };
     };
 

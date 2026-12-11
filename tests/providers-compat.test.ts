@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { OtlpSpan } from "../src/core/otlp.js";
-import { modelName } from "../src/core/text.js";
+import { checkModel, modelName, providerName } from "../src/core/model.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { promptOrigin, sentBy, startedByBb } from "../src/core/trace/cause.js";
 import { unwrapCommand } from "../src/core/trace/shell.js";
@@ -22,7 +22,7 @@ import {
   usageReported,
   type RawUsage,
 } from "../src/core/usage.js";
-import { genAiProvider, turnSpans, type TurnUsage } from "../src/export/spans.js";
+import { turnSpans, type TurnUsage } from "../src/export/spans.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr } from "./helpers.js";
 
@@ -889,7 +889,10 @@ describe("context window", () => {
 describe("model and vendor names", () => {
   it.each([
     ["acp-opencode", "zai-coding-plan/glm-5.3", "zai-coding-plan"],
-    ["acp-opencode", "opencode/deepseek-v4.1-flash-free", "deepseek"],
+    // The gateway it went through, not the model's maker.
+    ["acp-opencode", "opencode/deepseek-v4.1-flash-free", "opencode"],
+    ["acp-opencode", "openrouter/anthropic/claude-opus-5-5", "openrouter"],
+    ["acp-opencode", "mistralai/devstral-2", "mistral"],
     ["acp-opencode", "opencode/beam-free", "opencode"],
     ["acp-opencode", "google/some-model", "gcp.gemini"],
     ["acp-antigravity", "gemini-4-neon", "gcp.gemini"],
@@ -900,7 +903,8 @@ describe("model and vendor names", () => {
     ["pi", "local-model", "pi"],
     ["pi", null, "pi"],
   ])("names %s's %s as %s", (providerId, model, vendor) => {
-    expect(genAiProvider(providerId, model)).toBe(vendor);
+    const verdict = checkModel(model);
+    expect(providerName(verdict === "withheld" ? null : verdict, providerId)).toBe(vendor);
   });
 
   it("gives a turn bb starts without a prompt the model the thread last ran", () => {
@@ -954,6 +958,33 @@ describe("model and vendor names", () => {
     expect(attr(chat, "gen_ai.request.model")).toBe("claude-opus-5-5");
     // Free text is never taken for a model: the thread's model stays.
     expect(second?.model).toBe("claude-opus-5-5[1m]");
+  });
+
+  it("prices Claude Code's alias as the model its context snapshot names", () => {
+    // Shape: the prompt asks for `opus`; the snapshot names the model behind it.
+    const rows = events([
+      ...opening("opus"),
+      [500, "thread/contextWindowUsage/updated", { providerThreadId: "p", contextWindowUsage: { usedTokens: 1, snapshot: { model: "claude-opus-5-5[1m]" } } }, "t1"],
+      [1_000, "turn/completed", { status: "completed" }, "t1"],
+    ]);
+    const turn = only(fold(rows), "turn");
+    expect([turn.model, turn.modelSource, turn.reports.map((report) => report.model)]).toEqual(["opus", "request", ["claude-opus-5-5[1m]"]]);
+    const chat = named(otlp(turn, "claude-code", new Map([["t1", { usage: null, turns: 1, costUsd: 0.01 }]])), "chat opus");
+    expect(attr(chat, "gen_ai.request.model")).toBe("opus");
+    expect(attr(chat, "gen_ai.response.model")).toBe("claude-opus-5-5");
+  });
+
+  it("sends a user's own namespace that only bb's catalog lists, under the route it names", () => {
+    // Shape: OpenCode's catalog entry for a model behind a user-configured proxy.
+    const turn = only(fold(events([...opening("myproxy/coder-2"), [1_000, "turn/completed", { status: "completed" }, "t1"]])), "turn");
+    const models = { catalog: (id: string) => (id === "myproxy/coder-2" ? { route: "myproxy", alias: false } : null) };
+    const spans = turnSpans(turn, { thread: thread("acp-opencode"), captureContent: false, now: T0 + 10_000_000, trace: null, usage: new Map(), models });
+    const root = named(spans, "invoke_agent acp-opencode");
+    expect(attr(root, "gen_ai.request.model")).toBe("myproxy/coder-2");
+    expect(attr(root, "gen_ai.response.model")).toBe("coder-2");
+    expect(attr(root, "gen_ai.provider.name")).toBe("myproxy");
+    // Without the catalog, nothing vouches for it.
+    expect(attr(named(otlp(turn, "acp-opencode"), "invoke_agent acp-opencode"), "bb.model.withheld")).toBe(true);
   });
 
   it("drops a context window suffix from the model id", () => {

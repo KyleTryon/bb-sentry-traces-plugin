@@ -66,7 +66,8 @@ import { unwrapCommand } from "./shell.js";
 import { promptOrigin } from "./cause.js";
 import { recap, scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
-import { modelId, record, text, type Json } from "../text.js";
+import { modelText } from "../model.js";
+import { record, text, type Json } from "../text.js";
 import { readRateLimit } from "../rate-limit.js";
 import { mergeContext, readContextModel, readContextWindow } from "../usage.js";
 
@@ -221,7 +222,7 @@ export class TraceBuilder {
     this.content = options.content;
     this.indexOffset = options.indexOffset ?? 0;
     this.programs = options.programs ?? programTable(null);
-    this.lastModel = modelId(options.model);
+    this.lastModel = modelText(options.model);
   }
 
   /** The top-level turn that is running as of the last event applied, if any. */
@@ -332,8 +333,9 @@ export class TraceBuilder {
         this.requests.set(requestId, {
           input: this.content ? scrub(parts.join("\n\n"), MAX_INPUT) : null,
           sender: origin.sender,
-          // Only a model id: a custom agent's model can be a path to a local file.
-          model: modelId(text(execution['model'])),
+          // As recorded: the export decides whether it may be sent, since a
+          // custom agent's model can be a path to a local file.
+          model: modelText(execution['model']),
           reasoningLevel: text(execution['reasoningLevel']) || null,
           serviceTier: text(execution['serviceTier']) || null,
           permissionMode: text(execution['permissionMode']) || null,
@@ -424,7 +426,7 @@ export class TraceBuilder {
         // A subagent's model is its own: it says nothing of the turn that started it.
         if (this.isSubagentTurn(turnId)) return;
         const turn = this.turnFor(turnId);
-        const model = modelId(text(data['fallbackModel']));
+        const model = modelText(data['fallbackModel']);
         if (turn && model) {
           // Without content, only a reason that reads as a code: free text may quote the prompt.
           const reason = text(data['reason']);
@@ -446,7 +448,7 @@ export class TraceBuilder {
         turn.context = mergeContext(turn.context, readContextWindow(data));
         // Claude Code names the model it ran in its context snapshot.
         const model = readContextModel(data);
-        if (reportModel(turn, model)) this.lastModel = model;
+        if (reportModel(turn, model, event.createdAt)) this.lastModel = model;
         return;
       }
     }
@@ -496,6 +498,7 @@ export class TraceBuilder {
       permissionMode: null,
       initiator: null,
       source: null,
+      reports: [],
       fallback: null,
       rateLimit: null,
       context: null,

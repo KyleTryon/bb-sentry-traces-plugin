@@ -40,6 +40,8 @@ export interface Setup {
   system?: () => unknown;
   /** Reading Workflows metadata fails, as with Workflows removed. */
   metadataFails?: boolean;
+  /** What `bb.sdk.providers.models` answers; by default it fails, as on a bb without it. */
+  models?: (args: { providerId?: string; preferCached?: boolean; environmentId?: string; hostId?: string }) => unknown;
 }
 
 const disposers: Array<() => Promise<void>> = [];
@@ -94,6 +96,12 @@ export async function setup(options: Setup = {}) {
         },
       },
       plugins: { callRpc: rpc },
+      providers: {
+        models: vi.fn(async (args: Record<string, unknown> = {}) => {
+          if (!options.models) throw new Error("not supported");
+          return options.models(args);
+        }),
+      },
       system: {
         version: vi.fn(async () => {
           if (!options.system) throw new Error("not supported");

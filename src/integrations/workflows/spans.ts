@@ -4,7 +4,8 @@
  */
 import { span as otlpSpan, type AttributeValue, type OtlpSpan } from "../../core/otlp.js";
 import { scrub } from "../../core/scrub/cut.js";
-import { identifier, modelName, plainId } from "../../core/text.js";
+import { checkModel, type ModelPolicy, NAME_CHECK } from "../../core/model.js";
+import { identifier, plainId } from "../../core/text.js";
 import { MAX_ERROR } from "../../core/trace/types.js";
 import { providerAgent } from "../providers/schema.js";
 import {
@@ -62,6 +63,8 @@ export function workflowSpans(
   placement: WorkflowPlacement,
   captureContent: boolean,
   now: number,
+  /** What vouches for a call's model, by the call's provider: bb's catalog and the `modelIds` setting. */
+  models: (provider: string | null) => ModelPolicy = () => NAME_CHECK,
 ): OtlpSpan[] {
   const { traceId } = placement;
   const rootId = workflowRootSpanId(run.id);
@@ -104,6 +107,7 @@ export function workflowSpans(
     const callFailed = call.status === "failed";
     const claim = call.childThreadId ? placement.agents?.get(call.childThreadId) : undefined;
     const agent = providerAgent(claim, captureContent);
+    const model = checkModel(call.model, models(call.provider ?? null));
     return otlpSpan({
       traceId,
       spanId: workflowCallSpanId(run.id, call.id),
@@ -127,7 +131,9 @@ export function workflowSpans(
         "bb.agent.id": agent.id,
         "bb.agent.name": agent.name,
         "bb.provider.id": plainId(call.provider),
-        "gen_ai.request.model": modelName(call.model),
+        "gen_ai.request.model": model === "withheld" ? undefined : model?.id,
+        // A model was named but nothing vouched for it: only this is sent, never the name.
+        "bb.model.withheld": model === "withheld" ? true : undefined,
         "gen_ai.request.reasoning.level": plainId(call.reasoningLevel),
         "error.type": callFailed ? "workflow_call_failed" : undefined,
       },

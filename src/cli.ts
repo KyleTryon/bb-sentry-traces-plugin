@@ -88,6 +88,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
             const queues = await deps.exporter.queueSizes();
             const providers = await deps.exporter.providerStatus();
             const organization = parseOrganization(await deps.organization());
+            const catalog = deps.exporter.modelCatalog();
             const report = {
               version: VERSION,
               enabled: settings.enabled,
@@ -105,6 +106,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               openTraces: queues.openTraces,
               openWorkflows: queues.openWorkflows,
               providers,
+              modelCatalog: catalog,
             };
             if (input.options.json) return { exitCode: 0, stdout: JSON.stringify(report) };
             const at = now();
@@ -122,6 +124,15 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               `Sent: ${stats.turnsSent} turns, ${stats.spansSent} spans, ${stats.workflowsSent} workflow runs, ${stats.tracesSent} provider traces`,
               `  last success: ${ago(stats.lastSuccessAt, at)}`,
               `  spans dropped: ${stats.spansDropped}`,
+              // A count only: the names withheld are never shown here.
+              `Models withheld: ${stats.modelsWithheld} turns (not listed by bb, the modelIds setting, or read as a model id)`,
+              `  model catalog: ${
+                catalog.state === "ok"
+                  ? "ok"
+                  : catalog.state === "unread"
+                    ? "not read yet"
+                    : `unavailable for ${catalog.unavailable.join(", ")}, using the name check`
+              }`,
               `  failures: ${stats.failures}${stats.lastError ? ` (last ${ago(stats.lastFailureAt, at)}: ${stats.lastError})` : ""}`,
               `  waiting to retry: ${queues.retries} threads`,
               `  workflow runs in progress: ${queues.openWorkflows}`,
@@ -309,6 +320,8 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
                           "What was sent has each turn's own usage, known only when it is sent.",
                       ]
                     : []),
+                  // Shown here only: this output stays on this machine.
+                  ...preview.withheld.map((model) => `Model withheld (not sent): ${model}`),
                   ...(preview.incomplete
                     ? ["The thread has more events than this reads: its newest turns may be missing."]
                     : []),

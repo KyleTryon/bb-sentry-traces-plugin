@@ -9,7 +9,8 @@ import { scrub, scrubLine } from "../../core/scrub/cut.js";
 import { scrubSecrets } from "../../core/scrub/secrets.js";
 import { rescrubText, scrubText } from "../../core/scrub/value.js";
 import { MAX_TIME_MS, type AttributeValue } from "../../core/otlp.js";
-import { head, identifier, modelName, plainId } from "../../core/text.js";
+import { checkModel, type ModelPolicy, NAME_CHECK, safeModel } from "../../core/model.js";
+import { head, identifier, plainId } from "../../core/text.js";
 import { ROOT_KEY, type TraceContext } from "./types.js";
 
 const MAX_SPANS = 2_000;
@@ -149,6 +150,7 @@ const CALL_KEY =
   /^gen_ai\.(?:usage\.|cost\.|operation\.name$|request\.model$|response\.model$|request\.reasoning\.level$)/i;
 const ATTRIBUTE_KEY = /^[A-Za-z][\w.-]{0,99}$/;
 const MODEL_KEY = /^gen_ai\.(?:request|response)\.model$/i;
+const RESPONSE_MODEL_KEY = /^gen_ai\.response\.model$/i;
 const REASONING_KEY = /^gen_ai\.request\.reasoning\.level$/i;
 type AttributeMap = Record<string, unknown> | null | undefined;
 
@@ -156,15 +158,40 @@ function validKey(name: string): boolean {
   return ATTRIBUTE_KEY.test(name) && !RESERVED_KEY.test(name);
 }
 
-function keepAttributes(values: AttributeMap, captureContent: boolean, shared: boolean): Record<string, AttributeValue> {
+/**
+ * A model attribute as kept: as written while stored (`models` null), so the
+ * `modelIds` setting at export can still vouch for it; at export, the
+ * requested id or the pricing name, or nothing when withheld.
+ */
+function keptModel(name: string, value: unknown, models: ModelPolicy | null): string | { withheld: true } | null {
+  if (typeof value !== "string") return null;
+  // Stored in place of a model that can never pass, which the export then withholds.
+  if (models === null) return safeModel(value) ? value.trim() : "(withheld model)";
+  const verdict = checkModel(value, models);
+  if (verdict === "withheld") return { withheld: true };
+  if (verdict === null) return null;
+  return RESPONSE_MODEL_KEY.test(name) ? verdict.price : verdict.id;
+}
+
+function keepAttributes(
+  values: AttributeMap,
+  captureContent: boolean,
+  shared: boolean,
+  models: ModelPolicy | null = NAME_CHECK,
+): Record<string, AttributeValue> {
   const kept: Record<string, AttributeValue> = {};
   let count = 0;
   for (const [name, value] of Object.entries(values ?? {})) {
     if (count >= MAX_ATTRIBUTES) break;
     if (!validKey(name) || CONTENT_KEY.test(name) || (shared && CALL_KEY.test(name))) continue;
-    const dimension = MODEL_KEY.test(name) ? modelName : REASONING_KEY.test(name) ? plainId : null;
-    if (dimension) {
-      const id = typeof value === "string" ? dimension(value) : null;
+    if (MODEL_KEY.test(name)) {
+      const model = keptModel(name, value, models);
+      // Only that one was named and withheld, never the name: see core/model.ts.
+      if (model === null) continue;
+      if (typeof model === "string") kept[name] = model;
+      else kept["bb.model.withheld"] = true;
+    } else if (REASONING_KEY.test(name)) {
+      const id = typeof value === "string" ? plainId(value) : null;
       if (id === null || scrubSecrets(id) !== id) continue;
       kept[name] = id;
     } else if (typeof value === "string") {
@@ -187,8 +214,9 @@ function keepAttributes(values: AttributeMap, captureContent: boolean, shared: b
 export function sanitizeAttributes(
   values: AttributeMap,
   captureContent = false,
+  models: ModelPolicy = NAME_CHECK,
 ): Record<string, AttributeValue> {
-  return keepAttributes(values, captureContent, false);
+  return keepAttributes(values, captureContent, false, models);
 }
 
 /**
@@ -265,7 +293,7 @@ export function storedTrace(trace: ProviderTrace, captureContent: boolean): Prov
       errorType: span.errorType ?? null,
       errorMessage: captureContent && span.errorMessage ? scrub(span.errorMessage, MAX_ERROR_CHARS) : null,
       kind: span.kind ?? null,
-      attributes: sanitizeAttributes(span.attributes, true),
+      attributes: keepAttributes(span.attributes, true, false, null),
       content: captureContent ? sanitizeContent(span.content) : null,
       workflowRunId: span.workflowRunId ?? null,
       workflowName: span.workflowName ?? null,

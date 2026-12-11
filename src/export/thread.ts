@@ -4,6 +4,7 @@
  */
 
 import type { OtlpSpan, ResourceInfo } from "../core/otlp.js";
+import { type CatalogEntry, checkModel, type ModelPolicy } from "../core/model.js";
 import { errorMessage } from "../core/text.js";
 import type { Turn } from "../core/trace/types.js";
 import { costDelta, isEmptyUsage, type RawUsage, toSentryUsage, usageDelta, usageReported, type UsageReported } from "../core/usage.js";
@@ -20,13 +21,14 @@ import {
 } from "./constants.js";
 import { turnLinks, workflowRequest } from "./links.js";
 import { placeNow, placeThread, type PlacedWorkflow } from "./location.js";
+import { modelPolicy, savedCatalog, vouchedBy } from "./models.js";
 import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
 import { clearRetry, scheduleCheck, scheduleRetry, throttled } from "./retries.js";
 import { noteTrace, prepareWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
 import { type TurnLinks, type TurnPlace, type TurnUsage, turnSpans } from "./spans.js";
 import { fromBeforeGap, kv, readThreadState, recordFailure, recordSuccess, saveThreadProgress, threadSendingSince } from "./store.js";
-import type { ExportContext, ExportOutcome, Folded, ThreadState } from "./types.js";
+import type { ExportContext, ExportOutcome, Folded, PartialTurn, ThreadState } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import type { TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
@@ -38,6 +40,22 @@ const NO_TURNS: ReadonlySet<number> = new Set();
 /** A subagent of the turn whose agent is still working in the background. */
 function hasRunningAgent(turn: Turn): boolean {
   return turn.spans.some((span) => span.kind === "subagent" && span.end === null);
+}
+
+/** The model strings of `turns`, as recorded, and of the provider trace they belong to. */
+function modelStrings(turns: readonly Turn[], trace: TraceContext | null): Array<string | null> {
+  return [...turns.flatMap((turn) => [turn.model, ...turn.reports.map((report) => report.model), turn.fallback?.model ?? null]), trace?.model ?? null];
+}
+
+/** What vouches for the models of the thread's turns: bb's catalog for its provider, and the setting. */
+async function threadModels(ctx: ExportContext, thread: ThreadInfo, turns: readonly Turn[], trace: TraceContext | null) {
+  const { modelIds } = await ctx.settings();
+  return modelPolicy(ctx.models, thread, modelStrings(turns, trace), modelIds);
+}
+
+/** Whether a turn's spans went without the model it named. */
+function modelWithheld(spans: readonly OtlpSpan[]): boolean {
+  return spans[0]?.attributes.some((attribute) => attribute.key === "bb.model.withheld") ?? false;
 }
 
 /**
@@ -62,6 +80,8 @@ export async function previewThread(
   usageIsTotal: boolean;
   /** The thread has more events than a preview reads: its newest turns may be missing. */
   incomplete: boolean;
+  /** Model strings not sent, as recorded. Only for showing on this machine: never send them. */
+  withheld: string[];
 }> {
   const { turns, whole } = await foldAll(ctx, thread.id, options.captureContent);
   const eligible = options.includeRunning ? turns : turns.filter((turn) => turn.end !== null);
@@ -95,6 +115,10 @@ export async function previewThread(
   // A preview shows what is known now: it does not wait for a spawned thread to start.
   const { byTurn: links, places } = await turnLinks(ctx, thread, picked, placement);
   const now = ctx.now();
+  const models = await threadModels(ctx, thread, picked, trace);
+  const withheld = [...new Set(modelStrings(picked, trace))].filter(
+    (model): model is string => checkModel(model, models) === "withheld",
+  );
   const spans = picked.flatMap((turn) =>
     turnSpans(turn, {
       thread,
@@ -106,6 +130,7 @@ export async function previewThread(
       usageReported: usageReported(total, cost),
       links,
       places,
+      models,
     }),
   );
   return {
@@ -115,6 +140,7 @@ export async function previewThread(
     workflow,
     usageIsTotal: usage.size > 0 && picked.length > 1,
     incomplete: !whole,
+    withheld,
   };
 }
 
@@ -324,9 +350,10 @@ interface Plan {
   trace: TraceContext | null;
   usage: ReadonlyMap<string, TurnUsage>;
   usageReported: UsageReported;
-  partial: { turnId: string; spanIds: string[] } | null;
+  partial: PartialTurn | null;
   links: ReadonlyMap<string, TurnLinks>;
   places: ReadonlyMap<string, TurnPlace>;
+  models: ModelPolicy;
   baseline: number;
   now: number;
 }
@@ -335,7 +362,7 @@ interface Plan {
 interface Sending {
   done: Set<number>;
   lastDone: number;
-  cut: { turnId: string; spanIds: string[] } | null;
+  cut: PartialTurn | null;
   failure: SendResult | null;
   refused: SendResult | null;
   /** Sending was turned off, moved to another DSN or the plugin unloaded part way. */
@@ -343,6 +370,8 @@ interface Sending {
   usageSent: boolean;
   turnsSent: number;
   spansSent: number;
+  /** Turns sent whose model was withheld. */
+  modelsWithheld: number;
   traceIds: Set<string>;
 }
 
@@ -362,13 +391,14 @@ async function sendTurns(
   const { thread, due, waits, workflow, trace, usage, partial, baseline, now } = plan;
   let lastDone = baseline;
   const done = new Set<number>();
-  let cut: { turnId: string; spanIds: string[] } | null = null;
+  let cut: PartialTurn | null = null;
   let failure: SendResult | null = null;
   let refused: SendResult | null = null;
   let stopped = false;
   let usageSent = false;
   let turnsSent = 0;
   let spansSent = 0;
+  let modelsWithheld = 0;
   const traceIds = new Set<string>();
   for (const [index, turn] of due.entries()) {
     if (waits(turn)) {
@@ -380,6 +410,19 @@ async function sendTurns(
       stopped = true;
       break;
     }
+    // The models bb's catalog vouches for in this turn. A retry of a turn
+    // sent part way falls back on those it vouched for then.
+    const earlier = vouchedBy(partial?.turnId === turn.id ? partial.catalog : undefined);
+    const vouched = new Map<string, CatalogEntry>();
+    const lookup = plan.models.catalog;
+    const models: ModelPolicy = {
+      ...plan.models,
+      catalog: (id) => {
+        const entry = lookup?.(id) ?? earlier(id);
+        if (entry) vouched.set(id, entry);
+        return entry;
+      },
+    };
     let all: OtlpSpan[];
     try {
       all = turnSpans(turn, {
@@ -392,6 +435,7 @@ async function sendTurns(
         usageReported: plan.usageReported,
         links: plan.links,
         places: plan.places,
+        models,
       });
     } catch (cause) {
       // The same turn would fail the same way every time: give it up so the turns after it still go.
@@ -415,6 +459,7 @@ async function sendTurns(
     if (result.ok || result.payloadRejected || checkpointFull) {
       if (result.ok) {
         turnsSent++;
+        if (modelWithheld(all)) modelsWithheld++;
         if (usage.has(turn.id)) usageSent = true;
       } else {
         // Give up the rest of this turn if it cannot be retried safely.
@@ -445,10 +490,11 @@ async function sendTurns(
     cut = {
       turnId: turn.id,
       spanIds: [...(already ?? []), ...accepted.map((span) => span.spanId)],
+      ...(vouched.size > 0 ? { catalog: savedCatalog(vouched) } : {}),
     };
     break;
   }
-  return { done, lastDone, cut, failure, refused, stopped, usageSent, turnsSent, spansSent, traceIds };
+  return { done, lastDone, cut, failure, refused, stopped, usageSent, turnsSent, spansSent, modelsWithheld, traceIds };
 }
 
 /** The usage one export sends, and the thread's totals it was worked out from. */
@@ -630,10 +676,11 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     partial: state?.partial ?? null,
     links: links.byTurn,
     places: links.places,
+    models: await threadModels(ctx, thread, pending, trace),
     baseline,
     now,
   }, (progress) => saveThreadProgress(ctx, key, progressOf(progress, waitingFor(progress))));
-  const { lastDone, failure, refused, stopped, turnsSent, spansSent, traceIds } = sending;
+  const { lastDone, failure, refused, stopped, turnsSent, spansSent, modelsWithheld, traceIds } = sending;
 
   const waiting = waitingFor(sending);
   const point = resumePoint(ctx, folded, state, lastDone, new Set(waiting));
@@ -642,7 +689,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     await saveThreadProgress(ctx, key, final);
   } finally {
     if (spansSent > 0) {
-      await recordSuccess(ctx, { turns: turnsSent, spans: spansSent });
+      await recordSuccess(ctx, { turns: turnsSent, spans: spansSent, modelsWithheld });
       // Turns that started after the trace ended are the thread's own.
       const inTrace = pending.some((turn) => contextForTurn(turn, trace) !== null);
       if (trace && inTrace) await noteTrace(ctx, trace);

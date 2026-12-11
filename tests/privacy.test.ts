@@ -3,13 +3,14 @@
  * attributes, error text and free-text names, the scrubber's coverage and
  * speed, and the shape of what is sent (times, strings, redirects).
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { envelope, nanos, span as otlpSpan, attributes } from "../src/core/otlp.js";
 import { recap, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
-import { errorCode, identifier, modelId, modelName, oneLine, toolName } from "../src/core/text.js";
+import { checkModel, modelName, pricingName } from "../src/core/model.js";
+import { errorCode, identifier, oneLine, toolName } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { programTable } from "../src/core/trace/programs.js";
 import type { Turn } from "../src/core/trace/types.js";
@@ -23,6 +24,7 @@ import { workflowSpans } from "../src/integrations/workflows/spans.js";
 import { parseDsn, sendSpans } from "../src/sentry.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr, DSN, History, SECRETS } from "./helpers.js";
+import { disposeHosts, setup } from "./host.js";
 import type { OtlpSpan } from "../src/core/otlp.js";
 
 const THREAD: ThreadInfo = {
@@ -832,6 +834,16 @@ describe("model names", () => {
     "accounts/acme/models/llama.gguf",
     "accounts/acme/models/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
     "models/llama.gguf/x",
+    // Free words under a slash, and namespaces nobody lists: bb's catalog or the modelIds setting must vouch.
+    "Desktop/PATH-TEXT",
+    "notes/PATH-TEXT",
+    "bob/PATH-TEXT",
+    "openrouter/bob/PATH-TEXT",
+    "sample-gateway/synthetic-model-2",
+    "another_gateway/openai/gpt-5",
+    "another_gateway/accounts/example/models/model-2",
+    "db.acme.internal:5432",
+    "PATH-TEXT.pdf",
   ];
 
   it("sends a model id as it is, with a vendor or a tag", () => {
@@ -844,11 +856,11 @@ describe("model names", () => {
       "openrouter/anthropic/claude-opus-5-5",
       "gpt-5.5",
     ]) {
-      expect(modelId(id), id).toBe(id);
+      expect(modelName(id), id).toBe(id);
       expect(modelName(`${id}[1m]`), id).toBe(id);
     }
-    expect(modelId("claude-opus-5-5[1m]")).toBe("claude-opus-5-5[1m]");
-    for (const text of [...NOT_MODELS, "", "x".repeat(101)]) expect(modelId(text), text).toBeNull();
+    expect(checkModel("")).toBeNull();
+    for (const text of [...NOT_MODELS, "x".repeat(129)]) expect(checkModel(text), text).toBe("withheld");
   });
 
   it.each([
@@ -857,29 +869,30 @@ describe("model names", () => {
     "groq/openai/gpt-oss-120b",
     "vercel/openai/gpt-5",
     "vercel/google/gemini-2.5-pro",
-    "gateway/cohere/command-r-plus",
+    "cohere/command-r-plus",
     "groq/meta-llama/llama-4-scout-17b-16e-instruct",
     "groq/moonshotai/kimi-k2-instruct",
     "lmstudio/openai/gpt-oss-20b",
     "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
     "fireworks_ai/accounts/fireworks/models/llama-v3p3-70b-instruct",
     "vercel/anthropic/claude-sonnet-4",
-    "sample-gateway/synthetic-model-2",
-    "another_gateway/openai/gpt-5",
-    "another_gateway/accounts/example/models/model-2",
+    "openrouter/openai/gpt-5",
+    "fireworks/accounts/example/models/model-2",
     "openrouter/~anthropic/claude-opus-latest",
     "openrouter/~anthropic/claude-opus-latest:thinking",
     "lmstudio/qwen/qwen3-coder-30b",
   ])(
     "exports the full provider model id %s with content off", (model) => {
-      expect(modelId(model)).toBe(model);
+      expect(modelName(model)).toBe(model);
       expect(modelName(`${model}[1m]`)).toBe(model);
       const history = new History();
       history.turn({ model });
       const spans = spansFor(oneTurn(history, false), false);
       const chat = spans.find((span) => span.name === `chat ${model}`)!;
       expect(attr(chat, "gen_ai.request.model")).toBe(model);
-      expect(attr(chat, "gen_ai.response.model")).toBe(model);
+      // Priced by its bare name.
+      expect(attr(chat, "gen_ai.response.model")).toBe(pricingName(model));
+      expect(attr(chat, "bb.model.withheld")).toBeUndefined();
     },
   );
 
@@ -915,6 +928,10 @@ describe("model names", () => {
       expect(wire(spans), model).not.toContain(model);
       expect(spans.every((span) => attr(span, "gen_ai.request.model") === undefined)).toBe(true);
       expect(spans.filter((span) => span.name.startsWith("chat")).map((span) => span.name)).toContain("chat unknown");
+      // Only that one was withheld, as a fixed flag.
+      for (const span of spans.filter((span) => span.name.startsWith("chat") || span.name.startsWith("invoke_agent"))) {
+        expect(attr(span, "bb.model.withheld")).toBe(true);
+      }
     }
   });
 
@@ -956,7 +973,8 @@ describe("model names", () => {
       const builder = new TraceBuilder({ content: false, model: saved });
       builder.apply(history.events);
       const turn = builder.snapshot(history.now)[0]!;
-      expect(turn.model).toBe(saved === vertex ? vertex : null);
+      // Kept as recorded; the export decides.
+      expect(turn.model).toBe(saved);
       const spans = spansFor(turn, false, context({ model: vertex }));
       expect(attr(spans[0]!, "gen_ai.request.model")).toBe(vertex);
       expect(wire(spans)).not.toContain(SECRETS.path);
@@ -1971,5 +1989,125 @@ describe("parent threads and links", () => {
       },
     ]);
     for (const secret of Object.values(SECRETS)) expect(wire(spans)).not.toContain(secret);
+  });
+});
+
+describe("withheld models", () => {
+  afterEach(disposeHosts);
+  const listed = (ids: string[]) => () => ({
+    modelLoadError: null,
+    models: ids.map((id) => ({ id, model: id, displayName: id })),
+    providers: [{ id: "claude-code", capabilities: { modelCatalogScope: "host" } }],
+  });
+  const PATHS = [SECRETS.path, "Users/me/PATH-TEXT", "PATH-TEXT.gguf", "db.PATH-TEXT.internal", "notes/PATH TEXT"];
+
+  it.each([false, true])("refuses a path-shaped model even when bb's catalog lists it (content %s)", async (content) => {
+    for (const model of PATHS) {
+      const { history, emit, spans } = await setup({ models: listed(PATHS), settings: { captureContent: content } });
+      history.turn({ model });
+      await emit("thread.idle");
+      const all = spans();
+      // With content on the prompt and tool calls carry text of their own; the model is in none of the names.
+      if (!content) expect(JSON.stringify(all), model).not.toContain("PATH");
+      for (const span of all) expect(span.name).not.toContain("PATH");
+      for (const span of all.filter((span) => /^(chat|invoke_agent)/.test(span.name))) {
+        expect(attr(span, "gen_ai.request.model")).toBeUndefined();
+        expect(attr(span, "gen_ai.response.model")).toBeUndefined();
+        // Only the fixed flag: never the name, part of it or a hash.
+        expect(attr(span, "bb.model.withheld")).toBe(true);
+      }
+      await disposeHosts();
+    }
+  });
+
+  it("refuses a modelIds entry that fails the basic checks, so it can never vouch for one", async () => {
+    const { harness } = await setup();
+    for (const entry of [SECRETS.path, "Users/me/*", "x.gguf", "a=b.pdf"]) {
+      await expect(harness.behavior.setSettings({ modelIds: entry }), entry).rejects.toThrow(/Not a model id/);
+    }
+  });
+
+  it("never shows a withheld model in status, and names it only in the local export summary", async () => {
+    const withheld = "notes/PATH-TEXT-plan";
+    const { history, emit, spans, harness } = await setup();
+    history.turn({ model: withheld });
+    await emit("thread.idle");
+    expect(JSON.stringify(spans())).not.toContain("PATH-TEXT");
+    const status = await harness.behavior.runCli(["status"]);
+    const json = await harness.behavior.runCli(["status", "--json"]);
+    for (const output of [status.stdout, json.stdout]) expect(output).not.toContain("PATH-TEXT");
+    expect(status.stdout).toContain("Models withheld: 1 turns");
+    expect((JSON.parse(json.stdout) as { stats: { modelsWithheld: number } }).stats.modelsWithheld).toBe(1);
+    // This output stays on the machine, so it says which model, to add to customModels or modelIds.
+    const summary = await harness.behavior.runCli(["export", "--summary"], { threadId: "thr_one" });
+    expect(summary.stdout).toContain(`Model withheld (not sent): ${withheld}`);
+    expect(summary.stdout).toContain("chat unknown");
+  });
+
+  it("withholds a trace provider's model that nothing vouches for, unless modelIds names it", () => {
+    const trace = traceSchema.parse({
+      key: "run_42",
+      ended: true,
+      spans: [{
+        key: "step",
+        name: "example.step",
+        start: 2,
+        end: 3,
+        attributes: { "gen_ai.request.model": "example/decider-1", "gen_ai.response.model": "example/decider-1" },
+      }],
+    });
+    const withheld = providerSpans(context({ traceKey: "run_42" }), trace, false);
+    expect(wire(withheld)).not.toContain("decider");
+    const step = withheld.find((span) => span.name === "example.step")!;
+    expect(attr(step, "bb.model.withheld")).toBe(true);
+    const allowed = providerSpans(context({ traceKey: "run_42" }), trace, false, {
+      models: { allowed: [{ pattern: "example/*", price: null }] },
+    }).find((span) => span.name === "example.step")!;
+    expect(attr(allowed, "gen_ai.request.model")).toBe("example/decider-1");
+    expect(attr(allowed, "gen_ai.response.model")).toBe("decider-1");
+    expect(attr(allowed, "bb.model.withheld")).toBeUndefined();
+  });
+
+  it("keeps a trace provider's model as it may be sent, never a path, while the trace is stored", () => {
+    const kept = sanitizeAttributes({ "gen_ai.request.model": SECRETS.path, "gen_ai.response.model": "gpt-5" });
+    expect(JSON.stringify(kept)).not.toContain("TEXT");
+    expect(kept).toEqual({ "bb.model.withheld": true, "gen_ai.response.model": "gpt-5" });
+  });
+
+  it("withholds a workflow call's model that nothing vouches for", () => {
+    const call = {
+      id: "call_1",
+      index: 0,
+      status: "completed",
+      provider: "codex",
+      model: "notes/PATH-TEXT",
+      createdAt: 1_800_000_010_000,
+      startedAt: 1_800_000_011_000,
+      finishedAt: 1_800_000_020_000,
+    };
+    const run = {
+      id: "run_1",
+      name: "review",
+      status: "completed",
+      phases: [{ calls: [call] }],
+      unphasedCalls: [],
+      createdAt: 1_800_000_009_000,
+      startedAt: 1_800_000_010_000,
+      finishedAt: 1_800_000_030_000,
+    };
+    const placement = { traceId: "a".repeat(32), parentSpanId: null, attributes: {}, pipeline: true };
+    const spans = workflowSpans(run, "thr_one", placement, false, 1_800_000_040_000);
+    expect(wire(spans)).not.toContain("PATH-TEXT");
+    const sent = spans.find((span) => span.name.startsWith("workflow.call"))!;
+    expect(attr(sent, "gen_ai.request.model")).toBeUndefined();
+    expect(attr(sent, "bb.model.withheld")).toBe(true);
+    // bb's catalog for the call's provider can vouch for a name the name check refuses, never for a path.
+    const proxied = { ...run, phases: [{ calls: [{ ...call, model: "myproxy/coder-2" }] }] };
+    const vouched = (model: unknown) =>
+      workflowSpans(model as never, "thr_one", placement, false, 1_800_000_040_000, () => ({
+        catalog: () => ({ route: null, alias: false }),
+      })).find((span) => span.name.startsWith("workflow.call"))!;
+    expect(attr(vouched(proxied), "gen_ai.request.model")).toBe("myproxy/coder-2");
+    expect(attr(vouched(run), "bb.model.withheld")).toBe(true);
   });
 });

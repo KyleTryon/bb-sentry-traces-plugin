@@ -14,6 +14,7 @@ import { queue } from "../core/queue.js";
 import { errorMessage } from "../core/text.js";
 import { ProviderStore } from "../integrations/providers/store.js";
 import { HostInfoReader } from "./host-info.js";
+import { type CatalogStatus, ModelCatalog } from "./models.js";
 import { WorkflowsClient } from "../integrations/workflows/client.js";
 import {
   DISPOSE_WAIT_MS,
@@ -86,6 +87,7 @@ export class Exporter {
       providers: this.providers,
       workflows: this.workflows,
       host: new HostInfoReader(deps.bb, now),
+      models: new ModelCatalog(deps.bb, now),
       locks: new Map(),
       migrated: false,
       disposed: false,
@@ -399,6 +401,11 @@ export class Exporter {
         lastReportAt: record.lastReportAt,
       }))
       .sort((a, b) => a.provider.localeCompare(b.provider));
+  }
+
+  /** Whether bb's model catalog could be read, as of the latest exports. */
+  modelCatalog(): CatalogStatus {
+    return this.ctx.models.status();
   }
 
   recordSuccess(sent: { turns: number; spans: number; traces?: number; workflows?: number }): Promise<void> {
