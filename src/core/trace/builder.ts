@@ -63,6 +63,7 @@ import {
 } from "./types.js";
 import { exitOneIsAnswer, programTable, type ProgramTable } from "./programs.js";
 import { unwrapCommand } from "./shell.js";
+import { promptOrigin } from "./cause.js";
 import { scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
 import { modelId, record, text, type Json } from "../text.js";
@@ -142,12 +143,6 @@ function errorTypeFor(status: Status, earlier: Span["errorType"]): Span["errorTy
   return earlier === "tool_error" ? null : earlier;
 }
 
-// Anyone can type this line, so only what reads as a thread id is taken for the sender.
-const THREAD_MESSAGE_PREFIX = /^\s*\[bb message from thread:(thr_[A-Za-z0-9]{1,40})\]\s*/;
-// bb's own notices, such as a spawned thread finishing, arrive as prompts too.
-const SYSTEM_MESSAGE_PREFIX = /^\s*\[bb system\]\s*/;
-/** The sender of a prompt that bb itself sent. */
-const BB_SENDER = "bb";
 
 /**
  * Folds thread events into turns. Events at or below the last folded `seq`
@@ -308,21 +303,18 @@ export class TraceBuilder {
         if (!requestId) return;
         const input = Array.isArray(data['input']) ? data['input'] : [];
         const parts = input.map((part) => text(record(part)['text'])).filter(Boolean);
-        // bb prefixes messages from other threads and its own notices.
-        const first = parts[0] ?? "";
-        const prefix = THREAD_MESSAGE_PREFIX.exec(first);
-        const system = prefix ? null : SYSTEM_MESSAGE_PREFIX.exec(first);
+        const origin = promptOrigin(data);
         const execution = record(data['execution']);
         this.requests.set(requestId, {
           input: this.content ? scrub(parts.join("\n\n"), MAX_INPUT) : null,
-          sender: text(data['senderThreadId']) || prefix?.[1] || (system ? BB_SENDER : null),
+          sender: origin.sender,
           // Only a model id: a custom agent's model can be a path to a local file.
           model: modelId(text(execution['model'])),
           reasoningLevel: text(execution['reasoningLevel']) || null,
           serviceTier: text(execution['serviceTier']) || null,
           permissionMode: text(execution['permissionMode']) || null,
-          initiator: text(data['initiator']) || null,
-          source: text(data['source']) || null,
+          initiator: origin.initiator,
+          source: origin.source,
           seq: event.seq,
           at: event.createdAt,
           matched: false,

@@ -1376,6 +1376,12 @@ describe("bb sentry-traces", () => {
       "invoke_agent bb-sentry-traces-test-helper",
       "chat claude-sonnet-4-5",
       "invoke_agent bb-sentry-traces-test-child",
+      "chat claude-sonnet-4-5",
+      "invoke_agent bb-sentry-traces-test",
+      "chat claude-sonnet-4-5",
+      "execute_tool shell",
+      "chat claude-sonnet-4-5",
+      "invoke_agent bb-sentry-traces-test-linked",
     ]);
     expect(must(sent[0], "request").spans.every((span) => attr(span, "bb.synthetic") === true)).toBe(true);
   });
@@ -1654,33 +1660,189 @@ describe("links between threads", () => {
       `${thread} turn ${turn}`,
     );
 
+  /** Every span of a thread's turn. */
+  const turnOf = (spans: OtlpSpan[], thread: string, turn: string) =>
+    spans.filter((span) => attr(span, "bb.thread.id") === thread && attr(span, "bb.turn.id") === turn);
+  /** Every span with a parent has it in the same trace, among what was sent. */
+  const expectWhole = (spans: OtlpSpan[]) => {
+    for (const span of spans) {
+      if (!span.parentSpanId) continue;
+      const found = spans.some((other) => other.traceId === span.traceId && other.spanId === span.parentSpanId);
+      expect(found, `${span.name} has its parent in its trace`).toBe(true);
+    }
+  };
+
   it.each(["parent-first", "child-first"] as const)(
-    "links a spawn and a message both ways, the same whichever thread is sent first (%s)",
+    "puts a spawned turn and a messaged turn in the trace of the turn that sent them, under its call (%s)",
     async (order) => {
       const { spans, sent } = await sendBoth(order);
       const all = spans();
-      expect(linkOf(spanBy(all, THREAD, "turn-1-spawn"))).toEqual([
-        { traceId: traceOf(CHILD, "c-turn-1"), spanId: spanOf(CHILD, "c-turn-1", "turn"), type: { stringValue: "spawned_thread" }, flags: 0x101 },
-      ]);
-      expect(linkOf(turnSpan(all, CHILD, "c-turn-1"))).toEqual([
-        { traceId: traceOf(THREAD, "turn-1"), spanId: spanOf(THREAD, "turn-1", "turn-1-spawn"), type: { stringValue: "spawn_origin" }, flags: 0x101 },
-      ]);
-      expect(linkOf(spanBy(all, THREAD, "turn-2-tell"))).toEqual([
-        { traceId: traceOf(CHILD, "c-turn-2"), spanId: spanOf(CHILD, "c-turn-2", "turn"), type: { stringValue: "messaged_thread" }, flags: 0x101 },
-      ]);
-      expect(linkOf(turnSpan(all, CHILD, "c-turn-2"))).toEqual([
-        { traceId: traceOf(THREAD, "turn-2"), spanId: spanOf(THREAD, "turn-2", "turn-2-tell"), type: { stringValue: "message_origin" }, flags: 0x101 },
-      ]);
-      // Each link points at a span that was sent, in the trace it was sent in.
-      for (const span of all) {
-        for (const link of span.links ?? []) {
-          expect(all.some((other) => other.traceId === link.traceId && other.spanId === link.spanId)).toBe(true);
+      const spawned = turnSpan(all, CHILD, "c-turn-1");
+      expect(spawned.parentSpanId).toBe(spanOf(THREAD, "turn-1", "turn-1-spawn"));
+      const told = turnSpan(all, CHILD, "c-turn-2");
+      expect(told.parentSpanId).toBe(spanOf(THREAD, "turn-2", "turn-2-tell"));
+      for (const [turn, trace, cause] of [
+        ["c-turn-1", "turn-1", "spawn"],
+        ["c-turn-2", "turn-2", "message"],
+      ] as const) {
+        const own = turnOf(all, CHILD, turn);
+        expect(own.length).toBeGreaterThan(0);
+        for (const span of own) {
+          expect(span.traceId, span.name).toBe(traceOf(THREAD, trace));
+          expect(attr(span, "bb.turn.cause"), span.name).toBe(cause);
+          expect(attr(span, "bb.trace.root_thread_id"), span.name).toBe(THREAD);
+          // Each thread is still its own conversation.
+          expect(attr(span, "gen_ai.conversation.id"), span.name).toBe(CHILD);
         }
       }
+      // The parent's own turns are the roots, in the traces they always had.
+      for (const turn of ["turn-1", "turn-2"]) {
+        expect(turnSpan(all, THREAD, turn).parentSpanId).toBeUndefined();
+        for (const span of turnOf(all, THREAD, turn)) {
+          expect(span.traceId, span.name).toBe(traceOf(THREAD, turn));
+          expect(attr(span, "bb.turn.cause"), span.name).toBe("user");
+          expect(attr(span, "bb.trace.root_thread_id"), span.name).toBe(THREAD);
+        }
+      }
+      // Inside one trace the parent says it: no link says it again.
+      expect(all.filter((span) => span.links)).toEqual([]);
+      expectWhole(all);
+      expect(new Set(all.map((span) => span.traceId)).size).toBe(2);
       // Nothing of a prompt or command line, which the parent's commands and the child's prompts carry.
       expect(JSON.stringify(sent)).not.toContain(SECRETS.prompt);
     },
   );
+
+  const CHILD_2 = "thr_child2";
+  /**
+   * A parent whose first turn spawns a child, and which bb wakes when that
+   * child finishes, `after` ms later; the woken turn spawns a second child.
+   */
+  async function woken(order: "parent-first" | "child-first", after = 5_000) {
+    const parent = new History();
+    const child = new History();
+    const second = new History();
+    const rounds = family(parent, child);
+    rounds.spawned();
+    const records: Record<string, Record<string, unknown>> = {
+      [CHILD]: { parentThreadId: THREAD, createdAt: rounds.createdAt(), updatedAt: child.now },
+      [CHILD_2]: { parentThreadId: THREAD },
+    };
+    const host = await setup({ threads: records });
+    Object.assign(host.histories, { [THREAD]: parent, [CHILD]: child, [CHILD_2]: second });
+    await host.emit("thread.idle", THREAD);
+    await host.emit("thread.idle", CHILD);
+    parent.wait(Math.max(0, child.now - parent.now) + after);
+    parent.push("client/turn/requested", {
+      requestId: "req-w",
+      senderThreadId: null,
+      initiator: "system",
+      source: "tell",
+      systemMessageKind: "child-completed",
+      systemMessageSubject: { kind: "thread", threadId: CHILD, threadName: SECRETS.prompt },
+      input: [{ type: "text", text: `[bb system]\n\n${SECRETS.prompt}`, mentions: [] }],
+      execution: { model: "claude-fable-5-2" },
+    });
+    parent.wait(50).start("turn-w", "req-w");
+    const spawn = { type: "commandExecution", id: "w-spawn", command: "bb thread spawn --parent-self --prompt-file p.md" };
+    parent.push("item/started", { item: { ...spawn, status: "pending" } }, "turn-w");
+    const createdAt = parent.now + 100;
+    parent.wait(500);
+    parent.push("item/completed", { item: { ...spawn, status: "completed", exitCode: 0 } }, "turn-w");
+    parent.complete("turn-w");
+    second.wait(createdAt - second.now);
+    second.request("d-req-1").start("d-turn-1", "d-req-1");
+    second.complete("d-turn-1");
+    Object.assign(must(records[CHILD_2], "second child"), { createdAt, updatedAt: second.now });
+    host.clock.now = Math.max(host.clock.now, parent.now, second.now) + 1_000;
+    for (const id of order === "parent-first" ? [THREAD, CHILD_2] : [CHILD_2, THREAD]) await host.emit("thread.idle", id);
+    return host;
+  }
+
+  it.each(["parent-first", "child-first"] as const)(
+    "keeps a turn bb started, and the thread it spawns, in the trace of the request it follows (%s)",
+    async (order) => {
+      const host = await woken(order);
+      const all = host.spans();
+      const wake = turnSpan(all, THREAD, "turn-w");
+      expect(wake.parentSpanId).toBe(spanOf(THREAD, "turn-1", "turn"));
+      for (const span of turnOf(all, THREAD, "turn-w")) {
+        expect(span.traceId, span.name).toBe(traceOf(THREAD, "turn-1"));
+        expect(attr(span, "bb.turn.cause"), span.name).toBe("system");
+        expect(attr(span, "bb.trace.root_thread_id"), span.name).toBe(THREAD);
+      }
+      // The second child finds its trace through the turn bb started, whichever is sent first.
+      const later = turnSpan(all, CHILD_2, "d-turn-1");
+      expect(later.traceId).toBe(traceOf(THREAD, "turn-1"));
+      expect(later.parentSpanId).toBe(spanOf(THREAD, "turn-w", "w-spawn"));
+      expect(attr(later, "bb.turn.cause")).toBe("spawn");
+      expect(attr(later, "bb.trace.root_thread_id")).toBe(THREAD);
+      expect(new Set(all.map((span) => span.traceId))).toEqual(new Set([traceOf(THREAD, "turn-1")]));
+      expect(all.filter((span) => span.links)).toEqual([]);
+      expectWhole(all);
+      expect(JSON.stringify(host.sent)).not.toContain(SECRETS.prompt);
+    },
+  );
+
+  it("starts a new trace for a turn bb started more than a day after the request it follows", async () => {
+    const host = await woken("parent-first", 25 * 60 * 60_000);
+    const all = host.spans();
+    const wake = turnSpan(all, THREAD, "turn-w");
+    expect(wake.traceId).toBe(traceOf(THREAD, "turn-w"));
+    expect(wake.parentSpanId).toBeUndefined();
+    expect(attr(wake, "bb.turn.cause")).toBe("system");
+    // What it spawns goes with it.
+    const later = turnSpan(all, CHILD_2, "d-turn-1");
+    expect(later.traceId).toBe(traceOf(THREAD, "turn-w"));
+    expect(later.parentSpanId).toBe(spanOf(THREAD, "turn-w", "w-spawn"));
+    expectWhole(all);
+  });
+
+  it("holds a turn back while the thread that sent it cannot be read, so it is not left outside its trace", async () => {
+    const parent = new History();
+    const child = new History();
+    family(parent, child).spawned();
+    const host = await setup({ threads: { [CHILD]: { parentThreadId: THREAD } } });
+    Object.assign(host.histories, { [THREAD]: parent, [CHILD]: child });
+    await host.emit("thread.idle", THREAD);
+    const events = parent.events;
+    let broken = true;
+    Object.defineProperty(parent, "events", {
+      get: () => {
+        if (broken) throw new Error("bb is busy");
+        return events;
+      },
+    });
+    host.clock.now = child.now + 1_000;
+    await host.emit("thread.idle", CHILD);
+    const childSpans = () => host.spans().filter((span) => attr(span, "bb.thread.id") === CHILD);
+    expect(childSpans()).toHaveLength(0);
+    broken = false;
+    host.clock.now += 60_000;
+    await host.tick();
+    expect(turnSpan(childSpans(), CHILD, "c-turn-1").traceId).toBe(traceOf(THREAD, "turn-1"));
+  });
+
+  it("sends a turn as its own trace once the thread that sent it could not be read for 15 minutes", async () => {
+    const parent = new History();
+    const child = new History();
+    family(parent, child).spawned();
+    const host = await setup({ threads: { [CHILD]: { parentThreadId: THREAD } } });
+    Object.assign(host.histories, { [THREAD]: parent, [CHILD]: child });
+    Object.defineProperty(parent, "events", {
+      get: () => {
+        throw new Error("bb is busy");
+      },
+    });
+    host.clock.now = child.now + 1_000;
+    await host.emit("thread.idle", CHILD);
+    expect(host.spans()).toHaveLength(0);
+    host.clock.now = child.now + 15 * 60_000 + 5_000;
+    await host.tick();
+    const own = turnSpan(host.spans(), CHILD, "c-turn-1");
+    expect(own.traceId).toBe(traceOf(CHILD, "c-turn-1"));
+    expect(own.parentSpanId).toBeUndefined();
+  });
 
   it("puts the parent id on every span of a child's turn, its chat spans with cost too", async () => {
     const { spans } = await sendBoth("child-first");
@@ -1701,7 +1863,11 @@ describe("links between threads", () => {
     for (const span of child) {
       expect(span.links, span.name).toBeUndefined();
       expect(attr(span, "bb.thread.parent_id")).toBe(THREAD);
+      // Its sender is not sent, so there is no trace to join: each turn is its own.
+      expect(span.traceId, span.name).toBe(traceOf(CHILD, String(attr(span, "bb.turn.id"))));
+      expect(attr(span, "bb.trace.root_thread_id"), span.name).toBe(CHILD);
     }
+    expect(child.filter((span) => span.parentSpanId === undefined).map((span) => attr(span, "bb.turn.cause"))).toEqual(["spawn", "message"]);
   });
 
   /** A parent turn that spawns a child, sent before the child has started; and the child, to start later. */

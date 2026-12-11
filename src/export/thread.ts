@@ -24,7 +24,7 @@ import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint 
 import { clearRetry, scheduleCheck, scheduleRetry } from "./retries.js";
 import { noteTrace, noteWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
-import { type TurnLinks, type TurnUsage, turnSpans } from "./spans.js";
+import { type TurnLinks, type TurnPlace, type TurnUsage, turnSpans } from "./spans.js";
 import { fromBeforeGap, kv, recordFailure, recordSuccess, threadSendingSince } from "./store.js";
 import type { ExportContext, ExportOutcome, Folded, ThreadState } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
@@ -84,7 +84,7 @@ export async function previewThread(
   }
   const { workflow, trace } = await placeNow(ctx, thread);
   // A preview shows what is known now: it does not wait for a spawned thread to start.
-  const { byTurn: links } = await turnLinks(ctx, await ctx.settings(), thread, picked);
+  const { byTurn: links, places } = await turnLinks(ctx, await ctx.settings(), thread, picked);
   const now = ctx.now();
   const spans = picked.flatMap((turn) =>
     turnSpans(turn, {
@@ -96,6 +96,7 @@ export async function previewThread(
       usage,
       usageReported: usageReported(total, cost),
       links,
+      places,
     }),
   );
   return {
@@ -316,6 +317,7 @@ interface Plan {
   usageReported: UsageReported;
   partial: { turnId: string; spanIds: string[] } | null;
   links: ReadonlyMap<string, TurnLinks>;
+  places: ReadonlyMap<string, TurnPlace>;
   baseline: number;
   now: number;
 }
@@ -376,6 +378,7 @@ async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
         usage,
         usageReported: plan.usageReported,
         links: plan.links,
+        places: plan.places,
       });
     } catch (cause) {
       // The same turn would fail the same way every time: give it up so the turns after it still go.
@@ -567,6 +570,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     usageReported: usageReported(current, currentCost),
     partial: state?.partial ?? null,
     links: links.byTurn,
+    places: links.places,
     baseline,
     now,
   });

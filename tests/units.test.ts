@@ -757,7 +757,8 @@ describe("structured values", () => {
 });
 
 describe("syntheticSpans", () => {
-  const { spans } = syntheticSpans(1_800_000_000_000, "nonce");
+  const NOW = 1_800_000_000_000;
+  const { traceId, spans } = syntheticSpans(NOW, "nonce");
   const byKey = (key: string) => {
     const found = spans.find((s) => s.spanId === spanIdFor(`test/nonce/${key}`));
     if (!found) throw new Error(`missing synthetic span ${key}`);
@@ -766,12 +767,19 @@ describe("syntheticSpans", () => {
   const root = byKey("turn");
   const chat0 = byKey("chat:0");
   const chat1 = byKey("chat:1");
+  const tool = byKey("tool");
   const helper = byKey("helper");
+  const child = byKey("child");
+  const childChat = byKey("child/chat:0");
+  const wake = byKey("wake");
+  const wakeTool = byKey("wake/tool");
+  const linked = byKey("linked");
+  const hasUsage = (s: (typeof spans)[number]) => s.attributes.some((a) => a.key.startsWith("gen_ai.usage."));
 
   it("puts input messages on the first chat span and output messages with usage on the last", () => {
     expect(attr(chat0, "gen_ai.input.messages")).toBeTypeOf("string");
     expect(attr(chat0, "gen_ai.output.messages")).toBeUndefined();
-    expect(chat0.attributes.some((a) => a.key.startsWith("gen_ai.usage."))).toBe(false);
+    expect(hasUsage(chat0)).toBe(false);
 
     expect(attr(chat1, "gen_ai.output.messages")).toBeTypeOf("string");
     expect(attr(chat1, "gen_ai.usage.input_tokens")).toBe(1_200);
@@ -795,30 +803,107 @@ describe("syntheticSpans", () => {
     expect(attr(chat1, "gen_ai.response.model")).toBe("claude-sonnet-4-5");
 
     const nonAgent = spans.filter((s) => !s.name.startsWith("invoke_agent "));
-    expect(nonAgent).toHaveLength(4);
+    expect(nonAgent).toHaveLength(8);
     for (const s of nonAgent) {
       expect(attr(s, "bb.agent.role"), s.name).toBeUndefined();
     }
   });
 
-  it("links its shell call and the turn of the thread it spawned, each in a trace of its own", () => {
-    const tool = byKey("tool");
-    const child = byKey("child");
-    expect(child.traceId).not.toBe(root.traceId);
-    expect(tool.links).toEqual([
+  it("puts the turn a person started, the thread it spawned and the wake-up turn in one trace", () => {
+    expect(root.traceId).toBe(traceId);
+    expect(root.parentSpanId).toBeUndefined();
+    const inTrace = spans.filter((s) => s.traceId === traceId);
+    expect(inTrace).toHaveLength(spans.length - 1);
+    expect(inTrace.filter((s) => s.parentSpanId === undefined)).toEqual([root]);
+
+    // The spawned thread's turn hangs under the call that spawned it, as its own conversation.
+    expect(child.name).toBe("invoke_agent bb-sentry-traces-test-child");
+    expect(child.traceId).toBe(traceId);
+    expect(child.parentSpanId).toBe(tool.spanId);
+    expect(tool.parentSpanId).toBe(root.spanId);
+    expect(attr(child, "gen_ai.conversation.id")).toBe("bb-sentry-traces-test-nonce-child");
+    expect(childChat.parentSpanId).toBe(child.spanId);
+    expect(attr(childChat, "gen_ai.conversation.id")).toBe("bb-sentry-traces-test-nonce-child");
+
+    // The wake-up turn is the first thread's again, under the turn the person started.
+    expect(wake.name).toBe("invoke_agent bb-sentry-traces-test");
+    expect(wake.traceId).toBe(traceId);
+    expect(wake.parentSpanId).toBe(root.spanId);
+    expect(attr(wake, "gen_ai.conversation.id")).toBe(attr(root, "gen_ai.conversation.id"));
+    expect(byKey("wake/chat:0").parentSpanId).toBe(wake.spanId);
+    expect(wakeTool.parentSpanId).toBe(wake.spanId);
+    expect(byKey("wake/chat:1").parentSpanId).toBe(wake.spanId);
+  });
+
+  it("lets the spawned thread's turn outlive the root, and starts the wake-up turn after it", () => {
+    const at = (value: string) => BigInt(value);
+    expect(at(child.startTimeUnixNano)).toBeGreaterThan(at(tool.startTimeUnixNano));
+    expect(at(child.startTimeUnixNano)).toBeLessThan(at(tool.endTimeUnixNano));
+    expect(at(child.endTimeUnixNano)).toBeGreaterThan(at(root.endTimeUnixNano));
+    expect(at(wake.startTimeUnixNano)).toBeGreaterThan(at(child.endTimeUnixNano));
+
+    const now = BigInt(NOW) * 1_000_000n;
+    for (const s of spans) {
+      expect(at(s.startTimeUnixNano), s.name).toBeLessThanOrEqual(at(s.endTimeUnixNano));
+      expect(at(s.endTimeUnixNano), s.name).toBeLessThanOrEqual(now);
+    }
+  });
+
+  it("says why each turn is where it is, on every span of the turn", () => {
+    const causes = (turnKey: string) => {
+      const ids = new Set([spanIdFor(`test/nonce/${turnKey}`)]);
+      // Spans are listed parent first, so one pass finds a turn's whole subtree but not a nested turn's.
+      const own = spans.filter((s) => {
+        const isTurn = s.spanId === spanIdFor(`test/nonce/${turnKey}`);
+        const nested = attr(s, "bb.agent.role") === "turn" && !isTurn;
+        if (!isTurn && (nested || !s.parentSpanId || !ids.has(s.parentSpanId))) return false;
+        ids.add(s.spanId);
+        return true;
+      });
+      return own.map((s) => attr(s, "bb.turn.cause"));
+    };
+    expect(causes("turn")).toEqual(Array.from({ length: 6 }, () => "user"));
+    expect(causes("child")).toEqual(["spawn", "spawn"]);
+    expect(causes("wake")).toEqual(Array.from({ length: 4 }, () => "system"));
+    expect(attr(linked, "bb.turn.cause")).toBeUndefined();
+    for (const s of spans) {
+      expect(attr(s, "bb.trace.root_thread_id"), s.name).toBeUndefined();
+    }
+  });
+
+  it("counts usage once in each turn", () => {
+    const withUsage = spans.filter(hasUsage).map((s) => s.spanId);
+    expect(withUsage).toEqual([chat1.spanId, childChat.spanId, byKey("wake/chat:1").spanId]);
+  });
+
+  it("links only the call and the turn that are in different traces, both ways", () => {
+    expect(linked.traceId).not.toBe(traceId);
+    expect(linked.parentSpanId).toBeUndefined();
+    expect(wakeTool.links).toEqual([
       {
-        traceId: child.traceId,
-        spanId: child.spanId,
+        traceId: linked.traceId,
+        spanId: linked.spanId,
         attributes: [{ key: "sentry.link.type", value: { stringValue: "spawned_thread" } }],
         flags: 0x101,
       },
     ]);
-    expect(child.links?.[0]).toMatchObject({ traceId: tool.traceId, spanId: tool.spanId });
-    expect(attr(child, "gen_ai.conversation.id")).toBe("bb-sentry-traces-test-nonce-child");
+    expect(linked.links).toEqual([
+      {
+        traceId: wakeTool.traceId,
+        spanId: wakeTool.spanId,
+        attributes: [{ key: "sentry.link.type", value: { stringValue: "spawn_origin" } }],
+        flags: 0x101,
+      },
+    ]);
+    expect(attr(linked, "gen_ai.conversation.id")).toBe("bb-sentry-traces-test-nonce-linked");
+    const others = spans.filter((s) => s !== wakeTool && s !== linked);
+    for (const s of others) {
+      expect(s.links ?? [], s.name).toEqual([]);
+    }
   });
 
   it("marks every span as synthetic", () => {
-    expect(spans).toHaveLength(7);
+    expect(spans).toHaveLength(13);
     for (const s of spans) {
       expect(attr(s, "bb.synthetic"), s.name).toBe(true);
     }

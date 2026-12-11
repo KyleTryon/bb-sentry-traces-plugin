@@ -35,6 +35,8 @@ calls by any of these without joining spans.
 | `bb.turn.id`, `bb.turn.index` | The turn, and its place in the thread. |
 | `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
 | `bb.turn.initiator`, `bb.turn.source` | Who started the turn (`user`, `agent`, `system`) and how the prompt arrived (such as `spawn`). |
+| `bb.turn.cause` | What started the turn, which decides where it is in its trace: `user` (a person; the root of its own trace), `spawn` or `message` (another thread's call sent its prompt, and the turn is in that turn's trace), or `system` (bb started it, and it is in the trace of the thread's earlier turn). Left out for a turn in a workflow run or a trace provider's trace. See [threads that start or message other threads](#threads-that-start-or-message-other-threads). |
+| `bb.trace.root_thread_id` | The thread whose turn is the root of the trace: the thread's own id for a root turn. Left out for a turn in a workflow run or a trace provider's trace. |
 | `bb.permission_mode` | The permission mode the turn ran with. |
 | `bb.service_tier` | The service tier the turn was requested with. |
 | `bb.thread.origin`, `bb.thread.hidden` | How the thread came to be, and whether it is hidden. |
@@ -305,8 +307,46 @@ A subagent is named by its kind (`Explore`, `general-purpose`,
 ## Threads that start or message other threads
 
 A thread that runs `bb thread spawn` or `bb thread tell` starts a turn of
-another thread, which is a conversation and a trace of its own. The two are
-joined by OpenTelemetry span links. Sentry shows them in a span's **Links**
+another thread. That thread is a conversation of its own, but the turn goes
+in the same trace, as a child span: one request is
+[one trace](how-it-works.md#one-trace-per-request).
+
+| `bb.turn.cause` | The turn | Its trace | Its `invoke_agent` span's parent |
+| --- | --- | --- | --- |
+| `user` | Any turn the rows below do not cover | A new one, with the turn as its root | None |
+| `spawn` | The first turn of a thread another thread's call spawned | The trace of the turn that spawned it | The `execute_tool` span of the call that spawned it |
+| `message` | A turn another thread's message started | The trace of the turn that sent it | The `execute_tool` span of the call that sent it |
+| `system` | A turn bb itself started (`bb.turn.initiator: system`), as when a child finishes and bb wakes its parent | The trace of the thread's latest earlier turn that bb did not start | That turn's `invoke_agent` span |
+
+The call is the one running in the other thread when the thread was created
+or the message sent: a `bb thread` command when there is one, else another
+`bb` command, else any call then running. When no call was running, the
+parent is the sending turn's `invoke_agent` span. A turn bb started with no
+prompt of its own, as when a background agent finishes, counts as `system`.
+
+A turn that has no trace to join is the root of a trace of its own, and
+keeps its `bb.turn.cause`; its `bb.trace.root_thread_id` is then its own
+thread. That is a `system` turn whose earlier turn started more than 24
+hours before, or that has none, and a `spawn` or `message` turn whose
+sender's turn is not sent (its project is not sent, or it ended before
+sending was turned on) or is in a workflow run or a trace provider's trace.
+
+`bb.trace.root_thread_id` is the same on every turn of a trace, however
+deep, so `bb.trace.root_thread_id:<thread id>` finds every span the
+thread's requests caused, and the sum of `gen_ai.cost.total_tokens` over it
+is what they cost. `bb.thread.parent_id:<thread id>` finds a thread's
+children, one level down. Neither `bb.turn.cause` nor
+`bb.trace.root_thread_id` is on a turn in a workflow run or a trace
+provider's trace, which keeps its place there.
+
+A turn that spawned a thread waits to be sent until that thread's first turn
+starts, up to 15 minutes after the thread was created; the turns after it
+are sent meanwhile, and the usage waits with it.
+
+### Links across traces
+
+Where the two sides are in different traces, they are joined by
+OpenTelemetry span links instead. Sentry shows them in a span's **Links**
 section, named after the link's type (`spawned_thread.trace_id`,
 `spawned_thread.span_id`), and each id opens the other span in its trace:
 
@@ -317,30 +357,22 @@ section, named after the link's type (`spawned_thread.trace_id`,
 | The `execute_tool` call that messaged a thread | The turn the message started | `messaged_thread` |
 | The turn a message started | The call that sent it | `message_origin` |
 
+The two sides are in different traces when one of them is in a workflow run
+or a trace provider's trace, or when a spawned thread started after the 15
+minute wait, so the call's turn was already sent without it. Inside one
+trace there are no links: the parent and child relation says the same.
+
 `sentry.link.type` is the only attribute a link carries: Sentry keeps no
 other attribute on a span link, and counts any other as dropped.
 `message_origin` is Sentry's own type for the span that sent the message
 this one handles; the others are this plugin's. Each link is marked sampled.
 The other thread's id is on the linked span itself, as `bb.thread.id`.
 
-A turn that spawned a thread waits to be sent until that thread's first turn
-starts, up to 15 minutes after the thread was created, so its call can link
-to it; the turns after it are sent meanwhile, and the usage waits with it.
-A thread that has not started by then is not linked from the call, though
-its first turn still links back. The call is
-the one running in the other thread when the thread was created or the
-message sent: a `bb thread` command when there is one, else another `bb`
-command, else any call then running. When no call was running, the link is to
-or from the turn itself. A message is found from the side of the thread that
-sent it only when it went to one of its children or its parent; the thread
-that got it always links back to the call that sent it.
-
-Links are left out when the other thread is in a project that is not sent,
-its turn ended before sending was turned on, or it cannot be read. Sentry
-does not search or group by links, so to find a thread's children search
-`bb.thread.parent_id:<thread id>`. A parent's cost with its children's, one
-level down, is the sum of `gen_ai.cost.total_tokens` over
-`bb.thread.id:<thread id> OR bb.thread.parent_id:<thread id>`.
+A message is found from the side of the thread that sent it only when it
+went to one of its children or its parent; the thread that got it always
+finds the call that sent it. Links are left out when the other thread is in
+a project that is not sent, its turn ended before sending was turned on, or
+it cannot be read. Sentry does not search or group by links.
 
 ## Workflow runs and trace providers
 

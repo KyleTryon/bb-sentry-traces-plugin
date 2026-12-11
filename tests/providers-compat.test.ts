@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { OtlpSpan } from "../src/core/otlp.js";
 import { modelName } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
+import { promptOrigin, sentBy, startedByBb } from "../src/core/trace/cause.js";
 import { unwrapCommand } from "../src/core/trace/shell.js";
 import { TRACE_EVENT_TYPES, type Span, type TraceEvent, type Turn } from "../src/core/trace/types.js";
 import {
@@ -852,5 +853,69 @@ describe("model and vendor names", () => {
       expect(chat.name).toBe("chat claude-opus-5-5");
       expect(attr(chat, "gen_ai.response.model")).toBe("claude-opus-5-5");
     }
+  });
+});
+
+describe("what started a turn, by the shape of its prompt", () => {
+  const execution = { model: "claude-opus-5-5" };
+  const prompt = (requestId: string, fields: Record<string, unknown>) => ({
+    direction: "outbound",
+    requestId,
+    senderThreadId: null,
+    senderUserId: "usr_example",
+    systemMessageKind: "unlabeled",
+    systemMessageSubject: null,
+    input: [{ type: "text", text: "PROMPT" }],
+    target: { kind: "new-turn" },
+    execution,
+    ...fields,
+  });
+  // bb waking a parent when a child finishes, as it records it for every provider.
+  const woken = prompt("r2", {
+    source: "tell",
+    initiator: "system",
+    systemMessageKind: "child-completed",
+    systemMessageSubject: { kind: "thread", threadId: "thr_child", threadName: "TITLE", outcomes: [{ threadId: "thr_child", status: "completed" }] },
+  });
+  const spawned = prompt("r1", { source: "spawn", initiator: "user", target: { kind: "thread-start" } });
+  const told = prompt("r3", { source: "tell", initiator: "agent", senderThreadId: "thr_other" });
+  const typed = prompt("r4", { source: "tell", initiator: "user" });
+  const child = { id: "thr_example", parentThreadId: "thr_parent" };
+
+  it("takes a turn bb started for one, whatever its notice is about", () => {
+    expect(startedByBb(promptOrigin(woken))).toBe(true);
+    expect(sentBy(child, promptOrigin(woken))).toBeNull();
+    const other = { ...woken, systemMessageKind: "environment-directory-updated", systemMessageSubject: { kind: "directory", path: "/PATH" } };
+    expect(startedByBb(promptOrigin(other))).toBe(true);
+    for (const row of [spawned, told, typed]) expect(startedByBb(promptOrigin(row))).toBe(false);
+  });
+
+  it("takes a spawn prompt of a child for its parent's, and a message for its sender's", () => {
+    expect(sentBy(child, promptOrigin(spawned))).toEqual({ from: "thr_parent", cause: "spawn" });
+    expect(sentBy({ id: "thr_example", parentThreadId: null }, promptOrigin(spawned))).toBeNull();
+    expect(sentBy(child, promptOrigin(told))).toEqual({ from: "thr_other", cause: "message" });
+    // A person writing in a child thread starts a turn of their own.
+    expect(sentBy(child, promptOrigin(typed))).toBeNull();
+    // A sender that does not read as a thread id is not one.
+    expect(sentBy(child, promptOrigin({ ...told, senderThreadId: "../PATH" }))).toBeNull();
+  });
+
+  it("keeps the same words on the folded turn", () => {
+    const turns = fold(
+      events([
+        [0, "client/turn/requested", spawned],
+        [10, "turn/started", {}, "t1"],
+        [10, "turn/input/accepted", { clientRequestId: "r1" }, "t1"],
+        [500, "turn/completed", { status: "completed" }, "t1"],
+        [1_000, "client/turn/requested", woken],
+        [1_010, "turn/started", {}, "t2"],
+        [1_010, "turn/input/accepted", { clientRequestId: "r2" }, "t2"],
+        [1_500, "turn/completed", { status: "completed" }, "t2"],
+      ]),
+    );
+    expect(turns.map((turn) => [turn.initiator, turn.source, turn.sender])).toEqual([
+      ["user", "spawn", null],
+      ["system", "tell", null],
+    ]);
   });
 });

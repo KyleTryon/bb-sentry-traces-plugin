@@ -189,6 +189,8 @@ type ListArgs = {
 /** `bb.sdk.threads.events.list` over in-memory histories, with the same paging. */
 export function eventsList(histories: Record<string, History>) {
   return async ({ threadId, afterSeq, beforeSeq, limit, order, types }: ListArgs) => {
+    // As bb does: a larger page is an error, not a shorter answer.
+    if (Number(limit ?? 100) > 100) throw new Error("HTTP 400: limit cannot exceed 100 events per request");
     const after = Number(afterSeq ?? 0);
     const before = beforeSeq === undefined ? Number.POSITIVE_INFINITY : Number(beforeSeq);
     const rows = (histories[threadId]?.events ?? [])

@@ -60,28 +60,63 @@ from what an agent ran up.
 - **A workflow run links to the thread that started it by attribute only**
   (`bb.workflow.origin_thread_id`). That thread's `bb_workflow_run` tool call
   stays in its own trace.
-- **Threads are linked by time.** bb records no link from the call that
-  spawned or messaged a thread to that thread, so the call is the one
-  running when the thread was created or the message sent. Two calls running
-  then, neither of them a `bb thread` command, can be told apart only by
-  which is shorter. A child a person creates by hand while the parent's turn
-  runs is linked as spawned by whatever call the parent was running. A
-  message to a thread
-  that is neither a child nor the parent is linked only from the thread that
-  got it. A thread spawned into a provider's trace is linked by where its
-  turn was placed when the link was made.
-- **A spawned thread that starts late is linked one way only.** A turn that
-  spawned a thread waits up to 15 minutes for that thread to start before
-  it is sent. A thread that starts later, as one scheduled with `--send-at`
-  or held by a long queue, links back to the call that spawned it, but the
-  call has no link to it.
-- **Links carry only their type.** Sentry keeps `sentry.link.type` on a span
-  link and drops every other link attribute, so a link names no thread; the
-  span it opens does, in `bb.thread.id`. Sentry does not search, filter or
-  group by links.
+- **Threads are joined by time.** bb records no link from the call that
+  spawned or messaged a thread to that thread, so the call a turn hangs
+  under is the one running when the thread was created or the message sent.
+  Two calls running then, neither of them a `bb thread` command, can be told
+  apart only by which is shorter. A child a person creates by hand while the
+  parent's turn runs lands in the parent's trace, under whatever call the
+  parent was running. A thread spawned into a provider's trace is joined by
+  where its turn was placed at the time.
+- **A trace is a whole request, and can run for hours.** Its duration is
+  from the start of the turn a person started to the end of the last turn
+  that request caused, in any thread, with the idle time between them. It is
+  not how long an agent worked: for that, use the durations of
+  `bb.agent.role:turn` spans. Spans join a trace as their turns end, so a
+  trace seen early is not yet whole.
+- **A child's turn outlives the call it hangs under.** A `bb thread spawn`
+  or `bb thread tell` call returns at once, and the turn it started runs on,
+  so the child's `invoke_agent` span starts at or after the call span and
+  ends long after it, sometimes after the parent's turn too. Sentry's
+  waterfall draws the child past its parent's end.
+- **Sentry's totals for a trace cover every thread in it.** Tokens and cost
+  summed over a trace are the parent's and those of every thread the
+  request started, however deep. For one thread's own, filter on
+  `bb.thread.id`; for one turn's, on `bb.turn.id`.
+- **A turn bb starts more than 24 hours into its request is its own
+  trace.** A wake-up turn joins the thread's latest earlier turn that bb did
+  not start only when that turn started in the last 24 hours. After that, or
+  when the thread has no such turn, it is the root of a new trace, still
+  with `bb.turn.cause: system`.
+- **A turn whose sender was not sent is its own trace.** When the turn that
+  spawned or messaged a thread is in a project that is not sent, or ended
+  before sending was turned on, there is no trace to join.
+- **Turns sent before the upgrade stay where they were.** A turn sent by a
+  version before one trace per request keeps its old trace, one per turn.
+  Turns sent after it join their request's trace, so a request under way
+  during the upgrade is split between the two.
+- **A thread whose prompt is recorded after the turn that spawned it ended
+  is a trace of its own.** bb records a spawned thread's prompt when the
+  thread is created, so a thread that only starts late still joins its
+  request's trace. One whose prompt is recorded later, after the spawning
+  turn has ended, has no running call to hang under and starts a trace of
+  its own. The spawning turn waits up to 15 minutes for the thread's first
+  turn, so its call can link to it; after that there is no link either way.
+- **A turn waits when the thread that sent it cannot be read.** Its place
+  comes from the other thread's events. When they cannot be read, the turn
+  is held and tried again for up to 15 minutes after it ended, then sent as
+  a trace of its own.
+- **Links join only different traces, and carry only their type.** Span
+  links are used where the two sides cannot share a trace, as when one is in
+  a workflow run or a trace provider's trace. A message to a thread that is
+  neither a child nor the parent is linked only from the thread that got it.
+  Sentry keeps `sentry.link.type` on a span link and drops every other link
+  attribute, so a link names no thread; the span it opens does, in
+  `bb.thread.id`. Sentry does not search, filter or group by links.
 - **Spawned turns say `bb.turn.initiator: user`.** bb records a spawn with
   no sender, even when an agent ran it; the plugin sends what bb records.
-  The turn's `spawn_origin` link opens the call that ran it.
+  The turn's `bb.turn.cause: spawn` says it was spawned, and its parent span
+  is the call that ran it.
 - **Tasks are not linked.** bb's Tasks offer no way to find a task from a
   thread. A task key appears only when a trace provider supplies one.
 - **Background work that outlives its turn** is closed at the turn's end and

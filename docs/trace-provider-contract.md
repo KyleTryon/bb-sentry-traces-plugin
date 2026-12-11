@@ -2,8 +2,9 @@
 
 Version 2.
 
-The Sentry Traces plugin exports each bb thread on its own: one trace per
-turn. A **trace provider** is any other bb plugin that knows some threads
+The Sentry Traces plugin exports bb threads on its own: one trace per
+request, which is a turn a person started and whatever that turn caused. A
+**trace provider** is any other bb plugin that knows some threads
 belong together, such as an orchestration plugin that runs a coordinator and
 several workers for one task. A provider tells the plugin two things:
 

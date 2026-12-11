@@ -148,9 +148,11 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
         test: cliCommand({
           summary: "Send one synthetic trace to Sentry to check the DSN",
           description:
-            "Sends a made-up agent run with a tool call, a handoff to a subagent, and fixed text, and the first " +
-            "turn of a made-up thread its tool call spawned, in a trace of its own and linked both ways. It contains no " +
-            "thread data and works while `enabled` is off, since running it is the consent.",
+            "Sends one made-up request as one trace, with fixed text: an agent run with a tool call and a handoff " +
+            "to a subagent, the turn of a made-up thread its tool call spawned, nested under that call, and a later " +
+            "turn bb started in the first thread. A second, small trace stands for a thread placed in a different " +
+            "trace, linked both ways. It contains no thread data and works while `enabled` is off, since running " +
+            "it is the consent.",
           options: {
             json: { type: "boolean", description: "Print machine-readable JSON" },
           },
