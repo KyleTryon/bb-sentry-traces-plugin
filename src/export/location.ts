@@ -32,7 +32,7 @@ async function claimedTrace(
   return origin ? { ...origin, agentId: null, agentName: null, model: null, attributes: {} } : null;
 }
 
-interface ThreadPlacement {
+export interface ThreadPlacement {
   workflow: WorkflowContext | null;
   trace: TraceContext | null;
 }

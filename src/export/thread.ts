@@ -82,9 +82,10 @@ export async function previewThread(
       usage.set(newest.id, { usage: null, turns: picked.length, costUsd: cost });
     }
   }
-  const { workflow, trace } = await placeNow(ctx, thread);
+  const placement = await placeNow(ctx, thread);
+  const { workflow, trace } = placement;
   // A preview shows what is known now: it does not wait for a spawned thread to start.
-  const { byTurn: links, places } = await turnLinks(ctx, await ctx.settings(), thread, picked);
+  const { byTurn: links, places } = await turnLinks(ctx, thread, picked, placement);
   const now = ctx.now();
   const spans = picked.flatMap((turn) =>
     turnSpans(turn, {
@@ -536,27 +537,21 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
   const baseline = sentTurn ?? oldestDue.index - 1;
   const knownTotal = knowsTotal(state, folded, due);
   const background = waitingOn(due, now);
-  // A turn that spawned a thread not started yet waits for it too, so its
-  // call can link to the thread's first turn; the turns after it go on.
-  const links = await turnLinks(ctx, settings, thread, due.filter((turn) => !background.waits(turn)));
+  const ready = due.filter((turn) => !background.waits(turn));
+  const placement = ready.length > 0 ? await placeThread(ctx, thread) : { workflow: null, trace: null };
+  // Workflows failed for a moment: sent now, the worker's turns would be outside its run for good.
+  if (placement === NOT_NOW) {
+    await scheduleCheck(ctx, thread.id, now + WAIT_CHECK_MIN_MS);
+    return { kind: "nothing" };
+  }
+  const { workflow, trace } = placement;
+  const links = await turnLinks(ctx, thread, ready, placement, true);
   const waits = (turn: Turn) => background.waits(turn) || links.holds.has(turn.id);
   const waitUntil = [...links.holds.values()].reduce<number | null>(
     (soonest, until) => Math.min(soonest ?? Number.POSITIVE_INFINITY, until + 1_000, now + WAIT_CHECK_MIN_MS),
     background.waitUntil,
   );
   const pending = due.filter((turn) => !waits(turn));
-  let workflow: WorkflowContext | null = null;
-  let trace: TraceContext | null = null;
-  if (pending.length > 0) {
-    const placed = await placeThread(ctx, thread);
-    // Workflows failed for a moment: sent now, the worker's turns would be outside its run for good.
-    if (placed === NOT_NOW) {
-      await scheduleCheck(ctx, thread.id, now + WAIT_CHECK_MIN_MS);
-      return { kind: "nothing" };
-    }
-    ({ workflow, trace } = placed);
-  }
-
   const newest = pending.at(-1);
   if (newest) await awaitLateContext(ctx, thread.id, newest, folded.builder.lastSeq);
 

@@ -76,10 +76,13 @@ export async function setup(options: Setup = {}) {
     sdk: {
       threads: {
         events: { list: eventsList(histories), wait: eventsWait(histories) },
-        list: async ({ parentThreadId, archived }: { parentThreadId?: string; archived?: boolean } = {}) =>
+        list: async ({ parentThreadId, archived, limit = 200, offset = 0 }: {
+          parentThreadId?: string; archived?: boolean; limit?: number; offset?: number;
+        } = {}) =>
           Object.keys(histories)
             .filter((id) => !parentThreadId || options.threads?.[id]?.["parentThreadId"] === parentThreadId)
             .filter((id) => Boolean(options.threads?.[id]?.["archivedAt"]) === Boolean(archived))
+            .slice(offset, offset + limit)
             .map((id) => thread(id)),
         get: async ({ threadId }: { threadId: string }) => {
           if (!histories[threadId]) throw new Error("not found");

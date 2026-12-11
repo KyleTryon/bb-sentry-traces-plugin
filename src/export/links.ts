@@ -1,155 +1,137 @@
 /**
- * Where a thread's turns go among the traces of the threads around it, and
- * the span links between them.
- *
- * A turn a person starts is the root of a trace, and what that turn causes
- * joins it: a turn that a `bb thread spawn` or `bb thread tell` started hangs
- * under the call that sent it, and a turn bb itself started, as when a child
- * thread finishes, under the thread's latest turn that bb did not start. So
- * one request and all the threads it set to work are one trace.
- *
- * Where the two sides are in different traces, as when one is in a workflow
- * run or a provider's trace, they link to each other instead. Each side works
- * the other's ids out from the other thread's events, which never change
- * once written, so a turn gets the same trace, parent and links whichever
- * thread is sent first, after a restart or on a retry.
- *
- * Only ids and times are read, and nothing of a prompt or command line: the
- * sender comes from bb's record of the prompt, the call from when it ran and
- * the fixed program and subcommand names. A link is left out when it cannot
- * be worked out, or would point at a turn that is not sent: one of a project
- * that is not sent, or that ended before sending was turned on.
+ * Places related turns in a request's trace, with span links between traces.
+ * Causality comes from bb's prompt and turn events. Workflows and provider
+ * claims take precedence. The exporter's decision to send a turn is separate.
  */
-import { traceIdFor, type SpanLink } from "../core/otlp.js";
-import { record, text } from "../core/text.js";
+import { type SpanLink } from "../core/otlp.js";
+import { errorMessage, record, text } from "../core/text.js";
 import { TraceBuilder } from "../core/trace/builder.js";
-import { type PromptOrigin, promptOrigin, sentBy, startedByBb, threadId, type TurnCause } from "../core/trace/cause.js";
+import { promptOrigin, sentBy, startedByBb, threadId, type TurnCause } from "../core/trace/cause.js";
 import { type CallAt, callAt } from "../core/trace/links.js";
-import { programTable } from "../core/trace/programs.js";
-import { TRACE_EVENT_TYPES, type Turn } from "../core/trace/types.js";
-import { errorMessage } from "../core/text.js";
-import { placeThread } from "./location.js";
-import { CHILD_START_WAIT_MS, MAX_TRACE_HOPS, MAX_TRACE_MS, PLACE_WAIT_MS } from "./constants.js";
-import { excludes } from "./settings.js";
-import { type TurnLinks, type TurnPlace, turnSpanId, turnTraceId } from "./spans.js";
-import { sendingSince } from "./store.js";
-import type { ExportContext, ExportSettings } from "./types.js";
+import { TRACE_EVENT_TYPES, type TraceEvent, type Turn } from "../core/trace/types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
-import { type ThreadInfo, toThreadInfo } from "../thread.js";
+import { threadGone, type ThreadInfo, toThreadInfo } from "../thread.js";
+import { CHILD_START_WAIT_MS, MAX_PAGES_LONG_TURN, MAX_TRACE_HOPS, MAX_TRACE_MS, PAGE_SIZE, PLACEMENT_ROOT_PREFIX, PLACE_WAIT_MS } from "./constants.js";
+import { placeThread, type ThreadPlacement } from "./location.js";
+import { type TurnLinks, type TurnPlace, turnSpanId, turnTraceId } from "./spans.js";
+import { kv } from "./store.js";
+import type { ExportContext } from "./types.js";
 
-/**
- * What the linked span is to the span that carries the link, as
- * `sentry.link.type`: the only link attribute Sentry keeps, and the name its
- * trace view gives the link. `message_origin` is Sentry's own word for the
- * span that sent the message this one handles.
- */
+/** How Sentry labels the span on the other end of a link. */
 type LinkType = "spawned_thread" | "spawn_origin" | "messaged_thread" | "message_origin";
 
-/** Threads a turn may have messaged, and turns read for one export: enough for an orchestrator, bounded. */
+/** Recent children whose prompts are checked for messages. */
 const MAX_TARGETS = 20;
+/** Total span links attached by one export, excluding duplicate links. */
 const MAX_LINKS = 50;
-/**
- * Pages read back through another thread for the turn that was running at a
- * time, and on through that turn. bb refuses a read of more than 100 events.
- */
-const MAX_START_PAGES = 10;
-const START_PAGE = 100;
-const MAX_FOLD_PAGES = 20;
-const FOLD_PAGE = 100;
-/** Prompts read back through a thread for those another thread sent it. */
-const RECENT_PROMPTS = 100;
+const MAX_HEAD_PAGES = 10;
+const THREAD_PAGE_SIZE = 200;
+const HEAD_EVENTS = ["client/turn/requested", "turn/started", "turn/input/accepted", "turn/completed"] as const;
 
-/** What is read of a turn to place it: its ids and times, and who sent its prompt. */
-interface TurnHead extends PromptOrigin {
-  id: string;
-  start: number;
-  end: number | null;
-  requestedAt: number | null;
-  /** Null for a turn bb started with no prompt of its own. */
-  requestSeq: number | null;
-  /** Where the turn's own events begin; null when that is not known, and nothing before it is read. */
-  firstSeq: number | null;
-}
+/** The same recorded start and first prompt whether folded locally or read elsewhere. */
+type TurnHead = Pick<Turn, "id" | "startedAt" | "firstSeq" | "requestSeq" | "requestedAt" | "sender" | "initiator" | "source">;
 
-/**
- * Where a turn is: its trace and the span it hangs under. `cause` and
- * `rootThreadId` are null for a turn in a workflow run or a provider's trace,
- * which no other thread's turn joins.
- */
-interface Where {
-  traceId: string;
-  parentSpanId: string | null;
-  cause: TurnCause | null;
-  rootThreadId: string | null;
-}
+type TurnStart = Pick<TurnHead, "id" | "startedAt" | "firstSeq">;
 
-/** The call of another thread that sent a turn's prompt. */
+/** Null cause and root thread identify a trace owned by Workflows or a provider. */
+type Where = TurnPlace | { traceId: string; cause: null };
+
 interface Origin {
   sender: ThreadInfo;
   found: CallAt;
   cause: "spawn" | "message";
 }
 
-/** A thread record as `threads.list` gives it: only what is read here. */
+interface TurnParent {
+  thread: ThreadInfo;
+  turn: TurnHead;
+  spanId: string;
+  cause: TurnCause;
+}
+
+type Step = Where | TurnParent;
+
 interface ListedThread {
-  id: string;
+  info: ThreadInfo;
   createdAt: number;
   updatedAt: number;
 }
 
-/** One export's reads of other threads, each made at most once. */
+const keyOf = (thread: ThreadInfo, turn: TurnHead) => `${thread.id}/${turn.id}`;
+const turnOf = (row: TraceEvent) => row.scope.turnId ?? null;
+const rootPrefix = (threadId: string) => `${PLACEMENT_ROOT_PREFIX}${threadId}/`;
+
+/** A root chosen at a timeout must still be the root when the sender can be read again. */
+export async function forgetPlacementRoots(ctx: ExportContext, threadId: string): Promise<void> {
+  const store = kv(ctx);
+  for (const key of await store.list(rootPrefix(threadId))) await store.delete(key);
+}
+
+function startOf(row: TraceEvent): TurnStart | null {
+  const id = turnOf(row);
+  if (!id || row.type !== "turn/started" || text(record(row.data)["parentToolCallId"])) return null;
+  return { id, startedAt: row.createdAt, firstSeq: row.seq };
+}
+
+function ownTrace(thread: ThreadInfo, turn: TurnHead, cause: TurnCause): TurnPlace {
+  return { traceId: turnTraceId(thread.id, turn.id, null, null), parentSpanId: null, cause, rootThreadId: thread.id };
+}
+
+function promptless({ id, firstSeq, startedAt }: TurnStart): TurnHead {
+  return { id, firstSeq, startedAt, requestSeq: null, requestedAt: null, sender: null, initiator: null, source: null };
+}
+
+/** These rows may omit tool events, which do not determine a turn's first prompt. */
+function foldHeads(rows: readonly TraceEvent[]): TurnHead[] {
+  const builder = new TraceBuilder({ content: false });
+  builder.apply(rows);
+  return builder.snapshot();
+}
+
+/** One export's reads of thread records, prompt history and causal edges. */
 class Lookup {
   private readonly infos = new Map<string, Promise<ThreadInfo | null>>();
-  private readonly places = new Map<string, Promise<Awaited<ReturnType<typeof placeThread>> | null>>();
+  private readonly places = new Map<string, Promise<ThreadPlacement | typeof NOT_NOW>>();
   private readonly wheres = new Map<string, Promise<Where | null>>();
+  private readonly steps = new Map<string, Promise<Step | null>>();
   private readonly heads = new Map<string, Promise<TurnHead>>();
   private readonly origins = new Map<string, Promise<Origin | null>>();
-  private readonly around = new Map<string, Promise<Turn[]>>();
-  private since: Promise<number | null> | null = null;
+  private readonly around = new Map<string, Promise<Turn | undefined>>();
+  private readonly headPages = new Map<string, Promise<TraceEvent[]>>();
+  private readonly startPages = new Map<string, Promise<TraceEvent[]>>();
+  private readonly savedRoots = new Map<string, Promise<Set<string>>>();
 
-  constructor(
-    readonly ctx: ExportContext,
-    readonly settings: ExportSettings,
-    /** The thread being sent and its turns as already read: they are not read again. */
-    private readonly own: { threadId: string; turns: readonly Turn[] },
-  ) {}
+  constructor(readonly ctx: ExportContext, thread: ThreadInfo, place: ThreadPlacement) {
+    this.infos.set(thread.id, Promise.resolve(thread));
+    this.places.set(thread.id, Promise.resolve(place));
+  }
 
   info(threadId: string): Promise<ThreadInfo | null> {
     let info = this.infos.get(threadId);
     if (!info) {
-      info = this.ctx.bb.sdk.threads
-        .get({ threadId })
-        .then((thread) => toThreadInfo(thread))
-        .catch(() => null);
+      info = this.ctx.bb.sdk.threads.get({ threadId }).then(toThreadInfo).catch((cause) => {
+        if (threadGone(cause)) return null;
+        throw cause;
+      });
       this.infos.set(threadId, info);
     }
     return info;
   }
 
-  /** Whether a turn of a thread is sent at all: not one of a project that is not sent, or that ended before sending was turned on. */
-  private async sent(thread: ThreadInfo, turn: { end: number | null }): Promise<boolean> {
-    if (excludes(this.settings, thread.projectId)) return false;
-    this.since ??= sendingSince(this.ctx);
-    const since = await this.since;
-    return !(since !== null && turn.end !== null && turn.end < since);
-  }
-
   private placed(thread: ThreadInfo) {
     let placed = this.places.get(thread.id);
     if (!placed) {
-      placed = placeThread(this.ctx, thread).catch(() => null);
+      placed = placeThread(this.ctx, thread);
       this.places.set(thread.id, placed);
     }
     return placed;
   }
 
-  /** A link to a span of another thread's turn, or null when that turn is not sent. */
-  async ref(thread: ThreadInfo, turn: TurnHead, key: string, type: LinkType): Promise<SpanLink | null> {
-    if (!(await this.sent(thread, turn))) return null;
+  /** A link to a span in a different trace. Eligibility to send its turn is decided by the exporter. */
+  async ref(thread: ThreadInfo, turn: TurnHead, key: string, type: LinkType, traceId: string): Promise<SpanLink | null> {
     const where = await this.where(thread, turn);
-    // Workflows failed for a moment: where the turn goes is not known.
-    if (!where) return null;
+    if (!where || where.traceId === traceId) return null;
     return {
       traceId: where.traceId,
       spanId: turnSpanId(thread.id, turn.id, key),
@@ -157,230 +139,356 @@ class Lookup {
     };
   }
 
-  /** The call of another thread that sent a turn's prompt, when one did and it can be found. */
+  /** The call of another thread that sent the first prompt, when it can be found. */
   origin(thread: ThreadInfo, given: TurnHead): Promise<Origin | null> {
-    const key = `${thread.id}/${given.id}`;
+    const key = keyOf(thread, given);
     let origin = this.origins.get(key);
     if (!origin) {
       origin = (async () => {
         const turn = await this.head(thread.id, given);
         const by = sentBy(thread, turn);
-        if (!by) return null;
-        const at = turn.requestedAt ?? turn.start;
+        if (!by || turn.requestedAt === null) return null;
         const sender = await this.info(by.from);
-        const found = sender ? callAt(await this.turnsAround(sender.id, at), at) : null;
-        return sender && found ? { sender, found, cause: by.cause } : null;
+        if (!sender) return null;
+        const at = turn.requestedAt;
+        const running = await this.turnAround(sender.id, at);
+        const found = running && callAt([running], at);
+        return found ? { sender, found, cause: by.cause } : null;
       })();
       this.origins.set(key, origin);
     }
     return origin;
   }
 
-  /**
-   * Where a turn goes, or null while Workflows cannot say. Read from events
-   * alone, so every thread that asks about the same turn gets the same answer.
-   */
-  where(thread: ThreadInfo, turn: TurnHead, hops = MAX_TRACE_HOPS): Promise<Where | null> {
-    const key = `${thread.id}/${turn.id}`;
+  /** Resolves the turn at its own depth, or returns null while placement is unavailable. */
+  where(thread: ThreadInfo, turn: TurnHead): Promise<Where | null> {
+    const key = keyOf(thread, turn);
     let where = this.wheres.get(key);
     if (!where) {
-      where = this.locate(thread, turn, hops);
+      where = this.locate(thread, turn);
       this.wheres.set(key, where);
     }
     return where;
   }
 
-  /**
-   * A turn with its prompt. A read that began at the turn's start has not
-   * seen the prompt, which came before it: it is looked up, so the turn is
-   * placed the same from wherever it was read.
-   */
+  private step(thread: ThreadInfo, given: TurnHead): Promise<Step | null> {
+    const key = keyOf(thread, given);
+    let step = this.steps.get(key);
+    if (!step) {
+      step = this.readStep(thread, given);
+      this.steps.set(key, step);
+    }
+    return step;
+  }
+
+  private async readStep(thread: ThreadInfo, given: TurnHead): Promise<Step | null> {
+    const place = await this.placed(thread);
+    if (place === NOT_NOW) return null;
+    const trace = contextForTurn(given, place.trace);
+    if (trace || place.workflow) {
+      return { traceId: turnTraceId(thread.id, given.id, trace, place.workflow), cause: null };
+    }
+    const savedRoot = await this.savedRoot(thread.id, given.id);
+    if (savedRoot) return ownTrace(thread, given, savedRoot);
+    const turn = await this.head(thread.id, given);
+    const origin = await this.origin(thread, turn);
+    if (origin) {
+      const { sender, found, cause } = origin;
+      return { thread: sender, turn: promptless(found.turn), spanId: turnSpanId(sender.id, found.turn.id, found.span?.id ?? "turn"), cause };
+    }
+    if (!startedByBb(turn) && turn.requestSeq !== null) return ownTrace(thread, turn, "user");
+    const before = await this.turnBefore(thread.id, turn);
+    if (before && turn.startedAt - before.startedAt <= MAX_TRACE_MS) {
+      return { thread, turn: before, spanId: turnSpanId(thread.id, before.id, "turn"), cause: "system" };
+    }
+    return ownTrace(thread, turn, "system");
+  }
+
+  private async savedRoot(threadId: string, turnId: string): Promise<TurnCause | undefined> {
+    const prefix = rootPrefix(threadId);
+    const store = kv(this.ctx);
+    let keys = this.savedRoots.get(threadId);
+    if (!keys) {
+      keys = store.list(prefix).then((list) => new Set(list));
+      this.savedRoots.set(threadId, keys);
+    }
+    const key = prefix + turnId;
+    return (await keys).has(key) ? store.get<TurnCause>(key) : undefined;
+  }
+
+  async timedOut(thread: ThreadInfo, turn: TurnHead, persist: boolean): Promise<TurnPlace> {
+    const cause = sentBy(thread, turn)?.cause ?? (turn.requestSeq === null || startedByBb(turn) ? "system" : "user");
+    const key = keyOf(thread, turn);
+    if (persist) await kv(this.ctx).set(rootPrefix(thread.id) + turn.id, cause);
+    const root = ownTrace(thread, turn, cause);
+    this.steps.set(key, Promise.resolve(root));
+    this.wheres.set(key, Promise.resolve(root));
+    return root;
+  }
+
+  private async locate(thread: ThreadInfo, turn: TurnHead): Promise<Where | null> {
+    let current = { thread, turn };
+    let first: TurnParent | undefined;
+    let previous: { thread: ThreadInfo; turn: TurnHead; edge: TurnParent } | undefined;
+    const seen = new Set<string>();
+    for (let depth = 0; depth <= MAX_TRACE_HOPS + 1; depth++) {
+      const key = keyOf(current.thread, current.turn);
+      if (seen.has(key) && first) return ownTrace(thread, turn, first.cause);
+      seen.add(key);
+      const step = await this.step(current.thread, current.turn);
+      if (!step) return null;
+      if ("traceId" in step) {
+        if (!first) return step;
+        // An external trace ends the chain. Its immediate follower starts a request trace.
+        if (step.cause === null && previous) {
+          const root = ownTrace(previous.thread, previous.turn, previous.edge.cause);
+          return depth === 1 ? root : { ...root, parentSpanId: first.spanId, cause: first.cause };
+        }
+        if (step.cause !== null && depth <= MAX_TRACE_HOPS) return { ...step, parentSpanId: first.spanId, cause: first.cause };
+        return ownTrace(thread, turn, first.cause);
+      }
+      first ??= step;
+      previous = { ...current, edge: step };
+      current = step;
+    }
+    // Only the turn being placed can start its own trace at the depth limit.
+    return ownTrace(thread, turn, first?.cause ?? "system");
+  }
+
   private head(threadId: string, turn: TurnHead): Promise<TurnHead> {
-    if (turn.requestSeq !== null || turn.firstSeq === null) return Promise.resolve(turn);
+    if (turn.requestSeq !== null) return Promise.resolve(turn);
     const key = `${threadId}/${turn.id}`;
     let head = this.heads.get(key);
     if (!head) {
-      head = this.readHead(threadId, turn, turn.firstSeq);
+      head = this.readHead(threadId, turn);
       this.heads.set(key, head);
     }
     return head;
   }
 
-  private async readHead(threadId: string, turn: TurnHead, firstSeq: number): Promise<TurnHead> {
+  /** Use the same fold as export, including accepts before the turn starts. */
+  private async readHead(threadId: string, turn: TurnStart): Promise<TurnHead> {
+    const recent = await this.recent(threadId);
+    if (recent.length < PAGE_SIZE) {
+      return foldHeads([...recent].reverse()).find((head) => head.id === turn.id) ?? promptless(turn);
+    }
     const { events } = this.ctx.bb.sdk.threads;
-    const accepted = await events.list({ threadId, afterSeq: String(firstSeq - 1), limit: "50", types: ["turn/input/accepted"] });
-    const taken = accepted.find((row) => turnOf(row) === turn.id);
-    const requestId = taken ? text(record(taken.data)["clientRequestId"]) : "";
-    if (!taken || !requestId) return turn;
-    const requests = await events.list({
-      threadId,
-      order: "desc",
-      beforeSeq: String(taken.seq),
-      limit: String(RECENT_PROMPTS),
-      types: ["client/turn/requested"],
-    });
-    const request = requests.find((row) => text(record(row.data)["requestId"]) === requestId);
-    if (!request) return turn;
-    return { ...turn, ...promptOrigin(request.data), requestSeq: request.seq, requestedAt: request.createdAt };
+    const preceding = await this.recent(threadId, turn.firstSeq + 1);
+    const rows = [...preceding].reverse();
+    const earliest = rows[0]?.seq ?? turn.firstSeq;
+    let afterSeq = turn.firstSeq;
+    for (let page = 0; page < MAX_HEAD_PAGES; page++) {
+      const next = await events.list({
+        threadId, order: "asc", afterSeq: String(afterSeq), limit: String(PAGE_SIZE), types: HEAD_EVENTS,
+      });
+      const finished = next.findIndex((row) => startOf(row) || (row.type === "turn/completed" && turnOf(row) === turn.id));
+      rows.push(...(finished === -1 ? next : next.slice(0, finished)));
+      const last = next.at(-1);
+      if (finished !== -1 || !last || next.length < PAGE_SIZE) break;
+      afterSeq = last.seq;
+    }
+    if (preceding.length === PAGE_SIZE && !preceding.some((row) => row.seq < turn.firstSeq && startOf(row))) {
+      // A thread-scoped accept can belong to a turn that began before this read.
+      const prior = await this.findStart(threadId, () => true, earliest);
+      if (prior) rows.push({ type: "turn/started", seq: prior.firstSeq, createdAt: prior.startedAt, scope: { kind: "turn", turnId: prior.id }, data: {} });
+    }
+    await this.queuedRequests(threadId, rows, earliest, turn.id);
+    return foldHeads(rows.sort((a, b) => a.seq - b.seq)).find((head) => head.id === turn.id) ?? promptless(turn);
   }
 
-  private async locate(thread: ThreadInfo, given: TurnHead, hops: number): Promise<Where | null> {
-    const place = await this.placed(thread);
-    if (place === null || place === NOT_NOW) return null;
-    const turn = await this.head(thread.id, given);
-    const trace = contextForTurn({ start: turn.start }, place.trace);
-    if (trace || place.workflow) {
-      const traceId = turnTraceId(thread.id, turn.id, trace, place.workflow);
-      return { traceId, parentSpanId: null, cause: null, rootThreadId: null };
+  /** Restore requests queued before the window when it contains their accepts. */
+  private async queuedRequests(threadId: string, rows: TraceEvent[], beforeSeq: number, turnId: string): Promise<void> {
+    const requests = new Set(rows.flatMap((row) => row.type === "client/turn/requested" ? [text(record(row.data)["requestId"])] : []));
+    const missing = new Set(rows.flatMap((row) => {
+      if (row.type !== "turn/input/accepted" || (turnOf(row) !== null && turnOf(row) !== turnId)) return [];
+      const id = text(record(row.data)["clientRequestId"]);
+      return id && !requests.has(id) ? [id] : [];
+    }));
+    for (let page = 0; page < MAX_HEAD_PAGES && missing.size > 0; page++) {
+      const older = await this.ctx.bb.sdk.threads.events.list({
+        threadId, order: "desc", beforeSeq: String(beforeSeq), limit: String(PAGE_SIZE), types: ["client/turn/requested"],
+      });
+      rows.push(...older.filter((row) => missing.delete(text(record(row.data)["requestId"]))));
+      const last = older.at(-1);
+      if (!last || older.length < PAGE_SIZE) break;
+      beforeSeq = last.seq;
     }
-    const root = (cause: TurnCause): Where => ({
-      traceId: traceIdFor(`thread/${thread.id}/turn/${turn.id}`),
-      parentSpanId: null,
-      cause,
-      rootThreadId: thread.id,
-    });
-    const origin = await this.origin(thread, turn);
-    if (origin) {
-      const { sender, found, cause } = origin;
-      if (hops > 0 && (await this.sent(sender, found.turn))) {
-        const up = await this.where(sender, found.turn, hops - 1);
-        if (up?.cause) {
-          const parentSpanId = turnSpanId(sender.id, found.turn.id, found.span?.id ?? "turn");
-          return { traceId: up.traceId, parentSpanId, cause, rootThreadId: up.rootThreadId };
-        }
-      }
-      return root(cause);
-    }
-    // A turn with no prompt is one bb started too, as when a background agent finishes.
-    if (!startedByBb(turn) && turn.requestSeq !== null) return root("user");
-    const before = turn.firstSeq === null ? null : await this.turnBefore(thread.id, turn.firstSeq, turn.id);
-    if (hops > 0 && before && turn.start - before.start <= MAX_TRACE_MS && (await this.sent(thread, before))) {
-      const up = await this.where(thread, before, hops - 1);
-      if (up?.cause) {
-        const parentSpanId = turnSpanId(thread.id, before.id, "turn");
-        return { traceId: up.traceId, parentSpanId, cause: "system", rootThreadId: up.rootThreadId };
-      }
-    }
-    return root("system");
   }
 
-  /** The latest turn of a thread before `seq` that bb did not start itself. */
-  private async turnBefore(threadId: string, seq: number, not: string): Promise<TurnHead | null> {
-    const { events } = this.ctx.bb.sdk.threads;
-    const page = { threadId, order: "desc", limit: String(RECENT_PROMPTS), beforeSeq: String(seq) } as const;
-    const [requests, accepted, completed] = await Promise.all([
-      events.list({ ...page, types: ["client/turn/requested"] }),
-      events.list({ ...page, types: ["turn/input/accepted"] }),
-      events.list({ ...page, types: ["turn/completed"] }),
-    ]);
-    // A turn is the one its first prompt started; a prompt it took in later did not start it.
-    const first = new Map<string, { request: string; seq: number; at: number }>();
-    for (const row of accepted) {
-      const turnId = turnOf(row);
-      const request = text(record(row.data)["clientRequestId"]);
-      const other = turnId ? first.get(turnId) : undefined;
-      if (turnId && request && (!other || row.seq < other.seq)) first.set(turnId, { request, seq: row.seq, at: row.createdAt });
-    }
-    const started = new Map([...first].map(([turnId, row]) => [row.request, { turnId, ...row }]));
-    const ended = new Map(completed.flatMap((row) => (turnOf(row) ? [[turnOf(row), row.createdAt] as const] : [])));
-    for (const row of [...requests].sort((a, b) => b.seq - a.seq)) {
-      const turn = started.get(text(record(row.data)["requestId"]));
-      const origin = promptOrigin(row.data);
-      if (!turn || turn.turnId === not || startedByBb(origin)) continue;
-      return {
-        id: turn.turnId,
-        start: turn.at,
-        end: ended.get(turn.turnId) ?? null,
-        requestedAt: row.createdAt,
-        requestSeq: row.seq,
-        firstSeq: turn.seq,
-        ...origin,
-      };
+  /** The latest earlier top-level turn that had a prompt bb did not send. */
+  private async turnBefore(threadId: string, turn: TurnHead): Promise<TurnHead | null> {
+    let beforeSeq = turn.firstSeq;
+    for (let page = 0; page < MAX_HEAD_PAGES; page++) {
+      const rows = await this.recent(threadId, beforeSeq);
+      if (rows.length < PAGE_SIZE && page === 0) {
+        return foldHeads([...rows].reverse()).filter((head) => head.id !== turn.id && head.requestSeq !== null && !startedByBb(head)).at(-1) ?? null;
+      }
+      for (const row of rows) {
+        const start = startOf(row);
+        if (!start || start.id === turn.id) continue;
+        if (turn.startedAt - start.startedAt > MAX_TRACE_MS) return null;
+        const head = await this.head(threadId, promptless(start));
+        if (head.requestSeq !== null && !startedByBb(head)) return head;
+      }
+      const last = rows.at(-1);
+      if (!last || rows.length < PAGE_SIZE) break;
+      beforeSeq = last.seq;
     }
     return null;
   }
 
-  /** The top-level turn of a thread that was running at `at`, read with no content. */
-  turnsAround(threadId: string, at: number): Promise<Turn[]> {
-    if (threadId === this.own.threadId) {
-      const now = this.ctx.now();
-      const running = this.own.turns.filter((turn) => turn.start <= at && at <= (turn.end ?? now));
-      if (running.length > 0) return Promise.resolve(running);
+  recent(threadId: string, beforeSeq?: number): Promise<TraceEvent[]> {
+    const key = `${threadId}/${beforeSeq ?? ""}`;
+    let rows = this.headPages.get(key);
+    if (!rows) {
+      rows = this.ctx.bb.sdk.threads.events.list({
+        threadId, order: "desc", types: HEAD_EVENTS, limit: String(PAGE_SIZE),
+        ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),
+      });
+      this.headPages.set(key, rows);
     }
-    const key = `${threadId}@${at}`;
-    let turns = this.around.get(key);
-    if (!turns) {
-      turns = this.readAround(threadId, at);
-      this.around.set(key, turns);
-    }
-    return turns;
+    return rows;
   }
 
-  private async readAround(threadId: string, at: number): Promise<Turn[]> {
-    const { sdk } = this.ctx.bb;
-    let start: { seq: number; turnId: string } | null = null;
-    let before: string | undefined;
-    for (let page = 0; page < MAX_START_PAGES && !start; page++) {
-      const rows = await sdk.threads.events.list({
-        threadId,
-        order: "desc",
-        limit: String(START_PAGE),
-        types: ["turn/started"],
-        ...(before ? { beforeSeq: before } : {}),
+  private startRows(threadId: string, beforeSeq?: number): Promise<TraceEvent[]> {
+    const key = `${threadId}/${beforeSeq ?? ""}`;
+    let rows = this.startPages.get(key);
+    if (!rows) {
+      rows = this.ctx.bb.sdk.threads.events.list({
+        threadId, order: "desc", types: ["turn/started"], limit: String(PAGE_SIZE),
+        ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),
       });
+      this.startPages.set(key, rows);
+    }
+    return rows;
+  }
+
+  private async findStart(threadId: string, matches: (start: TurnStart) => boolean, beforeSeq?: number) {
+    for (let page = 0; page < MAX_HEAD_PAGES; page++) {
+      const rows = await this.startRows(threadId, beforeSeq);
       for (const row of rows) {
-        const turnId = turnOf(row);
-        // A subagent's turn points at the call that started it.
-        if (row.createdAt <= at && turnId && !text(record(row.data)["parentToolCallId"])) {
-          start = { seq: row.seq, turnId };
-          break;
-        }
+        const start = startOf(row);
+        if (start && matches(start)) return start;
       }
       const last = rows.at(-1);
-      if (!last || rows.length < START_PAGE) break;
-      before = String(last.seq);
+      if (!last || rows.length < PAGE_SIZE) break;
+      beforeSeq = last.seq;
     }
-    if (!start) return [];
-    const builder = new TraceBuilder({ content: false, programs: programTable(this.settings.commandPrograms) });
-    let after = start.seq - 1;
-    for (let page = 0; page < MAX_FOLD_PAGES; page++) {
-      const rows = await sdk.threads.events.list({
-        threadId,
-        afterSeq: String(after),
-        limit: String(FOLD_PAGE),
-        types: TRACE_EVENT_TYPES,
-      });
-      builder.apply(rows);
-      const last = rows.at(-1);
-      if (!last || rows.length < FOLD_PAGE || !builder.isRunning(start.turnId)) break;
-      after = last.seq;
-    }
-    return builder.snapshot(this.ctx.now()).filter((turn) => turn.id === start.turnId);
+    return null;
   }
 
-  /** The children of a thread, archived or not. */
-  async children(threadId: string): Promise<ListedThread[]> {
-    const { threads } = this.ctx.bb.sdk;
-    const lists = await Promise.all([
-      threads.list({ parentThreadId: threadId, includeHidden: true, limit: 200 }),
-      threads.list({ parentThreadId: threadId, includeHidden: true, archived: true, limit: 200 }),
-    ]);
-    const seen = new Map<string, ListedThread>();
-    for (const row of lists.flatMap((list) => (Array.isArray(list) ? (list as unknown[]) : []))) {
-      const thread = record(row);
-      const id = text(thread["id"]);
-      const createdAt = thread["createdAt"];
-      if (!id || typeof createdAt !== "number") continue;
-      const updatedAt = typeof thread["updatedAt"] === "number" ? thread["updatedAt"] : createdAt;
-      seen.set(id, { id, createdAt, updatedAt });
+  turnAround(threadId: string, at: number): Promise<Turn | undefined> {
+    const key = `${threadId}@${at}`;
+    let turn = this.around.get(key);
+    if (!turn) {
+      turn = this.readAround(threadId, at);
+      this.around.set(key, turn);
     }
-    return [...seen.values()];
+    return turn;
+  }
+
+  private async readAround(threadId: string, at: number): Promise<Turn | undefined> {
+    const start = await this.findStart(threadId, (turn) => turn.startedAt <= at);
+    if (!start) return undefined;
+    const builder = new TraceBuilder({ content: false });
+    let afterSeq = start.firstSeq - 1;
+    for (let page = 0; page < MAX_PAGES_LONG_TURN; page++) {
+      const rows = await this.ctx.bb.sdk.threads.events.list({
+        threadId, afterSeq: String(afterSeq), limit: String(PAGE_SIZE), types: TRACE_EVENT_TYPES,
+      });
+      builder.apply(rows.filter((row) => row.createdAt <= at));
+      const last = rows.at(-1);
+      if (!last || last.createdAt > at || rows.length < PAGE_SIZE || !builder.isRunning(start.id)) break;
+      afterSeq = last.seq;
+    }
+    return builder.snapshot().find((turn) => turn.id === start.id);
+  }
+
+  /** The first turn and whether the spawn request is already recorded. */
+  async firstTurn(threadId: string, recent: readonly TraceEvent[], heads: readonly TurnHead[]) {
+    const requested = recent.some((row) => row.type === "client/turn/requested");
+    if (recent.length < PAGE_SIZE) {
+      return { turn: heads[0], requested };
+    }
+    const { events } = this.ctx.bb.sdk.threads;
+    let afterSeq = 0;
+    for (let page = 0; page < MAX_HEAD_PAGES; page++) {
+      const rows = await events.list({
+        threadId, order: "asc", afterSeq: String(afterSeq), limit: String(PAGE_SIZE), types: ["turn/started"],
+      });
+      const start = rows.map(startOf).find((row) => row !== null);
+      if (start) return { turn: await this.head(threadId, promptless(start)), requested };
+      const last = rows.at(-1);
+      if (!last || rows.length < PAGE_SIZE) break;
+      afterSeq = last.seq;
+    }
+    const hasRequest = requested || (await events.list({ threadId, limit: "1", types: ["client/turn/requested"] })).length > 0;
+    return { turn: undefined, requested: hasRequest };
+  }
+
+  /** Only first prompts from the sender count, even at the edge of a page. */
+  async sentTo(target: ThreadInfo, from: string, rows: readonly TraceEvent[], heads: readonly TurnHead[]): Promise<readonly TurnHead[]> {
+    const sent = (origin: TurnHead) => {
+      const by = sentBy(target, origin);
+      return by?.cause === "message" && by.from === from;
+    };
+    if (rows.length < PAGE_SIZE) return heads.filter(sent);
+    const requests = new Map(rows.flatMap((row) => row.type === "client/turn/requested" && promptOrigin(row.data).sender === from
+      ? [[text(record(row.data)["requestId"]), row.seq] as const] : []));
+    if (requests.size === 0) return [];
+    const starts = rows.flatMap((row) => {
+      const start = startOf(row);
+      return start ? [start] : [];
+    });
+    const candidates = new Map<string, TurnStart>();
+    for (const row of rows) {
+      if (row.type !== "turn/input/accepted" || !requests.has(text(record(row.data)["clientRequestId"]))) continue;
+      const id = turnOf(row);
+      if (id) {
+        if (candidates.has(id)) continue;
+        const start = starts.find((turn) => turn.id === id) ?? await this.findStart(target.id, (turn) => turn.id === id, row.seq);
+        if (start) candidates.set(id, start);
+        continue;
+      }
+      // An unscoped accept can belong to the active turn or the next one.
+      const earlier = starts.find((turn) => turn.firstSeq < row.seq) ?? await this.findStart(target.id, () => true, rows.at(-1)?.seq);
+      const later = starts.filter((turn) => turn.firstSeq > row.seq).at(-1);
+      if (earlier) candidates.set(earlier.id, earlier);
+      if (later) candidates.set(later.id, later);
+    }
+    const requestedSeqs = new Set(requests.values());
+    const found: TurnHead[] = [];
+    for (const start of candidates.values()) {
+      const head = await this.head(target.id, promptless(start));
+      if (head.requestSeq !== null && requestedSeqs.has(head.requestSeq) && sent(head)) found.push(head);
+    }
+    return found;
+  }
+
+  /** Page active and archived children separately because the SDK filters on archived status. */
+  async children(parentThreadId: string): Promise<ListedThread[]> {
+    const all = async (archived: boolean) => {
+      const children: ListedThread[] = [];
+      for (let offset = 0; ; offset += THREAD_PAGE_SIZE) {
+        const rows = await this.ctx.bb.sdk.threads.list({ parentThreadId, includeHidden: true, archived, limit: THREAD_PAGE_SIZE, offset });
+        for (const row of rows) {
+          if (row.id === parentThreadId) continue;
+          const info = toThreadInfo(row);
+          children.push({ info, createdAt: row.createdAt, updatedAt: row.updatedAt });
+          if (!this.infos.has(info.id)) this.infos.set(info.id, Promise.resolve(info));
+        }
+        if (rows.length < THREAD_PAGE_SIZE) return children;
+      }
+    };
+    const children = (await Promise.all([all(false), all(true)])).flat();
+    return [...new Map(children.map((child) => [child.info.id, child])).values()];
   }
 }
 
 /** What is worked out for a thread's turns: where each goes, its links, and which wait. */
 class Links {
   readonly byTurn = new Map<string, { turn: SpanLink[]; calls: Map<string, SpanLink[]> }>();
+  readonly traces = new Map<string, string>();
   /** Where each turn goes that is not in a workflow run or a provider's trace. */
   readonly places = new Map<string, TurnPlace>();
   /**
@@ -413,157 +521,100 @@ class Links {
   }
 }
 
-/** The turn an event row is scoped to, if any. */
-function turnOf(row: { scope: { kind: string } }): string | null {
-  return text(record(row.scope)["turnId"]) || null;
-}
-
-/**
- * Places each turn, and links each turn whose prompt another thread sent to
- * the call that sent it, unless the turn hangs under that call already. A
- * turn whose place cannot be read just now waits a while: sent on its own, it
- * would be outside its trace for good.
- */
-async function inbound(lookup: Lookup, thread: ThreadInfo, turns: readonly Turn[], links: Links) {
+/** Places each turn and links back to its origin when it is in another trace. */
+async function inbound(lookup: Lookup, thread: ThreadInfo, turns: readonly Turn[], links: Links, persistTimeouts: boolean) {
   const { ctx } = lookup;
   for (const turn of turns) {
-    let where: Where | null;
+    let where: Where | null = null;
     try {
       where = await lookup.where(thread, turn);
     } catch (cause) {
-      const until = (turn.end ?? ctx.now()) + PLACE_WAIT_MS;
-      if (until > ctx.now()) links.hold(turn.id, until);
       ctx.bb.log.debug(`Could not place turn ${turn.id} of ${thread.id}: ${errorMessage(cause)}`);
-      continue;
     }
-    if (where?.cause && where.rootThreadId) {
-      const { traceId, parentSpanId, cause, rootThreadId } = where;
-      links.places.set(turn.id, { traceId, parentSpanId, cause, rootThreadId });
+    if (!where) {
+      const until = (turn.end ?? ctx.now()) + PLACE_WAIT_MS;
+      if (until > ctx.now()) {
+        links.hold(turn.id, until);
+        continue;
+      }
+      try {
+        where = await lookup.timedOut(thread, turn, persistTimeouts);
+      } catch (cause) {
+        ctx.bb.log.debug(`Could not save placement of turn ${turn.id} of ${thread.id}: ${errorMessage(cause)}`);
+        links.hold(turn.id, ctx.now());
+        continue;
+      }
     }
+    links.traces.set(turn.id, where.traceId);
+    if (where.cause) links.places.set(turn.id, where);
     try {
       const origin = await lookup.origin(thread, turn);
       if (!origin) continue;
       const { sender, found } = origin;
       const type = origin.cause === "spawn" ? "spawn_origin" : "message_origin";
-      const link = await lookup.ref(sender, found.turn, found.span?.id ?? "turn", type);
-      // The turn hangs under that span: the link would say the same again.
-      if (link && where && link.traceId === where.traceId && link.spanId === where.parentSpanId) continue;
-      links.add(turn.id, null, link);
+      links.add(turn.id, null, await lookup.ref(sender, promptless(found.turn), found.span?.id ?? "turn", type, where.traceId));
     } catch (cause) {
       ctx.bb.log.debug(`Could not link turn ${turn.id} of ${thread.id} to who started it: ${errorMessage(cause)}`);
     }
   }
 }
 
-/** A turn of a thread, from the events of its prompt and of its start. */
-function headOf(
-  request: { seq: number; createdAt: number; data: unknown },
-  started: { turnId: string; seq: number; at: number },
-): TurnHead {
-  return {
-    id: started.turnId,
-    start: started.at,
-    end: null,
-    requestedAt: request.createdAt,
-    requestSeq: request.seq,
-    firstSeq: started.seq,
-    ...promptOrigin(request.data),
-  };
-}
-
-/** The first turn a thread ran, which its spawn prompt started. */
-async function firstTurn(lookup: Lookup, threadId: string): Promise<TurnHead | null> {
-  const { events } = lookup.ctx.bb.sdk.threads;
-  const [starts, requests, accepted] = await Promise.all([
-    events.list({ threadId, limit: "20", types: ["turn/started"] }),
-    events.list({ threadId, limit: "20", types: ["client/turn/requested"] }),
-    events.list({ threadId, limit: "20", types: ["turn/input/accepted"] }),
-  ]);
-  const row = starts.find((event) => turnOf(event) && !text(record(event.data)["parentToolCallId"]));
-  const turnId = row ? turnOf(row) : null;
-  if (!row || !turnId) return null;
-  const started = { turnId, seq: row.seq, at: row.createdAt };
-  const taken = accepted.find((event) => turnOf(event) === turnId);
-  const request = taken && requests.find((event) => text(record(event.data)["requestId"]) === text(record(taken.data)["clientRequestId"]));
-  if (request) return headOf(request, started);
-  // Started with no prompt that can be read: placed as a turn of its own.
-  return { id: turnId, start: row.createdAt, end: null, requestedAt: null, requestSeq: row.seq, firstSeq: row.seq, sender: null, initiator: null, source: null };
-}
-
-/** The prompts this thread sent `target` while one of `turns` ran, and the turns of `target` they started. */
-async function sentTo(lookup: Lookup, from: string, target: string, turns: readonly Turn[], now: number) {
-  const { sdk } = lookup.ctx.bb;
-  const [requests, accepted] = await Promise.all([
-    sdk.threads.events.list({ threadId: target, order: "desc", limit: String(RECENT_PROMPTS), types: ["client/turn/requested"] }),
-    sdk.threads.events.list({ threadId: target, order: "desc", limit: String(RECENT_PROMPTS), types: ["turn/input/accepted"] }),
-  ]);
-  const started = new Map<string, { turnId: string; seq: number; at: number }>();
-  for (const row of accepted) {
-    const request = text(record(row.data)["clientRequestId"]);
-    const turnId = turnOf(row);
-    if (request && turnId) started.set(request, { turnId, seq: row.seq, at: row.createdAt });
-  }
-  const within = (at: number) => turns.some((turn) => turn.start <= at && at <= (turn.end ?? now));
-  return requests.flatMap((row) => {
-    const data = record(row.data);
-    const turn = started.get(text(data["requestId"]));
-    if (text(data["senderThreadId"]) !== from || !turn || !within(row.createdAt)) return [];
-    return [{ at: row.createdAt, head: headOf(row, turn) }];
-  });
-}
-
-/**
- * Links the calls of these turns that spawned a thread or messaged one to the
- * turns they started, unless that turn is in the call's own trace, where it
- * hangs under the call.
- */
+/** Links calls to the turns they started when those turns are in other traces. */
 async function outbound(lookup: Lookup, thread: ThreadInfo, turns: readonly Turn[], links: Links) {
+  if (turns.length === 0) return;
   const now = lookup.ctx.now();
-  const first = turns[0];
-  if (!first) return;
-  const from = first.start;
-  const to = Math.max(...turns.map((turn) => turn.end ?? now));
+  const from = Math.min(...turns.map((turn) => turn.startedAt));
   const link = async (found: CallAt, target: ThreadInfo, head: TurnHead, type: LinkType) => {
-    const ref = await lookup.ref(target, head, "turn", type);
-    const mine = links.places.get(found.turn.id);
-    if (ref && mine && ref.traceId === mine.traceId) return;
-    links.add(found.turn.id, found.span?.id ?? null, ref);
+    const traceId = links.traces.get(found.turn.id);
+    if (!traceId) return;
+    links.add(found.turn.id, found.span?.id ?? null, await lookup.ref(target, head, "turn", type, traceId));
   };
-  const children = (await lookup.children(thread.id)).filter((child) => child.id !== thread.id);
-  // A child created while a turn ran was spawned by it.
-  for (const child of children) {
-    if (links.full) return;
-    const found = child.createdAt >= from && child.createdAt <= to ? callAt(turns, child.createdAt) : null;
-    if (!found) continue;
-    const [info, started] = await Promise.all([lookup.info(child.id), firstTurn(lookup, child.id)]);
-    if (!info) continue;
-    if (!started) {
-      // Not started yet, as in a worktree still being made or a queue: the
-      // turn waits for it a while, so its call can link to the turn it starts.
-      const until = child.createdAt + CHILD_START_WAIT_MS;
-      if (until > now) links.hold(found.turn.id, until);
-      continue;
-    }
-    await link(found, info, started, "spawned_thread");
+  const children = await lookup.children(thread.id);
+  const targets = new Set(children.filter((child) => child.updatedAt >= from)
+    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_TARGETS).map((child) => child.info.id));
+  const parentId = threadId(thread.parentThreadId);
+  if (parentId && parentId !== thread.id) targets.add(parentId);
+  const candidates = children.flatMap((child) => {
+    const found = callAt(turns, child.createdAt);
+    return found || targets.has(child.info.id) ? [{ child: child.info, found, createdAt: child.createdAt }] : [];
+  });
+  if (parentId && targets.has(parentId) && !candidates.some(({ child }) => child.id === parentId)) {
+    const parent = await lookup.info(parentId);
+    if (parent) candidates.push({ child: parent, found: null, createdAt: 0 });
   }
-  // A message goes to a child, or back to the parent. The children busy
-  // since the first of these turns began are the ones it may have gone to.
-  const targets = children
-    .filter((child) => child.updatedAt >= from)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, MAX_TARGETS)
-    .map((child) => child.id);
-  const parent = threadId(thread.parentThreadId);
-  if (parent && parent !== thread.id) targets.push(parent);
-  for (const target of targets) {
-    if (links.full) return;
-    const prompts = await sentTo(lookup, thread.id, target, turns, now);
-    if (prompts.length === 0) continue;
-    const info = await lookup.info(target);
-    if (!info) continue;
-    for (const prompt of prompts) {
-      const found = callAt(turns, prompt.at);
-      if (found) await link(found, info, prompt.head, "messaged_thread");
+
+  // Keep the work bounded per batch and reuse one prompt page for both kinds of link.
+  for (let offset = 0; offset < candidates.length && !links.full; offset += MAX_TARGETS) {
+    const batch = await Promise.allSettled(candidates.slice(offset, offset + MAX_TARGETS).map(async (candidate) => {
+      const rows = await lookup.recent(candidate.child.id);
+      const heads = rows.length < PAGE_SIZE ? foldHeads([...rows].reverse()) : [];
+      return { ...candidate, rows, heads };
+    }));
+    for (const result of batch) {
+      if (links.full) return;
+      if (result.status === "rejected") {
+        lookup.ctx.bb.log.debug(`Could not read prompts of a thread related to ${thread.id}: ${errorMessage(result.reason)}`);
+        continue;
+      }
+      const { child, found, createdAt, rows, heads } = result.value;
+      try {
+        if (found) {
+          const first = await lookup.firstTurn(child.id, rows, heads);
+          if (first.turn) {
+            await link(found, child, first.turn, "spawned_thread");
+          } else if (!links.places.has(found.turn.id) || !first.requested) {
+            const until = createdAt + CHILD_START_WAIT_MS;
+            if (until > now) links.hold(found.turn.id, until);
+          }
+        }
+        if (!targets.has(child.id)) continue;
+        for (const head of await lookup.sentTo(child, thread.id, rows, heads)) {
+          const call = head.requestedAt === null ? null : callAt(turns, head.requestedAt);
+          if (call) await link(call, child, head, "messaged_thread");
+        }
+      } catch (cause) {
+        lookup.ctx.bb.log.debug(`Could not link the calls of ${thread.id} to ${child.id}: ${errorMessage(cause)}`);
+      }
     }
   }
 }
@@ -577,23 +628,20 @@ export interface ResolvedLinks {
   holds: ReadonlyMap<string, number>;
 }
 
-/**
- * Where these turns of a thread go, and their links. Never throws: a link
- * that cannot be worked out is left out, and a turn that cannot be placed
- * waits a while and is then sent as a trace of its own.
- */
+/** Resolve placements and best-effort links without throwing into the export. */
 export async function turnLinks(
   ctx: ExportContext,
-  settings: ExportSettings,
   thread: ThreadInfo,
   turns: readonly Turn[],
+  place: ThreadPlacement,
+  persistTimeouts = false,
 ): Promise<ResolvedLinks> {
   const links = new Links();
   if (turns.length === 0) return links;
-  const lookup = new Lookup(ctx, settings, { threadId: thread.id, turns });
-  await inbound(lookup, thread, turns, links);
+  const lookup = new Lookup(ctx, thread, place);
+  await inbound(lookup, thread, turns, links, persistTimeouts);
   try {
-    await outbound(lookup, thread, turns, links);
+    await outbound(lookup, thread, turns.filter((turn) => links.traces.has(turn.id)), links);
   } catch (cause) {
     ctx.bb.log.debug(`Could not link the calls of ${thread.id} to the threads they started: ${errorMessage(cause)}`);
   }

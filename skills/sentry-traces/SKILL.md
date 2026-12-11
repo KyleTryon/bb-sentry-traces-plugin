@@ -104,7 +104,8 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
     tell` call; a turn bb started is under the thread's latest turn that bb
     did not start, when that one began in the last 24 hours. `bb.turn.cause`
     (`user`, `spawn`, `message`, `system`) says which, and
-    `bb.trace.root_thread_id` names the thread at the trace's root. A turn is
-    a trace of its own instead when the sender's turn was not sent (its
-    project is excluded, or it ended before sending was on). Turns sent
-    before the plugin was upgraded stay in their old traces, one per turn.
+    `bb.trace.root_thread_id` names the thread at the trace's root. A root or
+    other span can be missing because its project was excluded or export
+    skipped the turn. A turn more than 12 causal steps from the original
+    root starts a trace of its own. Turns sent before an upgrade keep the
+    trace IDs sent at the time.

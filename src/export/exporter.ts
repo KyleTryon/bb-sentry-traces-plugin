@@ -30,6 +30,7 @@ import {
   TRACE_PREFIX,
 } from "./constants.js";
 import { readCostTotal, readUsage } from "./read.js";
+import { forgetPlacementRoots } from "./links.js";
 import { clearRetry, retries, scheduleRetry } from "./retries.js";
 import { previewThread, exportThread } from "./thread.js";
 import { sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./runs.js";
@@ -49,19 +50,7 @@ import {
 import type { ExportContext, ExportOutcome, ExporterDeps, ExportSettings, Stats, ThreadState } from "./types.js";
 import { type ResourceInfo } from "../core/otlp.js";
 import { type SentryTarget } from "../sentry.js";
-import { toThreadInfo, type ThreadInfo } from "../thread.js";
-
-/**
- * Whether a failed read of a thread says the thread is gone, as bb's 404
- * does, rather than that bb could not answer this once.
- */
-function threadGone(cause: unknown): boolean {
-  const field = (name: string): unknown =>
-    typeof cause === "object" && cause !== null ? (cause as Record<string, unknown>)[name] : undefined;
-  const code = field("code");
-  if (field("status") === 404 || (typeof code === "string" && /not_found$/.test(code))) return true;
-  return /\b404\b|not found/i.test(errorMessage(cause));
-}
+import { threadGone, toThreadInfo, type ThreadInfo } from "../thread.js";
 
 /** Waits for `work`, but no longer than `ms`. */
 async function atMost(ms: number, work: Promise<unknown>): Promise<void> {
@@ -209,6 +198,7 @@ export class Exporter {
         forgetThreadProgress(this.ctx, THREAD_KEY + threadId);
         await kv(this.ctx).delete(THREAD_KEY + threadId);
         await kv(this.ctx).delete(RETRY_PREFIX + threadId);
+        await forgetPlacementRoots(this.ctx, threadId);
         await this.providers.deleteClaim(threadId);
       } catch (cause) {
         this.ctx.bb.log.debug(`Could not forget ${threadId}: ${errorMessage(cause)}`);
@@ -299,7 +289,9 @@ export class Exporter {
       await this.serialize(threadId, async () => {
         const latest = await kv(this.ctx).get<ThreadState>(key);
         if (!latest || this.ctx.now() - latest.updatedAt <= THREAD_KEEP_MS) return;
-        if ((await kv(this.ctx).get(RETRY_PREFIX + threadId)) === undefined) await kv(this.ctx).delete(key);
+        if ((await kv(this.ctx).get(RETRY_PREFIX + threadId)) !== undefined) return;
+        await forgetPlacementRoots(this.ctx, threadId);
+        await kv(this.ctx).delete(key);
       });
     }
   }

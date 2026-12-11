@@ -53,6 +53,28 @@ All notable changes to this plugin are listed here. Versions follow
   unavailable, retry the checkpoint before sending again. Reloads give an
   in-flight turn time to finish and save.
 - Treat item types that match inherited object properties as tools.
+- Fixed: each turn more than 12 causal steps from its request's root starts
+  its own trace in either export order.
+- Fixed: a long-running or quiet sender can still be found at the time it
+  spawned or messaged a thread.
+- Fixed: overlapping calls of the same rank are matched by their start time,
+  so later completions cannot change the receiver's parent span.
+- Fixed: a temporary failure to read a sender or its placement holds the
+  receiving turn for up to 15 minutes. The plugin remembers any root chosen
+  at the timeout.
+- Changed: turning export off or excluding a project can leave missing
+  spans in a request's trace, but no longer changes where its turns go.
+- Changed: a parent with a spawn prompt already recorded can send its spans
+  and usage before its child starts, when both will share the request trace.
+- Fixed: messages accepted as steering no longer link to the turn they steered.
+- Fixed: the recorded turn start decides the 24-hour wake-up window and
+  whether a queued turn started inside a provider's trace.
+- Fixed: spawn links can find children beyond the first page, with fewer
+  reads for threads with many children.
+- Fixed: spawn links target the child's first top-level turn even when
+  its recent history only contains later turns.
+- Fixed: trace ancestry and message links use the first accepted prompt
+  even when bb accepted it before the turn started.
 
 ## 0.4.0
 

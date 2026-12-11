@@ -1517,6 +1517,7 @@ describe("turn dimensions and rollups", () => {
     replies: [],
     thoughts: [],
     start: T,
+    startedAt: T,
     end: T + 10_000,
     status: "completed",
     error: null,
@@ -1695,7 +1696,7 @@ describe("callAt", () => {
     ...more,
   });
   const turnWith = (id: string, from: number, to: number | null, spans: Span[]) =>
-    ({ id, start: T + from, end: to === null ? null : T + to, spans }) as Turn;
+    ({ id, start: T + from, startedAt: T + from, end: to === null ? null : T + to, spans }) as Turn;
 
   it("finds the turn running at the time, and the call in it that ran `bb thread`", () => {
     const spawn = call("spawn", 1_000, 2_000, { program: { name: "bb", category: "agent" }, subcommand: "bb thread spawn" });
@@ -1703,7 +1704,7 @@ describe("callAt", () => {
     const longer = call("watch", 0, 9_000, { program: { name: "npm", category: "package" } });
     const turns = [turnWith("t1", 0, 500, []), turnWith("t2", 600, 10_000, [longer, other, spawn])];
     expect(callAt(turns, T + 1_500)).toMatchObject({ turn: { id: "t2" }, span: { id: "spawn" } });
-    // Without a `bb thread` call, another `bb` call, then the shortest of the rest.
+    // Without a `bb thread` call, another `bb` call takes precedence.
     expect(callAt(turns, T + 800)?.span?.id).toBe("other");
     expect(callAt(turns, T + 5_000)?.span?.id).toBe("watch");
   });

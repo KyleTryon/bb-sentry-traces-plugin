@@ -54,7 +54,7 @@ unencrypted.
 | `enabled` | `false` | Send traces. |
 | `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. See [What is sent](#what-is-sent). |
 | `environment` | none | A name for Sentry's environment filter, such as `laptop`: no spaces or slashes, not `None`, at most 64 characters. |
-| `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose threads are never read for export or sent. |
+| `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose turns are never sent. Related threads may be read with content capture off to place other turns. |
 | `organization` | none | Your Sentry organization's slug (`acme`), hostname (`acme.sentry.io`), or the address of one of its pages. A self-hosted Sentry needs its `/organizations/<slug>/` address. Used for the **View in Sentry** thread menu action, `link`, and `status`. It is never sent. |
 | `commandPrograms` | none | More program names to report on command spans, such as `deploy-tool, ship:deploy`. `:category` sets a category; otherwise it is `custom`. See [Command programs](docs/attributes.md#command-programs). |
 
@@ -87,6 +87,9 @@ invoke_agent claude-code                a turn you started
 │     └─ execute_tool …
 └─ invoke_agent claude-code             bb woke the thread when the child finished
 ```
+
+Export settings may leave gaps in a request's trace without changing its
+ID. Turns more than 12 causal steps from its root start their own traces.
 
 A [workflow run](docs/how-it-works.md#workflow-runs) is one trace across its
 workers, and another plugin can group threads into a trace of its own as a

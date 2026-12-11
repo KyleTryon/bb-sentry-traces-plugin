@@ -341,8 +341,9 @@ A turn that has no trace to join is the root of a trace of its own, and
 keeps its `bb.turn.cause`; its `bb.trace.root_thread_id` is then its own
 thread. That is a `system` turn whose earlier turn started more than 24
 hours before, or that has none, and a `spawn` or `message` turn whose
-sender's turn is not sent (its project is not sent, or it ended before
-sending was turned on) or is in a workflow run or a trace provider's trace.
+sender is in a workflow run or a trace provider's trace. Turns beyond 12
+causal steps also start their own traces. Export settings and limits can
+leave the root or other spans missing without changing the trace ID.
 
 `bb.trace.root_thread_id` is the same on every turn of a trace, however
 deep, so `bb.trace.root_thread_id:<thread id>` finds every span the
@@ -352,9 +353,10 @@ children, one level down. Neither `bb.turn.cause` nor
 `bb.trace.root_thread_id` is on a turn in a workflow run or a trace
 provider's trace, which keeps its place there.
 
-A turn that spawned a thread waits to be sent until that thread's first turn
-starts, up to 15 minutes after the thread was created; the turns after it
-are sent meanwhile, and the usage waits with it.
+A turn that spawned a thread can wait for its first turn to start, up to
+15 minutes after the thread was created. It waits if it is in a workflow
+or provider trace or if the child has no recorded request yet. Later turns
+can be sent meanwhile, and the thread's usage waits with the spawning turn.
 
 ### Links across traces
 
@@ -370,10 +372,10 @@ section, named after the link's type (`spawned_thread.trace_id`,
 | The `execute_tool` call that messaged a thread | The turn the message started | `messaged_thread` |
 | The turn a message started | The call that sent it | `message_origin` |
 
-The two sides are in different traces when one of them is in a workflow run
-or a trace provider's trace, or when a spawned thread started after the 15
-minute wait, so the call's turn was already sent without it. Inside one
-trace there are no links: the parent and child relation says the same.
+The two sides can be in different traces when one of them is in a workflow
+or provider trace, or when a deep chain splits. A call already sent when
+the child starts cannot gain a new link. Inside one trace the parent and
+child relation replaces the link.
 
 `sentry.link.type` is the only attribute a link carries: Sentry keeps no
 other attribute on a span link, and counts any other as dropped.
@@ -381,11 +383,11 @@ other attribute on a span link, and counts any other as dropped.
 this one handles; the others are this plugin's. Each link is marked sampled.
 The other thread's id is on the linked span itself, as `bb.thread.id`.
 
-A message is found from the side of the thread that sent it only when it
-went to one of its children or its parent; the thread that got it always
-finds the call that sent it. Links are left out when the other thread is in
-a project that is not sent, its turn ended before sending was turned on, or
-it cannot be read. Sentry does not search or group by links.
+A message is found from the sending side when it went to one of its
+children or its parent. Only the first prompt of a turn counts. A link is
+left out if its target cannot be placed. If export settings or limits skip
+that turn, the linked span can be missing in Sentry. Sentry does not search
+or group by links.
 
 ## Workflow runs and trace providers
 

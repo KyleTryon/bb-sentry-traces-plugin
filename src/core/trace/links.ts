@@ -31,12 +31,12 @@ function rank(span: Span): number {
 
 /**
  * The top-level turn of `turns` running at `at`, and the call in it running
- * then: the best ranked, then the shortest, then the latest to start. A
+ * then: the best ranked, then the latest to start. A
  * subagent's own run is not a call; the calls it made are.
  */
 export function callAt(turns: readonly Turn[], at: number): CallAt | null {
   const turn = turns
-    .filter((candidate) => candidate.start <= at && (candidate.end === null || at <= candidate.end))
+    .filter((candidate) => candidate.startedAt <= at && (candidate.end === null || at <= candidate.end))
     .at(-1);
   if (!turn) return null;
   const running = turn.spans.filter(
@@ -45,9 +45,9 @@ export function callAt(turns: readonly Turn[], at: number): CallAt | null {
       span.start <= at &&
       (span.end === null || at <= span.end),
   );
-  const length = (span: Span) => (span.end ?? Number.POSITIVE_INFINITY) - span.start;
+  // Call duration can still change when the receiver is exported first.
   const [best] = running.sort(
-    (a, b) => rank(a) - rank(b) || length(a) - length(b) || b.start - a.start,
+    (a, b) => rank(a) - rank(b) || b.start - a.start,
   );
   return { turn, span: best ?? null };
 }

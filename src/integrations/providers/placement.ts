@@ -10,11 +10,11 @@ import type { TraceContext } from "./types.js";
  * that started after the end is the thread's own and gets its own trace.
  */
 export function contextForTurn(
-  turn: { start: number },
+  turn: { startedAt: number },
   context: TraceContext | null,
 ): TraceContext | null {
   if (!context || context.endedAt === null) return context;
-  return turn.start >= context.endedAt ? null : context;
+  return turn.startedAt >= context.endedAt ? null : context;
 }
 
 /** A bb Workflows run, as a provider's span can name it: by run id or by script name. */

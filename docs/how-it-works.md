@@ -16,9 +16,10 @@ not follow redirects, so the key never goes anywhere but the DSN's host.
 - Each accepted turn is checkpointed in plugin storage before the next send.
   If a save fails, the exporter keeps the checkpoint in memory and retries
   the save before sending again. Reload waits up to 15 seconds for in-flight
-  work to finish and save. Trace and span ids are hashes of stable keys.
-  After 90 days of inactivity, the thread's record is dropped. Its next
-  export starts at its newest turn.
+  work to finish and save. Trace and span IDs are hashes of stable keys.
+  The plugin also saves placement roots chosen at a timeout. After 90 days
+  of inactivity, the thread's record is dropped. Its next export starts at
+  its newest turn.
 - A failed send is logged and retried with backoff (1 minute up to 1 hour,
   8 attempts). Failures never affect a thread or a run. Turning export off or
   changing the DSN takes effect before the next turn of an export in
@@ -52,12 +53,14 @@ span of the turn in `bb.turn.cause`:
    with `bb thread spawn` or `bb thread tell`, goes in the trace of the turn
    that sent it. Its `invoke_agent` span hangs under the `execute_tool` span
    of that call, or under the sending turn's `invoke_agent` span when no call
-   was running then.
+   was running then. The first accepted prompt determines placement, even
+   when bb accepts it before the turn starts. Steering leaves it in place.
 2. **`system`**: a turn bb itself started (`bb.turn.initiator: system`), as
    when a child finishes and bb wakes its parent, goes in the trace of the
    thread's latest earlier turn that bb did not start, under that turn's
    `invoke_agent` span. So a wake-up turn, and whatever it spawns, stays in
-   the request that led to it. When that earlier turn started more than 24
+   the request that led to it. The 24-hour window uses bb's recorded turn
+   starts, excluding time spent queued. When that earlier turn started more than 24
    hours before, or there is none, the turn is a trace of its own. A turn bb
    started with no prompt, as when a background agent finishes, counts too.
 3. **`user`**: any other turn is the root of a new trace.
@@ -73,21 +76,28 @@ caused.
 - **Spans are sent as their turns end.** A child's `invoke_agent` span can
   start after the call span it hangs under has ended, and end long after it.
   A trace lasts as long as the whole request, not one turn.
-- **Ids do not depend on the order of sending.** Each side works the other's
-  ids out from the other thread's events, so a child lands under the same
-  span whichever thread is sent first. A turn whose sender cannot be read
-  just now waits, up to 15 minutes, so it is not sent outside its trace.
+- **Ancestry is measured from the request's root.** A turn more than 12
+  causal steps from the original root starts its own trace in either export
+  order. The sender's calls are read at the time its prompt went out.
+- **A temporary read failure can delay placement.** A turn whose ancestry
+  cannot be read waits up to 15 minutes from its end. If the read still
+  fails, it becomes the root of its own trace and that choice is kept for
+  future exports.
 - **Links join what is in different traces.** A span link is used only where
   the two sides cannot share a trace, as when one of them is in a workflow
-  run or a trace provider's trace. A turn that spawned a thread waits up to
-  15 minutes for it to start, so its call can link to that thread's first
-  turn. Inside one trace the parent and child relation replaces the link.
-- **A sender that is not sent is not joined.** When the sending turn is in
-  a project that is not sent, or ended before sending was turned on, the
-  turn it started is a trace of its own.
+  run or a trace provider's trace. A spawning turn waits up to 15 minutes
+  for a child to start if the parent is in one of those traces or the child
+  has no recorded request yet. Inside one trace the parent and child
+  relation replaces the link.
+- **Export settings can leave gaps in a trace.** The exporter alone decides
+  which turns to send. Placement can read related turns with content capture
+  off even when they are in an excluded project. A request retains its trace
+  ID while export is off or a project is excluded. Its root or other spans
+  may be missing in Sentry.
 - **Workflow runs and trace providers come first.** A thread in a workflow
   run or a trace provider's trace keeps its place there, and carries neither
-  `bb.turn.cause` nor `bb.trace.root_thread_id`.
+  `bb.turn.cause` nor `bb.trace.root_thread_id`. Provider placement uses bb's
+  recorded start, even when the prompt was queued before the trace ended.
 
 Every span of a child's turn also carries `bb.thread.parent_id`. See
 [threads that start or message other threads](attributes.md#threads-that-start-or-message-other-threads).

@@ -45,7 +45,7 @@ export function forgetThreadProgress(ctx: ExportContext, key: string): void {
 }
 
 /** When sending last became possible after it was not, or null if it never did while loaded. */
-export async function sendingSince(ctx: ExportContext): Promise<number | null> {
+async function sendingSince(ctx: ExportContext): Promise<number | null> {
   return (await kv(ctx).get<number>(SENDING_SINCE_KEY)) ?? null;
 }
 

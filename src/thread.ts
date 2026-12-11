@@ -1,4 +1,4 @@
-import { type Json, text } from "./core/text.js";
+import { errorMessage, record, type Json, text } from "./core/text.js";
 
 /** What the exporter reads from a bb thread, beside its events. */
 export interface ThreadInfo {
@@ -51,4 +51,15 @@ export function toThreadInfo(thread: { id: string } & Json): ThreadInfo {
     workspaceKind: optional(thread['environmentWorkspaceDisplayKind']),
     branch: optional(thread['environmentBranchName']),
   };
+}
+
+/**
+ * Whether a failed read of a thread says the thread is gone, as bb's 404
+ * does, rather than that bb could not answer this once.
+ */
+export function threadGone(cause: unknown): boolean {
+  const fields = record(cause);
+  const code = fields["code"];
+  if (fields["status"] === 404 || (typeof code === "string" && /not_found$/.test(code))) return true;
+  return /\b404\b|not found/i.test(errorMessage(cause));
 }
