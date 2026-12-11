@@ -270,8 +270,13 @@ async function sweepTrace(
   if (trace !== null) {
     const { kept, tooOld, out } = inTime(trace, entry.firstSeenAt, now);
     if (sent.size === 0 && trace.spans.length > 0 && tooOld === trace.spans.length) {
-      // A report of a trace long over, nothing of it sent here: retired with a receipt, unsent.
+      // A report of a trace long over, nothing of it sent here: retired with a
+      // receipt, unsent but for a root for the turns already sent into it.
+      const root = deletedTraceSpans(entry, { from: entry.firstSeenAt, to: now }, settings.captureContent, "too_old");
+      const result = await sendSpans(target, root, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
+      if (!result.ok) return failedRun(ctx, `trace ${id}`, key, result, entry, root, () => null, undefined, trace.spans.length);
       await dropTrace(ctx, key, { ...entry, abandonedAt: now });
+      await recordSuccess(ctx, { turns: 0, spans: result.spans });
       const message = outOfTimeMessage(id, trace.spans.length);
       ctx.bb.log.warn(message);
       await recordFailure(ctx, message, trace.spans.length);

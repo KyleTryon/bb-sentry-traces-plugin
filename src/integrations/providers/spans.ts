@@ -48,10 +48,16 @@ function rootName(provider: string, pipeline: string | null, traceKey: string): 
 }
 
 /**
- * A root for a trace its provider no longer has, so the thread turns already
+ * A root for a trace whose own spans will never be sent, as its provider no
+ * longer has it or they all started too long ago, so the thread turns already
  * sent into it are not left without one.
  */
-export function deletedTraceSpans(ref: TraceRef, seen: { from: number; to: number }, captureContent = false): OtlpSpan[] {
+export function deletedTraceSpans(
+  ref: TraceRef,
+  seen: { from: number; to: number },
+  captureContent = false,
+  state: "deleted" | "too_old" = "deleted",
+): OtlpSpan[] {
   return [
     otlpSpan({
       traceId: providerTraceId(ref.provider, ref.traceKey),
@@ -62,7 +68,7 @@ export function deletedTraceSpans(ref: TraceRef, seen: { from: number; to: numbe
       attributes: {
         ...traceAttributes(ref, captureContent),
         "sentry.op": `${ref.provider}.trace`,
-        "bb.trace.state": "deleted",
+        "bb.trace.state": state,
         // The trace's real times went with it; these are when this plugin saw it.
         "bb.inferred": true,
       },

@@ -319,7 +319,7 @@ describe("provider attributes", () => {
         { key: "s2", name: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", start: 3, end: 4 },
       ],
     });
-    for (const spans of [providerSpans(ref, trace, false), providerSpans(ref, trace, true), deletedTraceSpans(ref, { from: 1, to: 5 })]) {
+    for (const spans of [providerSpans(ref, trace, false), providerSpans(ref, trace, true), deletedTraceSpans(ref, { from: 1, to: 5 }), deletedTraceSpans(ref, { from: 1, to: 5 }, false, "too_old")]) {
       expect(wire(spans)).not.toContain("TEXT");
       expect(wire(spans)).not.toContain("ghp_");
       for (const span of spans) {

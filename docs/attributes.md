@@ -448,7 +448,7 @@ Providers can also supply their own keys under the
 | `bb.agent.id` | The agent id supplied by a trace provider for a thread, also on its workflow call when available. Sent with capture off only when it is a plain id that does not look like a secret. With capture on, scrubbed and kept to one short line. |
 | `bb.agent.name` | The agent name supplied by a trace provider, on the workflow call for that agent's thread. Sent with capture off only when it is an identifier that does not look like a secret. With capture on, scrubbed and kept to one short line. |
 | `bb.trace.provider`, `bb.trace.key` | The provider and the trace key it reported. The key is only sent when it meets the [identifier rules](trace-provider-contract.md#attributes). |
-| `bb.trace.state` | `open` when a provider trace aged out while still open, or `deleted` when its provider no longer has it. On the root span. |
+| `bb.trace.state` | `open` when a provider trace aged out while still open, `deleted` when its provider no longer has it, or `too_old` when every span it reported started too long ago to send. On the root span. |
 
 ## Test traces
 

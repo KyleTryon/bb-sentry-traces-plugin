@@ -169,9 +169,11 @@ from what an agent ran up.
   after it would be sent, is never sent and is counted as dropped. The
   rest of the trace and its root still go. A report whose spans all
   started that long ago, of a trace nothing was sent of, is retired
-  unsent. A trace whose provider reuses its key after the receipt is gone
+  unsent but for a root marked `bb.trace.state: "too_old"`, for the turns
+  already sent into it. A trace whose provider reuses its key after the receipt is gone
   can have its root sent again with new times: when it was reported
-  deleted or with no spans, or when the reused key brings spans of its own.
+  deleted, with no spans or only spans too old to send, or when the reused
+  key brings spans of its own.
   A system clock that runs a day or more behind drops a provider's spans
   as too far ahead.
 - **Some model names cannot be told from other text.** <a id="model-names"></a>
