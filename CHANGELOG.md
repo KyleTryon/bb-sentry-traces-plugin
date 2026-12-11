@@ -16,8 +16,7 @@ All notable changes to this plugin are listed here. Versions follow
   `groq/meta-llama/llama-4-scout-17b-16e-instruct` are sent when both the
   gateway and the vendor are listed; Hugging Face's `hf.co/<org>/<model>`
   and Fireworks' `accounts/<account>/models/<model>` (optionally under
-  `fireworks/` or `fireworks_ai/`) are sent as well. This replaces the
-  three-part rule of the previous unreleased change.
+  `fireworks/` or `fireworks_ai/`) are sent as well.
 - **Breaking:** `gen_ai.response.model` is now the bare name Sentry prices,
   without a gateway or vendor prefix, a leading `~`, `[1m]` or a
   routing-only suffix such as `:nitro` (`openrouter/z-ai/glm-5.3` answers
