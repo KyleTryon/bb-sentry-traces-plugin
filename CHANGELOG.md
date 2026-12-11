@@ -90,8 +90,10 @@ All notable changes to this plugin are listed here. Versions follow
   (`mcp__<server>__bb_workflow_run`).
 - A sent workflow run keeps its placement after its entry is dropped: a
   receipt of where it went is kept for 30 days, so a worker turn that comes
-  days later joins the same trace and the run is not sent again. A worker of
-  a run started more than 30 days ago is exported as a thread of its own.
+  days later joins the same trace and the run is not sent again. A run
+  pushed out by the 200-run cap keeps its receipt too. A worker of a run
+  started more than 30 days ago, or before a receipt the 1,000-receipt cap
+  dropped early, is exported as a thread of its own.
 - A turn or workflow run sent part way names or withholds each model in its
   retry as its sent part did, whatever bb's catalog says by then.
 - bb's model-catalog cache keeps at most 50 lists and drops those past their
@@ -100,7 +102,8 @@ All notable changes to this plugin are listed here. Versions follow
   ended provider trace fails.
 - A provider report whose spans all started too long ago now sends a root
   marked `bb.trace.state: "too_old"` for the turns already sent into its
-  trace, instead of leaving them without one.
+  trace, instead of leaving them without one. A turn claimed under a span
+  too old to send hangs under the root.
 - With content capture on, a header or flag credential longer than 4,096
   characters (`Authorization`, key and token headers, `Cookie`, `curl -u`,
   `mysql -p`) is redacted whole; only its first 4,096 characters were.
