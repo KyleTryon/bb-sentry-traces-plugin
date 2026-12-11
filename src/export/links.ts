@@ -284,7 +284,7 @@ class Lookup {
     let afterSeq = turn.firstSeq;
     for (let page = 0; page < MAX_HEAD_PAGES; page++) {
       const rows = await events.list({
-        threadId, afterSeq: String(afterSeq), limit: String(PAGE_SIZE),
+        threadId, order: "asc", afterSeq: String(afterSeq), limit: String(PAGE_SIZE),
         types: ["turn/input/accepted", "turn/started", "turn/completed"],
       });
       for (const row of rows) {
@@ -386,13 +386,24 @@ class Lookup {
 
   /** The first turn and whether the spawn request is already recorded. */
   async firstTurn(threadId: string, recent: readonly TraceEvent[], heads: readonly TurnHead[]) {
+    const requested = recent.some((row) => row.type === "client/turn/requested");
     if (recent.length < PAGE_SIZE) {
-      return { turn: heads[0], requested: recent.some((row) => row.type === "client/turn/requested") };
+      return { turn: heads[0], requested };
     }
-    const rows = await this.ctx.bb.sdk.threads.events.list({ threadId, types: HEAD_EVENTS, limit: String(PAGE_SIZE) });
-    const start = rows.map(startOf).find((row) => row !== null);
-    const turn = start ? await this.head(threadId, promptless(start)) : undefined;
-    return { turn, requested: rows.some((row) => row.type === "client/turn/requested") };
+    const { events } = this.ctx.bb.sdk.threads;
+    let afterSeq = 0;
+    for (let page = 0; page < MAX_HEAD_PAGES; page++) {
+      const rows = await events.list({
+        threadId, order: "asc", afterSeq: String(afterSeq), limit: String(PAGE_SIZE), types: ["turn/started"],
+      });
+      const start = rows.map(startOf).find((row) => row !== null);
+      if (start) return { turn: await this.head(threadId, promptless(start)), requested };
+      const last = rows.at(-1);
+      if (!last || rows.length < PAGE_SIZE) break;
+      afterSeq = last.seq;
+    }
+    const hasRequest = requested || (await events.list({ threadId, limit: "1", types: ["client/turn/requested"] })).length > 0;
+    return { turn: undefined, requested: hasRequest };
   }
 
   /** Only first prompts from the sender count, even at the edge of a page. */

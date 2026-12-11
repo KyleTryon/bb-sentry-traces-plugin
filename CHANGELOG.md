@@ -71,6 +71,8 @@ All notable changes to this plugin are listed here. Versions follow
   whether a queued turn started inside a provider's trace.
 - Fixed: spawn links can find children beyond the first page, with fewer
   reads for threads with many children.
+- Fixed: spawn links target the child's first top-level turn even when
+  its recent history only contains later turns.
 
 ## 0.4.0
 

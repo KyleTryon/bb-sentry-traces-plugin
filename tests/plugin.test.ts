@@ -1,7 +1,7 @@
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spanIdFor, traceIdFor, type OtlpSpan } from "../src/core/otlp.js";
-import { attr, History, SECRETS } from "./helpers.js";
+import { attr, eventsList, History, SECRETS } from "./helpers.js";
 import {
   agentTurns,
   backgroundTurn,
@@ -2139,6 +2139,42 @@ describe("links between threads", () => {
     await host.emit("thread.idle", THREAD);
     expect(linkOf(spanBy(host.spans(), THREAD, "turn-1-spawn"))).toEqual([
       { traceId: traceOf(CHILD, "c-turn-1"), spanId: spanOf(CHILD, "c-turn-1", "turn"), type: { stringValue: "spawned_thread" }, flags: 0x101 },
+    ]);
+  });
+
+  it.each(["asc", "desc"] as const)("links to the first top-level turn in a child with many events (default %s)", async (order) => {
+    const records: Record<string, Record<string, string | number>> = { [CHILD]: { parentThreadId: THREAD } };
+    const host = await setup({ threads: records });
+    const { history } = host;
+    history.request("parent").start("parent", "parent");
+    const call = { id: "spawn", type: "commandExecution", command: "bb thread spawn" };
+    history.push("item/started", { item: call }, "parent");
+    const createdAt = history.now + 50;
+    history.wait(500).push("item/completed", { item: call }, "parent");
+    history.complete("parent");
+
+    const child = new History(createdAt);
+    host.histories[CHILD] = child;
+    child.request("first");
+    if (order === "asc") {
+      // A full page of requests can precede the first turn start.
+      for (let index = 0; index < 100; index++) child.request(`queued-${index}`);
+    }
+    child.push("turn/started", { parentToolCallId: "handoff" }, "subagent");
+    child.start("first", "first").complete("first");
+    for (let index = 0; index < 30; index++) {
+      const id = `later-${index}`;
+      child.request(id).start(id, id).complete(id);
+    }
+    Object.assign(must(records[CHILD], "child record"), { createdAt, updatedAt: child.now });
+    const list = eventsList(host.histories);
+    host.harness.sdk.stub("threads.events.list", (query: Parameters<typeof list>[0]) =>
+      list(query.threadId === CHILD ? { ...query, order: query.order ?? order } : query));
+
+    await host.claim({ [THREAD]: { trace: { key: KEY } } });
+    await host.emit("thread.idle", THREAD);
+    expect(linkOf(spanBy(host.spans(), THREAD, "spawn"))).toEqual([
+      { traceId: traceOf(CHILD, "first"), spanId: spanOf(CHILD, "first", "turn"), type: { stringValue: "spawned_thread" }, flags: 0x101 },
     ]);
   });
 
