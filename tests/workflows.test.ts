@@ -283,6 +283,74 @@ describe("workflow runs", () => {
     for (const span of spans()) expect(attr(span, "bb.workflow.run_id")).toBeUndefined();
   });
 
+  describe("once a store of runs is full", () => {
+    const DAY = 24 * 60 * 60_000;
+    const OTHER = "wf_8";
+    const otherWorker = "thr_w9";
+
+    /** Sends wf_7 from a launching turn, then returns what a late worker turn two days later came to. */
+    async function lateTurn(fill: (host: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
+      let createdAt = 0;
+      const host = await setup({
+        threads: { ...threads, [otherWorker]: worker },
+        workflows: {
+          metadata: { ...metadata, [otherWorker]: { workflowWorker: 1, runId: OTHER, callId: "call_0", originThreadId: THREAD } },
+          view: ({ runId }) => view("succeeded", {
+            id: runId,
+            createdAt,
+            finishedAt: createdAt + 70_000,
+            phases: [{ title: SECRETS.phaseTitle, detail: null, calls: [call(0, { childThreadId: runId === WF ? "thr_w1" : otherWorker })] }],
+            unphasedCalls: [],
+          }),
+        },
+      });
+      const { history, histories, emit, tick, spans, clock } = host;
+      createdAt = launchingRun(history);
+      await emit("thread.idle", THREAD);
+      histories['thr_w1'] = new History(createdAt + 10_000);
+      must(histories['thr_w1'], "thr_w1").turn();
+      await emit("thread.idle", "thr_w1");
+      await tick();
+      await fill(host);
+      clock.now += 2 * DAY;
+      await tick();
+      must(histories['thr_w1'], "thr_w1").wait(2 * DAY).turn();
+      await emit("thread.idle", "thr_w1");
+      await tick();
+      const turns = spans().filter((one) => one.name.startsWith("invoke_agent") && attr(one, "bb.thread.id") === "thr_w1");
+      return { turns, roots: spans().filter((one) => one.spanId === workflowRootSpanId(WF)) };
+    }
+
+    it("keeps the receipt of a sent run the entry cap drops", async () => {
+      const { turns, roots } = await lateTurn(async ({ bb, clock, histories, emit }) => {
+        // 199 runs sent after it fill the store; one more run pushes it out.
+        for (let index = 0; index < 199; index++) {
+          await bb.storage.kv.set(`workflow:wf_f${index}`, { originThreadId: THREAD, firstSeenAt: clock.now, sentAt: clock.now + 1, trace: null, request: null });
+        }
+        histories[otherWorker] = new History(clock.now - 1_000);
+        must(histories[otherWorker], otherWorker).turn();
+        await emit("thread.idle", otherWorker);
+        expect(await bb.storage.kv.get(`workflow:${WF}`)).toBeUndefined();
+      });
+      const traceId = turnTraceId(THREAD, "launch", null);
+      expect(turns.map((one) => one.traceId)).toEqual([traceId, traceId]);
+      expect(roots).toHaveLength(1);
+    });
+
+    it("gives a worker its own trace when the receipt cap dropped its run's receipt", async () => {
+      const { turns, roots } = await lateTurn(async ({ bb, clock }) => {
+        for (let index = 0; index < 1_000; index++) {
+          await bb.storage.kv.set(`workflow-sent:wf_r${index}`, { request: null, trace: null, sentAt: clock.now + 1 });
+        }
+      });
+      expect(turns).toHaveLength(2);
+      expect(turns[1]!.traceId).not.toBe(turns[0]!.traceId);
+      expect(turns[1]!.traceId).not.toBe(workflowTraceId(WF));
+      expect(attr(turns[1]!, "bb.workflow.run_id")).toBeUndefined();
+      expect(roots).toHaveLength(1);
+    });
+  });
+
   it("retries a partially sent request workflow with the same IDs after a restart", async () => {
     let createdAt = 0;
     let status = "running";

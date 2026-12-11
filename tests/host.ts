@@ -32,7 +32,7 @@ export interface Setup {
   /** What the Workflows plugin holds: worker threads' metadata and the run view. */
   workflows?: {
     metadata: Record<string, Record<string, unknown>>;
-    view: () => unknown;
+    view: (input: { runId: string }) => unknown;
   };
   /** Fields of bb's thread record, by thread id. */
   threads?: Record<string, Record<string, unknown>>;
@@ -58,9 +58,9 @@ export async function setup(options: Setup = {}) {
   const clock = { now: 1_800_000_500_000 };
   const { fetchImpl, sent, spans, stored } = fakeFetch(options.respond);
   // This plugin calls no plugin but Workflows.
-  const rpc = vi.fn(async ({ pluginId, method }: { pluginId: string; method: string; input?: unknown }) => {
+  const rpc = vi.fn(async ({ pluginId, method, input }: { pluginId: string; method: string; input?: unknown }) => {
     if (pluginId === "workflows" && options.workflows && method === "workflowRunView") {
-      return { run: options.workflows.view() };
+      return { run: options.workflows.view(input as { runId: string }) };
     }
     throw new Error(`plugin ${pluginId} has no method ${method}`);
   });

@@ -67,6 +67,14 @@ from what an agent ran up.
   call. A standalone run identifies its origin through
   `bb.workflow.origin_thread_id`. Trace providers can name a parent span
   for runs in their traces.
+- **Workflow runs are kept in bounded stores.** At most 200 runs are kept
+  until they are sent; past that, sent runs make way first, keeping a
+  receipt of where they went. A run still open when 200 newer runs push it
+  out is never sent, and its later workers start afresh. At most 1,000
+  receipts are kept, for 30 days each. When the cap drops one early, every
+  run created before the receipt it dropped was sent has its later worker
+  turns exported as threads of their own, so a sent run is never sent
+  again, though such a worker leaves its run's trace.
 - **Threads are joined by time.** bb records no link from the call that
   spawned or messaged a thread to that thread, so the call a turn hangs
   under is the one running when the thread was created or the message sent.

@@ -136,9 +136,10 @@ the origin still cannot be read after a 15-minute wait. The exporter saves
 the placement before sending any worker turns or workflow spans, so
 retries and restarts keep it. Once the run is sent, a receipt of where it
 went is kept for 30 days, so a worker turn that comes days later joins the
-same trace and the run is never sent twice. A worker of a run started more
-than 30 days ago is exported as a thread of its own. Runs already recorded
-on upgrade retain their existing trace.
+same trace and the run is never sent twice. A worker of a run with no
+receipt left, as one started more than 30 days ago or one whose receipt
+made way for newer ones (see [Limits](limits.md)), is exported as a thread
+of its own. Runs already recorded on upgrade retain their existing trace.
 
 ```
 invoke_workflow <name>                    sent when the run ends

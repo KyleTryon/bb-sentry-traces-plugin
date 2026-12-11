@@ -22,6 +22,7 @@ import {
   TRACE_PREFIX,
   WORKFLOW_PREFIX,
   WORKFLOW_RECEIPT_KEEP_MS,
+  WORKFLOW_SENT_FLOOR_KEY,
   WORKFLOW_SENT_PREFIX,
 } from "./constants.js";
 import { workflowRequest } from "./links.js";
@@ -376,7 +377,13 @@ export async function prepareWorkflow(
       entry.request = await decideRequest(ctx, entry, workflow.createdAt);
     }
     if (!stored || entry.request !== "pending") await kv(ctx).set(key, entry);
-    if (!stored) await trim<WorkflowEntry>(ctx, WORKFLOW_PREFIX, MAX_RUN_ENTRIES, dropFirst);
+    if (!stored) {
+      // A finished run pushed out keeps its receipt, as when its entry is dropped in time.
+      await trim<WorkflowEntry>(ctx, WORKFLOW_PREFIX, MAX_RUN_ENTRIES, dropFirst, async (dropped, runId) => {
+        const finishedAt = runFinishedAt(dropped);
+        if (finishedAt !== null) await keepReceipt(ctx, runId, dropped, finishedAt);
+      });
+    }
     return entry.request === "pending" ? NOT_NOW : savedWorkflow(placed, entry);
   });
 }
@@ -472,7 +479,10 @@ async function sweepWorkflow(
 async function keepReceipt(ctx: ExportContext, runId: string, entry: WorkflowEntry, sentAt: number): Promise<void> {
   const request = entry.request === "pending" ? null : entry.request ?? null;
   await kv(ctx).set(WORKFLOW_SENT_PREFIX + runId, { request, trace: entry.trace, sentAt } satisfies WorkflowReceipt);
-  await trim<WorkflowReceipt>(ctx, WORKFLOW_SENT_PREFIX, MAX_WORKFLOW_RECEIPTS, (a, b) => a.sentAt - b.sentAt);
+  await trim<WorkflowReceipt>(ctx, WORKFLOW_SENT_PREFIX, MAX_WORKFLOW_RECEIPTS, (a, b) => a.sentAt - b.sentAt, async (dropped) => {
+    const floor = (await kv(ctx).get<number>(WORKFLOW_SENT_FLOOR_KEY)) ?? 0;
+    if (dropped.sentAt > floor) await kv(ctx).set(WORKFLOW_SENT_FLOOR_KEY, dropped.sentAt);
+  });
 }
 
 /** Drops receipts of runs that finished longer ago than any worker is still placed in them. */

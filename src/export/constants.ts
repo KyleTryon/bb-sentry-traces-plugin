@@ -13,6 +13,11 @@ export const TRACE_PREFIX = "trace:";
 export const WORKFLOW_PREFIX = "workflow:";
 /** Where a sent workflow run was placed, kept after its entry is dropped. */
 export const WORKFLOW_SENT_PREFIX = "workflow-sent:";
+/**
+ * The latest `sentAt` of a receipt dropped by the cap before its time. A run
+ * created by then may have lost its receipt, so its workers go on their own.
+ */
+export const WORKFLOW_SENT_FLOOR_KEY = "workflow-sent-floor";
 export const STATS_KEY = "stats";
 /**
  * When sending last became possible after it was not: export turned on, or a

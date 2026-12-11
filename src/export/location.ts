@@ -1,5 +1,11 @@
 /** Where a thread's turns and a workflow run's spans go: a provider trace, a workflow, or their own trace. */
-import { WORKFLOW_LINK_WAIT_MS, WORKFLOW_PREFIX, WORKFLOW_RECEIPT_KEEP_MS, WORKFLOW_SENT_PREFIX } from "./constants.js";
+import {
+  WORKFLOW_LINK_WAIT_MS,
+  WORKFLOW_PREFIX,
+  WORKFLOW_RECEIPT_KEEP_MS,
+  WORKFLOW_SENT_FLOOR_KEY,
+  WORKFLOW_SENT_PREFIX,
+} from "./constants.js";
 import { type ExportContext, type WorkflowEntry, type WorkflowReceipt, type WorkflowRequest } from "./types.js";
 import { kv } from "./store.js";
 import { threadId as safeThreadId } from "../core/trace/cause.js";
@@ -52,8 +58,10 @@ export async function placeThread(ctx: ExportContext, thread: ThreadInfo): Promi
   if (!workflow) return placed;
   const saved = await kv(ctx).get<WorkflowEntry>(WORKFLOW_PREFIX + workflow.runId) ?? await workflowReceipt(ctx, workflow.runId);
   if (saved) return saved.request !== "pending" ? savedWorkflow(placed, saved) : placed;
-  // Its receipt is gone, so placing it again could send the run a second time.
-  if (ctx.now() - workflow.createdAt > WORKFLOW_RECEIPT_KEEP_MS) {
+  // Its receipt may be gone, aged out or pushed out by the cap, so placing it
+  // again could send the run a second time.
+  const floor = (await kv(ctx).get<number>(WORKFLOW_SENT_FLOOR_KEY)) ?? -Infinity;
+  if (ctx.now() - workflow.createdAt > WORKFLOW_RECEIPT_KEEP_MS || workflow.createdAt <= floor) {
     return { workflow: null, trace: await claimedTrace(ctx, thread.id, null) };
   }
   return placed;
