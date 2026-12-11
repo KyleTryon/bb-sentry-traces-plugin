@@ -19,7 +19,7 @@ Sentry's own `gen_ai.usage.*` token counts are exempt.
 | `service.name` | Always `bb`. |
 | `service.version` | bb's version. Left out when bb does not say. |
 | `bb.install_kind` | How bb was installed: `desktop`, `npm` or `source`. Left out when bb does not say. |
-| `deployment.environment.name`, `deployment.environment`, `sentry.environment` | The `environment` setting, when set. |
+| `deployment.environment.name`, `deployment.environment`, `sentry.environment` | The `environment` setting when it is a valid environment identifier. |
 
 ## Every span of a turn
 
@@ -54,7 +54,7 @@ The turn's `invoke_agent` span also says where and how it ran.
 | Attribute | Meaning |
 | --- | --- |
 | `bb.agent.role` | `turn` on the turn's own span, `subagent` on a subagent's run. Every `invoke_agent` span has one, so a widget can count turns with `bb.agent.role:turn`. |
-| `gen_ai.request.model`, `gen_ai.response.model` | The model the turn was requested with, and the one that answered. |
+| `gen_ai.request.model`, `gen_ai.response.model` | The model the turn was requested with, and the one that answered, when each reads as a model identifier. |
 | `bb.model_fallback.reason` | Why the provider fell back to another model mid-turn. A short code, or nothing, without content capture. |
 | `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. |
 | `bb.environment.branch` | The branch. Only with content capture, because bb names branches after the thread's title. |

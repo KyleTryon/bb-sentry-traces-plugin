@@ -1,16 +1,29 @@
 /** Reads the export settings into what the export needs: the Sentry target and the resource. */
+import { identifier } from "../core/text.js";
 import { type ResourceInfo } from "../core/otlp.js";
 import { type ExportContext, type ExportSettings } from "./types.js";
 import { type SentryTarget, parseDsn } from "../sentry.js";
 import { VERSION } from "../version.js";
 import { type HostInfo } from "./host-info.js";
 
+/** Empty, or a short environment identifier that Sentry accepts. */
+export function environmentProblem(value: string): string | null {
+  const name = value.trim();
+  if (!name) return null;
+  if (name.length > 64) return "Use at most 64 characters";
+  if (/[\s/]/.test(name)) return "Sentry does not accept spaces or slashes in an environment name";
+  if (name === "None") return "Sentry does not accept None as an environment name";
+  if (!identifier(name) || /[:#]/.test(name)) return "Use an identifier with letters, numbers, dots, underscores or hyphens";
+  return null;
+}
+
 export function resourceOf(settings: ExportSettings, host: HostInfo): ResourceInfo {
+  const environment = settings.environment.trim();
   return {
     pluginVersion: VERSION,
     bbVersion: host.bbVersion,
     installKind: host.installKind,
-    environment: settings.environment.trim() || null,
+    environment: environmentProblem(environment) === null ? environment || null : null,
   };
 }
 

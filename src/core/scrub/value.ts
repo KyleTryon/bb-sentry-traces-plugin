@@ -3,37 +3,27 @@
  * message content that may be JSON. Strings are scrubbed one by one, so a
  * credential-named field is redacted even when its value is not a known shape.
  */
-import { head } from "../text.js";
-import { endMarker, rescrub, SCRUB_MARGIN, scrub } from "./cut.js";
+import { record } from "../text.js";
+import { recap, rescrub, scrub } from "./cut.js";
 import { CREDENTIAL_KEY, REDACTED, scrubSecrets } from "./secrets.js";
 
 const MAX_DEPTH = 64;
 
-/**
- * A copy of a structured value with every string in it scrubbed on its own.
- * `room` is how many characters of strings are still worth scrubbing: past
- * it, everything is cut off anyway and is left out.
- */
-function scrubStrings(value: unknown, room: { left: number }, depth = 0): unknown {
-  if (typeof value === "string") {
-    if (room.left <= 0) return "";
-    const kept = head(value, room.left);
-    room.left -= kept.length;
-    return scrubSecrets(kept, { end: kept !== value });
-  }
+/** Scrubs keys as text and replaces the entire value of a credential field. */
+function scrubStrings(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return scrubSecrets(value);
   if (value === null || typeof value !== "object") return value;
-  // Too deep to walk: scrubbed as the text it would become.
-  if (depth >= MAX_DEPTH) return scrubStrings(JSON.stringify(value) ?? "", room, depth);
-  if (Array.isArray(value)) return value.map((item) => scrubStrings(item, room, depth + 1));
-  const copy: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    copy[key] =
-      // A number can be a credential too: a PIN, a numeric key.
-      ((typeof item === "string" && item) || typeof item === "number") && CREDENTIAL_KEY.test(key)
-        ? REDACTED
-        : scrubStrings(item, room, depth + 1);
-  }
-  return copy;
+  if (depth >= MAX_DEPTH) return REDACTED;
+  if (Array.isArray(value)) return value.map((item) => scrubStrings(item, depth + 1));
+  const fields = record(value);
+  const name = fields["name"];
+  const credentialEntry = typeof name === "string" && CREDENTIAL_KEY.test(name.trim());
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, item]) => [
+      scrubSecrets(key),
+      CREDENTIAL_KEY.test(key) || (credentialEntry && key === "value") ? REDACTED : scrubStrings(item, depth + 1),
+    ]),
+  );
 }
 
 /**
@@ -45,18 +35,12 @@ function scrubStrings(value: unknown, room: { left: number }, depth = 0): unknow
 export function scrubValue(value: unknown, max: number): string {
   if (typeof value === "string") return scrub(value, max);
   if (value === undefined || value === null) return "";
-  let full: string | undefined;
-  let clean: string | undefined;
   try {
-    full = JSON.stringify(value);
-    clean = JSON.stringify(scrubStrings(value, { left: max + SCRUB_MARGIN }));
+    const clean = JSON.stringify(scrubStrings(value));
+    return clean === undefined ? "" : recap(clean, max);
   } catch {
     return "";
   }
-  if (full === undefined || clean === undefined) return "";
-  if (full.length <= max && clean.length <= max) return clean;
-  const over = Math.max(full.length, clean.length) - max;
-  return `${head(clean, max)}${endMarker(over)}`;
 }
 
 function scrubJsonText(value: string, max: number): string | null {

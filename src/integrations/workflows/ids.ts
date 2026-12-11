@@ -41,10 +41,10 @@ export function workflowAttributes(
   pipeline: boolean,
 ): Record<string, AttributeValue> {
   return {
-    "bb.workflow.run_id": identifier(workflow.runId),
+    "bb.workflow.run_id": plainId(workflow.runId),
     "bb.workflow.name": identifier(workflow.name),
     "bb.workflow.origin_thread_id": plainId(workflow.originThreadId),
-    "bb.workflow.call_id": identifier(workflow.callId),
+    "bb.workflow.call_id": plainId(workflow.callId),
     "bb.workflow.call.index": workflow.callIndex ?? undefined,
     // Left out entirely when off, so it cannot blank the run's own value.
     ...(pipeline ? { "gen_ai.pipeline.name": identifier(workflow.name) } : {}),

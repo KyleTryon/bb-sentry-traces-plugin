@@ -16,6 +16,17 @@ function dropFirst(a: RetryEntry, b: RetryEntry): number {
   return b.attempts - a.attempts || b.nextAt - a.nextAt;
 }
 
+/** Local backoff can be longer than the delay Sentry requested. */
+export function retryDelay(attempts: number, retryAfterMs = 0): number {
+  return Math.max(retryAfterMs, Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempts - 1)));
+}
+
+/** New events can recover from local failures while failed sends keep their backoff. */
+export async function throttled(ctx: ExportContext, threadId: string): Promise<boolean> {
+  const retry = await kv(ctx).get<RetryEntry>(RETRY_PREFIX + threadId);
+  return retry?.sendBackoff === true && retry.nextAt > ctx.now();
+}
+
 /**
  * Counts a failed attempt and tries again later, backing off. After the last
  * attempt it gives up, but a thread with turns waiting on a background agent
@@ -24,19 +35,29 @@ function dropFirst(a: RetryEntry, b: RetryEntry): number {
 export async function scheduleRetry(
   ctx: ExportContext,
   threadId: string,
-  waitUntil: number | null = null,
+  failedSend?: { waitUntil: number | null; retryAfterMs: number },
 ): Promise<void> {
   const key = RETRY_PREFIX + threadId;
-  const attempts = ((await kv(ctx).get<RetryEntry>(key))?.attempts ?? 0) + 1;
+  const previous = await kv(ctx).get<RetryEntry>(key);
+  const now = ctx.now();
+  if (!failedSend && previous?.sendBackoff && previous.nextAt > now) return;
+  const attempts = (previous?.attempts ?? 0) + 1;
   if (attempts > MAX_RETRY_ATTEMPTS) {
     ctx.bb.log.warn(`Gave up retrying the trace of ${threadId}; its next turn will try again.`);
     // Kept at the last attempt, so a check that fails again gives up at once.
-    if (waitUntil !== null) await scheduleCheck(ctx, threadId, waitUntil);
-    else await kv(ctx).delete(key);
+    if (failedSend && failedSend.waitUntil !== null) {
+      await scheduleCheck(ctx, threadId, Math.max(failedSend.waitUntil, now + failedSend.retryAfterMs));
+    } else {
+      await kv(ctx).delete(key);
+    }
     return;
   }
-  const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempts - 1));
-  await kv(ctx).set(key, { attempts, nextAt: ctx.now() + delay } satisfies RetryEntry);
+  const nextAt = now + retryDelay(attempts, failedSend?.retryAfterMs);
+  await kv(ctx).set(key, {
+    attempts,
+    nextAt,
+    ...(failedSend ? { sendBackoff: true } : {}),
+  } satisfies RetryEntry);
   await trim<RetryEntry>(ctx, RETRY_PREFIX, MAX_RETRY_ENTRIES, dropFirst);
 }
 

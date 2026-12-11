@@ -8,9 +8,10 @@ lists every attribute.
 
 With `captureContent` off (the default), a span carries only:
 
-- the tool's own name (`shell`, `Read`, `mcp__docs__search`), never the
-  command line, file name, query or arguments. A tool or subagent name that
-  is not a plain identifier is sent as `tool` or `subagent`.
+- the tool's own name (`shell`, `Read`, `mcp__docs__search`). Tools and
+  subagents can use qualified names such as `sentry:seer`. Each part
+  after a colon starts with a letter or underscore. Free-text names use
+  `tool` or `subagent`.
 - for a delegation without a structured kind, only a built-in kind from
   its display text or the fixed name `subagent`.
 - for a command, the program it ran when that program is on the list of
@@ -23,10 +24,15 @@ With `captureContent` off (the default), a span carries only:
 - for a command line, the chain of all its commands in those same words
   (`git add,git commit`); see [command chains](attributes.md#command-chains)
 - start and end times, status, exit code, and a fixed error type
-- error messages only when they are a short code (`overloaded_error`,
-  `ENOENT`). Free-text error messages are content.
-- the model, reasoning level, token counts or cost, and the thread, turn and
-  project ids
+- error messages only when they are a short machine code, such as
+  `overloaded_error`, a known system code such as `ENOENT`, or a fixed
+  provider reason. Free-text error messages are content.
+- the model and reasoning level when they read as model names and
+  identifiers, token counts or cost, and the thread, turn and project ids.
+  Model names can include a version such as `claude-opus-4@20250514`
+  or a Fireworks resource name such as `accounts/acme/models/coder`.
+- provider span names when they are single identifiers. Other names use
+  the span's operation or a fixed fallback.
 - the parent thread's id, and where the turn sits among the threads that
   spawned or messaged each other: the span of the other thread it hangs
   under or links to, by its ids and a fixed link type; why the turn is in
@@ -87,17 +93,28 @@ With capture off, `content` fields are dropped at ingestion and on export.
 
 ## Secret scrubbing
 
-All content first passes a scrubber that replaces common secret shapes, and
-is cut only after that, so a cut cannot split a secret into a piece that no
-longer looks like one. It covers, among others:
+Text is scrubbed in full before it is cut. In structured content, keys
+and values are scrubbed before the value is serialized and cut. A
+credential-named field's entire value is redacted, including arrays and
+objects. In records such as `{"name":"DB_PASSWORD","value":"…"}`, the
+credential name also protects the associated value.
 
-- API keys and tokens: Anthropic, OpenAI, GitHub, GitLab, Slack (and webhook
-  URLs), Stripe, npm, Google, AWS, Sentry, JWTs
-- PEM and PGP private keys
-- credentials in URLs and connection strings, `Authorization`, `Cookie` and
-  `X-API-Key` headers, `curl -u`, Azure account keys
-- dotenv and YAML lines, and quoted fields, whose name says they hold a
-  secret (`API_KEY=`, `DB_PASS:`, `"api-key": …`)
+The scrubber covers, among others:
+
+- API keys and tokens from Anthropic, OpenAI, GitHub, GitLab, Slack, Stripe,
+  npm, Google (API keys and OAuth tokens), AWS, Azure (account and storage
+  keys), Sentry, SendGrid, DigitalOcean, PyPI, Linear and Twilio. It also
+  covers Slack and Discord webhook URLs and JWTs.
+- PEM and PGP private keys and age secret keys.
+- URL userinfo, including connection strings with raw slashes and at signs
+  in database passwords. Ordinary web URL paths can contain at signs.
+- HTTP authorization, cookie and credential-named headers such as
+  `PRIVATE-TOKEN` and `X-API-Key`.
+- Credential values passed in command flags such as `--token`, `curl -u`,
+  `sshpass -p`, `docker login -p`, `mysql -p` and `redis-cli -a`.
+- Credential-named dotenv and YAML fields, quoted JSON fields (including
+  escaped JSON in logs), and common code assignments such as
+  `os.environ['API_KEY'] = '…'`.
 
 Where it cannot tell whether text is a secret, it redacts: a command that only
 names a credential in quotes, such as `grep 'API_KEY=' src && echo done`,

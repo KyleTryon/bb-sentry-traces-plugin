@@ -36,7 +36,7 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 | `dsn` | none | Sentry DSN. Secret. A DSN that cannot send is refused. |
 | `enabled` | `false` | Send traces. |
 | `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. |
-| `environment` | none | Environment name in Sentry: no spaces or slashes, at most 64 characters. |
+| `environment` | none | Sentry environment identifier of up to 64 letters, digits, underscores, dots and hyphens. |
 | `excludedProjects` | none | bb project ids (from `bb project list`) whose threads are never sent. |
 | `commandPrograms` | none | More program names to report on command spans. |
 
@@ -59,14 +59,16 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 2. If sending is on but nothing arrives, run `bb sentry-traces test`. A 401 or
    403 means the DSN is wrong or belongs to another project.
 3. Read `bb plugin logs sentry-traces` for send failures. Sends that could
-   not reach Sentry, or that got a 429 or 5xx, retry with backoff for up to 8
-   attempts. A refused key (401, 403) is not retried; the next turn tries
-   again, and a turn waiting on a background subagent is still looked at
-   again. A DSN that answers with a redirect is refused, not followed. A
+   not reach Sentry, or that got a 408, 425, 429 or 5xx, retry with backoff
+   for up to 8 attempts. A longer `Retry-After` extends the wait. A refused
+   key (401, 403) is not retried. The next turn tries again, and a turn
+   waiting on a background subagent is still looked at again. A DSN that
+   answers with a redirect is refused, not followed. A
    turn Sentry refuses as it is (400, 413, 422) is skipped and logged, so
-   the turns after it still go. Each accepted turn is checkpointed before
-   the next sends. If storage fails, the exporter retries the checkpoint
-   before sending again.
+   the turns after it still go. A partial-success response counts its
+   accepted spans and logs the rejection, then export moves to the next turn.
+   Each accepted turn is checkpointed before the next sends. If storage
+   fails, the exporter retries the checkpoint before sending again.
 4. A turn is sent when its thread goes idle or fails, not while it runs.
 5. Token usage is missing on a thread's first exported turn when the thread
    already had history, on the first turn after export was turned back on,

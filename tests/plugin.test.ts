@@ -1,6 +1,7 @@
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spanIdFor, traceIdFor, type OtlpSpan } from "../src/core/otlp.js";
+import { RETRY_BASE_MS } from "../src/export/constants.js";
 import { attr, eventsList, History, SECRETS } from "./helpers.js";
 import {
   agentTurns,
@@ -752,7 +753,7 @@ describe("content capture", () => {
     ]);
     expect(attr(agent, "bb.thread.title")).toBe(SECRETS.title);
     const tool = spans().find((span) => span.name === "execute_tool shell")!;
-    expect(attr(tool, "gen_ai.tool.call.arguments")).toBe(SECRETS.command);
+    expect(attr(tool, "gen_ai.tool.call.arguments")).toBe("deploy-acme-prod.sh --token [redacted]");
     expect(attr(tool, "gen_ai.tool.call.result")).toBe(SECRETS.output);
   });
 
@@ -1033,12 +1034,13 @@ describe("failures", () => {
 
   it("sends a failed first turn with the next one, not just the next one", async () => {
     let status = 503;
-    const { history, emit, spans } = await setup({ respond: () => status });
+    const { clock, history, emit, spans } = await setup({ respond: () => status });
     await emit("thread.active");
     history.turn();
     await emit("thread.idle");
     expect(spans()).toHaveLength(0);
     status = 200;
+    clock.now += RETRY_BASE_MS;
     history.turn();
     await emit("thread.idle");
     const agents = spans().filter((span) => span.name.startsWith("invoke_agent"));

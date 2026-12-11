@@ -221,7 +221,7 @@ export class TraceBuilder {
     this.content = options.content;
     this.indexOffset = options.indexOffset ?? 0;
     this.programs = options.programs ?? programTable(null);
-    this.lastModel = options.model ?? null;
+    this.lastModel = modelId(options.model);
   }
 
   /** The top-level turn that is running as of the last event applied, if any. */

@@ -134,7 +134,8 @@ export interface SpanLink {
 const SELF_DESCRIBED = new Set(["invoke_agent", "chat", "execute_tool"]);
 
 export function span(input: SpanInput): OtlpSpan {
-  const start = Math.round(input.start);
+  const start = Number.isFinite(input.start) ? input.start : 0;
+  const end = Number.isFinite(input.end) ? Math.max(start, input.end) : start;
   const name = wellFormed(head(input.name, 200));
   // Sentry derives a description for agent, model and tool spans only; any
   // other span shows "(no description)" unless it is given one.
@@ -151,7 +152,7 @@ export function span(input: SpanInput): OtlpSpan {
     name,
     kind: input.client ? SPAN_KIND_CLIENT : SPAN_KIND_INTERNAL,
     startTimeUnixNano: nanos(start),
-    endTimeUnixNano: nanos(Math.max(start, input.end)),
+    endTimeUnixNano: nanos(end),
     attributes: attributes(described),
     status: input.error
       ? {

@@ -30,7 +30,7 @@ interface Post {
 interface Setup {
   settings?: Record<string, string | boolean>;
   /** Answers each post; may change the world before it answers. */
-  respond?: (post: Post) => number | Promise<number>;
+  respond?: (post: Post) => number | Response | Promise<number | Response>;
 }
 
 const disposers: Array<() => Promise<void>> = [];
@@ -45,9 +45,12 @@ async function setup(options: Setup = {}) {
   const fetchImpl = (async (url: unknown, init?: RequestInit) => {
     const body = JSON.parse(init?.body as string) as OtlpTraces;
     const post = { url: String(url), spans: body.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans)) };
-    const status = (await options.respond?.(post)) ?? 200;
-    if (status === 200) posts.push(post);
-    return new Response(status === 200 ? "{}" : "nope", { status });
+    const answer = (await options.respond?.(post)) ?? 200;
+    const response = typeof answer === "number"
+      ? new Response(answer === 200 ? "{}" : "nope", { status: answer })
+      : answer;
+    if (response.ok) posts.push(post);
+    return response;
   }) as typeof fetch;
   const rpc = vi.fn(async ({ pluginId }: { pluginId: string }) => {
     throw new Error(`plugin ${pluginId} is not installed`);
@@ -163,6 +166,55 @@ const TOTAL = {
 };
 const inputTokens = (spans: OtlpSpan[]) =>
   spans.map((span) => attr(span, "gen_ai.usage.input_tokens")).filter((value) => value !== undefined);
+
+describe("Sentry responses", () => {
+  it.each([
+    { status: 503, retryAfter: null, delay: 60_000 },
+    { status: 429, retryAfter: "10", delay: 60_000 },
+    { status: 429, retryAfter: "180", delay: 180_000 },
+  ])("waits for effective backoff on HTTP $status with Retry-After $retryAfter", async ({ status, retryAfter, delay }) => {
+    let requests = 0;
+    const { bb, clock, history, emit, tick, spans } = await setup({
+      respond: () => ++requests === 1
+        ? new Response(null, { status, headers: retryAfter === null ? {} : { "retry-after": retryAfter } })
+        : 200,
+    });
+    history.turn();
+    await emit("thread.idle");
+    const retry = await bb.storage.kv.get<RetryEntry>(`retry:${THREAD}`);
+    expect(retry?.nextAt).toBe(clock.now + delay);
+    clock.now += delay - 1_000;
+    await emit("thread.idle");
+    await tick();
+    expect(requests).toBe(1);
+    clock.now += 1_000;
+    await tick();
+    expect(requests).toBe(2);
+    expect(turnIndexes(spans())).toEqual([1]);
+  });
+
+  it("records a partially accepted turn once and goes on to the next turn", async () => {
+    let requests = 0;
+    const { bb, clock, history, emit, tick, spans } = await setup({
+      respond: () => ++requests === 2 ? Response.json({ partialSuccess: { rejectedSpans: "1" } }) : 200,
+    });
+    history.turn();
+    await emit("thread.idle");
+    history.turn();
+    history.turn();
+    await emit("thread.idle");
+    expect(requests).toBe(3);
+    expect(await bb.storage.kv.get("stats")).toMatchObject({
+      failures: 1,
+      turnsSent: 2,
+      spansSent: spans().length - 1,
+    });
+    clock.now += DAY;
+    await tick();
+    await emit("thread.idle");
+    expect(requests).toBe(3);
+  });
+});
 
 describe("a turn that never finishes", () => {
   it("is closed as interrupted when the next top-level turn starts, and does not hold the read back", async () => {
@@ -623,7 +675,7 @@ describe("storage limits", () => {
 
 describe("the sweep", () => {
   const context = (key: string) => ({ trace: { key, pipeline: "feature", attributes: {} } });
-  const root = (key: string) => ({ key: "root", parentKey: null, name: `run ${key}`, start: 1_800_000_000_000, end: 1_800_000_400_000 });
+  const root = (key: string) => ({ key: "root", parentKey: null, name: `run-${key}`, start: 1_800_000_000_000, end: 1_800_000_400_000 });
 
   it("goes on past an entry it cannot save, and does not send that entry again", async () => {
     const { bb, histories, history: h, emit, tick, posts, claim, report } = await setup();
@@ -641,8 +693,8 @@ describe("the sweep", () => {
     for (const key of ["k1", "k2"]) await report({ key, ended: true, spans: [root(key)] });
     const before = posts.length;
     await tick();
-    const roots = () => posts.slice(before).flatMap((post) => post.spans).filter((span) => span.name.startsWith("run "));
-    expect(roots().map((span) => span.name).sort()).toEqual(["run k1", "run k2"]);
+    const roots = () => posts.slice(before).flatMap((post) => post.spans).filter((span) => span.name.startsWith("run-"));
+    expect(roots().map((span) => span.name).sort()).toEqual(["run-k1", "run-k2"]);
     await tick();
     expect(roots()).toHaveLength(2);
   });

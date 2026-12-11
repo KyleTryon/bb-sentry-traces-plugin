@@ -30,7 +30,7 @@ import {
 import { agentLabel, sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, identifier, modelName, plainId } from "../core/text.js";
+import { errorCode, modelName, plainId } from "../core/text.js";
 import { threadId, type TurnCause } from "../core/trace/cause.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
@@ -433,7 +433,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   // The level the turn's own agent was asked to reason at: on its span and its
   // chat spans, where the cost is. A subagent may run at a level of its own,
   // and a tool call has none, so neither claims it.
-  const reasoningLevel = identifier(turn.reasoningLevel);
+  const reasoningLevel = plainId(turn.reasoningLevel);
 
   // The model's own time. bb cannot see individual model requests, so each
   // stretch between tool calls stands in for one.

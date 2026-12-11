@@ -23,7 +23,7 @@ const PLAIN_KEY_NAME =
  * `passport`, `monkey` and a plain `key` are left alone.
  */
 const CREDENTIAL_NAME =
-  "(?:API[_-]?KEY|TOKEN(?!S)|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|ACCESS[_-]?KEY|ACCOUNT[_-]?KEY" +
+  "(?:API[_-]?KEY|(?<!(?:MAX|INPUT|OUTPUT|TOTAL|CACHED|REASONING)[_-])TOKEN(?:S(?![A-Za-z0-9]|[_-]COUNT)|(?!S))|AZURE[_-]STORAGE[_-]KEY|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|ACCESS[_-]?KEY|ACCOUNT[_-]?KEY" +
   "|AUTH(?!OR(?!IZ))|SESSION|COOKIE|PRIVATE[_-]?KEY|DSN" +
   "|(?<![A-Za-z0-9])(?:PASS|PWD)(?![A-Za-z0-9])" +
   `|(?<=[A-Za-z0-9])(?<!${PLAIN_KEY_NAME})[_-]KEY(?![A-Za-z0-9]))`;
@@ -31,20 +31,18 @@ const CREDENTIAL_NAME =
  * The rest of a name around a credential word. Bounded, so a long run of
  * name characters cannot make a match try every split of it.
  */
-const NAME_PART = "[A-Za-z0-9_-]{0,64}";
+const NAME_PART = "[A-Za-z0-9_.-]{0,64}";
+const FIELD_NAME = `${NAME_PART}${CREDENTIAL_NAME}${NAME_PART}`;
 
-/** Lines that look like dotenv assignments of credential-like variables. */
+/** Lines that look like dotenv or YAML assignments. */
 const ENV_LINE = new RegExp(
-  `^(\\s*(?:export\\s+)?${NAME_PART}${CREDENTIAL_NAME}${NAME_PART}\\s*[=:]\\s*)\\S.*$`,
+  String.raw`^(\s*(?:export\s+|-\s+)?${FIELD_NAME}\s*[=:]\s*)\S.*$`,
   "i",
 );
 
-/**
- * The name and `=` of a credential-like assignment anywhere in a line, as in
- * `cd app && API_KEY=… npm start`.
- */
+/** The credential name and assignment anywhere in a line. */
 const INLINE_NAME = new RegExp(
-  String.raw`(?<![A-Za-z0-9_])(?:export\s+)?${NAME_PART}${CREDENTIAL_NAME}${NAME_PART}=(?!=)`,
+  String.raw`(?<![A-Za-z0-9_.-])${FIELD_NAME}[ \t]{0,8}=(?!=|>)[ \t]{0,8}`,
   "gi",
 );
 /**
@@ -58,12 +56,14 @@ const MAX_VALUE_LINES_CHARS = 4_096;
 /** Whether the character at `index` is a quote of the kind asked for: escaped (`\"`) or plain. */
 function isQuote(text: string, index: number, quote: string, escaped: boolean): boolean {
   if (text[index] !== quote) return false;
-  return (text[index - 1] === "\\" && text[index - 2] !== "\\") === escaped;
+  let from = index;
+  while (text[from - 1] === "\\") from--;
+  return escaped ? (index - from) % 4 === 1 : (index - from) % 2 === 0;
 }
 
 /** Where every quote of one kind sits on one line. Built once per line and kind. */
 class LineQuotes {
-  private readonly found = new Map<string, number[]>();
+  private readonly found = new Map<string, { quotes: number[]; next: number }>();
 
   constructor(
     private readonly text: string,
@@ -71,26 +71,21 @@ class LineQuotes {
     readonly end: number,
   ) {}
 
-  /** The quotes of this kind from `from` to the end of the line. */
-  after(from: number, quote: string, escaped: boolean): number[] {
+  /** How many quotes of this kind follow the opening quote, and where the first sits. */
+  after(from: number, quote: string, escaped: boolean) {
     const kind = `${escaped ? "\\" : ""}${quote}`;
-    let all = this.found.get(kind);
-    if (!all) {
-      all = [];
+    let positions = this.found.get(kind);
+    if (!positions) {
+      const quotes: number[] = [];
       for (let index = this.start; index < this.end; index++) {
-        if (isQuote(this.text, index, quote, escaped)) all.push(index);
+        if (isQuote(this.text, index, quote, escaped)) quotes.push(index);
       }
-      this.found.set(kind, all);
+      positions = { quotes, next: 0 };
+      this.found.set(kind, positions);
     }
-    let low = 0;
-    let high = all.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      const quoteAt = all[middle];
-      if (quoteAt !== undefined && quoteAt < from) low = middle + 1;
-      else high = middle;
-    }
-    return low === 0 ? all : all.slice(low);
+    const { quotes } = positions;
+    while ((quotes[positions.next] ?? Infinity) < from) positions.next++;
+    return { first: quotes[positions.next], count: quotes.length - positions.next };
   }
 }
 
@@ -117,8 +112,7 @@ function inlineValueEnd(text: string, at: number, line: LineQuotes): number {
     return UNQUOTED_VALUE.test(text) ? UNQUOTED_VALUE.lastIndex : at;
   }
   const open = at + (escaped ? 2 : 1);
-  const more = line.after(open, quote, escaped);
-  const first = more[0];
+  const { first, count } = line.after(open, quote, escaped);
   if (first === undefined) {
     const limit = Math.min(text.length, line.end + MAX_VALUE_LINES_CHARS);
     for (let index = line.end; index < limit; index++) {
@@ -126,10 +120,8 @@ function inlineValueEnd(text: string, at: number, line: LineQuotes): number {
     }
     return line.end;
   }
-  if (more.length % 2 === 0) return line.end;
-  INLINE_NAME.lastIndex = open;
-  const next = INLINE_NAME.exec(text);
-  return next && next.index < first ? line.end : first + 1;
+  if (count % 2 === 0) return line.end;
+  return text.slice(open, first).search(INLINE_NAME) === -1 ? first + 1 : line.end;
 }
 
 function scrubInlineAssignments(text: string): string {
@@ -156,11 +148,50 @@ function scrubInlineAssignments(text: string): string {
   return done === 0 ? text : out + text.slice(done);
 }
 
-/** Quoted credential-like keys with quoted values, as in JSON, YAML or code: `"apiKey": "…"`. */
+/** Quoted field names, including escaped JSON and code using a string key. */
 const QUOTED_PAIR = new RegExp(
-  `((["'])[A-Za-z0-9_.-]{0,64}${CREDENTIAL_NAME}[A-Za-z0-9_.-]{0,64}\\2\\s*[:=]\\s*)(["'])(?:\\\\.|(?!\\3)[^\\\\\\n])+\\3`,
+  String.raw`(?:(\\{0,8}["'])${FIELD_NAME}\1(?:\][ \t]{0,8})?[ \t]{0,8}(?:=>|[:=](?!=))|\bdefine\([ \t]{0,8}(\\{0,8}["'])${FIELD_NAME}\2[ \t]{0,8},)[ \t]{0,8}`,
   "gi",
 );
+const VALUE_QUOTE = /\\{0,8}["']/y;
+const JSON_NUMBER = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+
+/** Finds the closing delimiter or the end of the line for an incomplete value. */
+function quotedEnd(text: string, from: number, delimiter: string): number {
+  const quote = delimiter.charAt(delimiter.length - 1);
+  let slashes = 0;
+  for (let at = from; at < text.length; at++) {
+    const char = text[at];
+    if (char === "\n" || char === "\r") return at;
+    if (char === quote && slashes % (2 * delimiter.length) === delimiter.length - 1) {
+      return at - delimiter.length + 1;
+    }
+    slashes = char === "\\" ? slashes + 1 : 0;
+  }
+  return text.length;
+}
+
+/** Replaces values after a credential field or flag. */
+function scrubLabeledValues(text: string, label: RegExp, unquoted: RegExp): string {
+  let out = "";
+  let done = 0;
+  label.lastIndex = 0;
+  while (label.test(text)) {
+    const at = label.lastIndex;
+    VALUE_QUOTE.lastIndex = at;
+    const delimiter = VALUE_QUOTE.exec(text)?.[0];
+    unquoted.lastIndex = at;
+    const from = at + (delimiter?.length ?? 0);
+    const end = delimiter
+      ? quotedEnd(text, from, delimiter)
+      : (unquoted.test(text) ? unquoted.lastIndex : at);
+    if (end <= from) continue;
+    out += text.slice(done, from) + REDACTED;
+    done = end;
+    label.lastIndex = delimiter && text.startsWith(delimiter, end) ? end + delimiter.length : end;
+  }
+  return done === 0 ? text : out + text.slice(done);
+}
 
 /**
  * What a private key marker says after BEGIN or END: `RSA PRIVATE KEY`, or
@@ -168,11 +199,6 @@ const QUOTED_PAIR = new RegExp(
  * spaces cannot make every match attempt walk it.
  */
 const MARKER_NAME = "[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----";
-/** In text cut short here: a key whose end was cut off runs to the end. */
-const PEM_UNTERMINATED = new RegExp(`-----BEGIN ${MARKER_NAME}[\\s\\S]*$`);
-/** In text cut short here: a key whose start was cut off runs from the start. */
-const PEM_UNSTARTED = new RegExp(`^[\\s\\S]*?-----END ${MARKER_NAME}`);
-
 /** Every key marker has this; text without it has no key to look for. */
 const KEY_MARKER = "PRIVATE KEY";
 const BEGIN_MARKER = new RegExp(`-----BEGIN ${MARKER_NAME}`, "g");
@@ -313,12 +339,6 @@ function scrubCutOffKeys(text: string): string {
   return out + text.slice(at);
 }
 
-/** Where a text was cut before it reached the scrubber. */
-export interface Cut {
-  start?: boolean;
-  end?: boolean;
-}
-
 /**
  * Replaces whole keys, BEGIN marker to END marker. Done by hand, not with one
  * lazy pattern: that would walk to the end of the text from every BEGIN that
@@ -345,16 +365,12 @@ function scrubWholeKeys(text: string): string {
 }
 
 /**
- * Credentials in a URL, as in `postgres://user:pass@host`. The user may be
- * empty (`redis://:pass@host`), and the password may hold `/` or `@`: an `@`
- * belongs to it while another `@` follows before any `/`. A port is not a
- * password, so `http://localhost:3000/@vite/client` is left alone, and a
- * quote ends the URL, so it cannot run on into the next JSON field. Every part
- * is bounded, so no input makes it slow; the scheme has no `\b` before it, so
- * a scheme glued to the word before it is still found.
+ * Redact URL userinfo. Some connection strings contain raw slashes or @ signs
+ * in passwords, so accept those for database schemes. Other URLs stop at
+ * their authority to keep paths like localhost:3000/@vite/client.
  */
 const URL_CREDENTIALS =
-  /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@"'`<>]{0,256}:(?!\d{1,5}(?:[/?#]|$))(?:[^\s@"'`<>]|@(?=[^\s@/"'`<>]{0,256}@)){1,256}@/gi;
+  /(?:postgres(?:ql)?|mysql|mariadb|redis(?:s)?|mongodb(?:\+srv)?|amqps?):\/\/[^\s/:@"'`<>]{0,256}:[^\s"'`<>]{0,512}@|[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/?#"'`<>]{1,512}@/gi;
 
 /** `Basic` and what may be base64 of `user:password`, anywhere in a line. */
 const BASIC_CREDENTIALS = /\bBasic\s+([A-Za-z0-9+/]{4,4096}={0,2})(?![A-Za-z0-9+/=])/g;
@@ -381,12 +397,16 @@ function isBasicCredential(encoded: string): boolean {
  */
 const AUTH_HEADER = /(\b(?:Proxy-)?Authorization\s{0,8}:\s{0,8})((?:[A-Za-z][\w-]{0,20}\s+)?)[^\s"'\\]{1,4096}/gi;
 const NAMED_KEY_HEADER =
-  /(\b(?:X-[A-Za-z0-9-]{0,32}(?:Key|Token|Secret|Auth|Signature)|Api-Key)\s{0,8}:\s{0,8})[^\s"'\\]{1,4096}/gi;
+  /(\b(?:X-[A-Za-z0-9-]{0,32}(?:Key|Token|Secret|Auth|Signature)|Api-?Key|Private-Token)\s{0,8}:\s{0,8})[^\s"'\\]{1,4096}/gi;
 const COOKIE_HEADER = /(\b(?:Set-)?Cookie\s{0,8}:\s{0,8})[^\s"'\\][^"'\r\n\\]{0,4095}/gi;
 
 /** Passwords given as command flags: `curl -u user:pass` and `mysql -ppass`. */
 const CURL_USER = /(\bcurl\b[^\n|;&]{0,256}?\s(?:-u|--user)(?:\s{1,8}|=)?["']?)[^\s"':]{0,256}:[^\s"']{1,4096}/g;
 const MYSQL_PASSWORD = /(\bmysql(?:dump|admin|sh|import)?\b[^\n|;&]{0,256}?\s-p)(["']?)[^\s"']{1,4096}/g;
+
+/** Short password flags only match on commands that use them for credentials. */
+const PASSWORD_FLAG =
+  /(?:(?<![\w-])--(?:password|token|auth-token|api-key|secret)|\b(?:sshpass|docker[ \t]{1,16}login)\b[^\r\n;|&]{0,256}?[ \t]-p|\bredis-cli\b[^\r\n;|&]{0,256}?[ \t]-a)[ \t]{1,32}/gi;
 
 /**
  * An AWS secret access key next to its name, as `aws configure` or a
@@ -407,16 +427,24 @@ const LABELLED_PATTERNS: Array<[RegExp, string]> = [
 
 /**
  * A token's prefix starts it only where no letter or digit comes before, so
- * `MY_ghp_…` is caught and `xghp_` is not; `\b` would miss the first, since
- * `_` is a word character.
+ * short or ambiguous prefixes do not match inside ordinary identifiers.
+ * The longer, distinctive prefixes can also be found glued to other text.
  */
 const START = "(?<![A-Za-z0-9])";
+
+/** Check JWT segments once per base64url run before looking for a prefix inside it. */
+const BASE64_URL = "[A-Za-z0-9_-]";
+const JWT_BODY = String.raw`\.${BASE64_URL}{10,}\.${BASE64_URL}{5,}`;
+const JWT = new RegExp(
+  `(?<!${BASE64_URL})(?=${BASE64_URL}{13,}${JWT_BODY})(${BASE64_URL}*?)${START}eyJ${BASE64_URL}{10,}${JWT_BODY}`,
+  "g",
+);
 
 /** Known token shapes; each hit is replaced wholesale. */
 const TOKEN_PATTERNS: RegExp[] = [
   new RegExp(`${START}(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![A-Za-z0-9])`, "g"), // AWS access key ids
-  new RegExp(`${START}gh[pousr]_[A-Za-z0-9]{20,}`, "g"), // GitHub tokens
-  new RegExp(`${START}github_pat_[A-Za-z0-9_]{20,}`, "g"), // GitHub fine-grained tokens
+  /gh[pousr]_[A-Za-z0-9]{20,}/g, // GitHub tokens
+  /github_pat_[A-Za-z0-9_]{20,}/g, // GitHub fine-grained tokens
   new RegExp(`${START}gl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20,}`, "g"), // GitLab tokens
   new RegExp(`${START}xox[abeprs](?:\\.xox[abeprs])?-[A-Za-z0-9-]{10,}`, "g"), // Slack tokens
   new RegExp(`${START}xapp-\\d-[A-Za-z0-9-]{10,}`, "g"), // Slack app tokens
@@ -429,44 +457,46 @@ const TOKEN_PATTERNS: RegExp[] = [
   new RegExp(`${START}npm_[A-Za-z0-9]{30,}`, "g"), // npm tokens
   new RegExp(`${START}hf_[A-Za-z0-9]{30,}`, "g"), // Hugging Face tokens
   new RegExp(`${START}sntry[su]_[A-Za-z0-9_=-]{20,}`, "g"), // Sentry auth tokens
-  new RegExp(`${START}eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,}`, "g"), // JWTs
   /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, // bearer headers
-  URL_CREDENTIALS,
-  /\bhttps?:\/\/[0-9a-f]{32}@[^\s/]{1,256}\/\d+/gi, // Sentry DSNs
+  /SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, // SendGrid
+  /ya29\.[A-Za-z0-9_-]{20,}/g, // Google OAuth
+  /dop_v1_[a-f0-9]{64}(?![a-f0-9])/gi, // DigitalOcean
+  /pypi-[A-Za-z0-9_-]{30,}/g, // PyPI
+  /lin_api_[A-Za-z0-9]{30,}/g, // Linear
+  /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![A-Z0-9])/g, // age
+  new RegExp(`${START}SK[0-9a-fA-F]{32}(?![A-Za-z0-9])`, "g"), // Twilio
 ];
 
 /**
  * Replaces secrets in free text: PEM blocks, dotenv lines, inline assignments,
- * quoted pairs and known token shapes. `cut` says which ends were cut off, where
- * a lone key marker is taken to be a key that runs on past the cut.
+ * quoted pairs and known token shapes, including keys that arrive incomplete.
  */
-export function scrubSecrets(value: string, cut: Cut = {}): string {
+export function scrubSecrets(value: string): string {
   let out = value;
   if (out.includes(KEY_MARKER)) {
     out = scrubWholeKeys(out);
-    if (cut.end) out = out.replace(PEM_UNTERMINATED, REDACTED);
-    if (cut.start) out = out.replace(PEM_UNSTARTED, REDACTED);
     out = scrubCutOffKeys(out);
   }
-  // Inline assignments first: a quoted value can run over several lines, and
-  // the line-by-line pass after it would only see its first.
-  out = scrubInlineAssignments(out);
+  // Check quoted fields and assignments before scanning individual lines.
+  // An assignment can contain a quoted value that spans several lines.
+  out = scrubInlineAssignments(scrubLabeledValues(out, QUOTED_PAIR, JSON_NUMBER));
   out = out
     .split("\n")
     .map((line) => line.replace(ENV_LINE, `$1${REDACTED}`))
     .join("\n");
-  out = out.replace(QUOTED_PAIR, `$1$3${REDACTED}$3`);
+  out = scrubLabeledValues(out, PASSWORD_FLAG, UNQUOTED_VALUE).replace(URL_CREDENTIALS, REDACTED);
   for (const [pattern, replacement] of LABELLED_PATTERNS) out = out.replace(pattern, replacement);
   out = out.replace(BASIC_CREDENTIALS, (match, encoded: string) =>
     isBasicCredential(encoded) ? `Basic ${REDACTED}` : match,
   );
+  out = out.replace(JWT, `$1${REDACTED}`);
   for (const pattern of TOKEN_PATTERNS) out = out.replace(pattern, REDACTED);
   return out;
 }
 
 /** A field named like a credential, as in `{"apiKey": "…"}`. */
 export const CREDENTIAL_KEY = new RegExp(
-  `^[A-Za-z0-9_.-]{0,64}${CREDENTIAL_NAME}[A-Za-z0-9_.-]{0,64}$`,
+  `^${FIELD_NAME}$`,
   "i",
 );
 

@@ -123,11 +123,11 @@ describe("trace providers", () => {
     expect(sent).toHaveLength(before + 1);
     const structure = sent.at(-1)!.spans;
     expect(names(structure)).toEqual([
-      "example.run feature",
-      "example.step develop#1",
-      "decide example/decider-1",
+      "example.run",
+      "example.step",
+      "gen_ai.decide",
       "example.verify",
-      "example.subtask ENG-8",
+      "example-provider.span",
     ]);
     const root = must(structure[0], "root span");
     const step = must(structure[1], "step span");
@@ -137,7 +137,7 @@ describe("trace providers", () => {
     expect(root.spanId).toBe(providerSpanId(P, KEY, "root"));
     expect(root.parentSpanId).toBeUndefined();
     expect(attr(root, "sentry.op")).toBe("example.run");
-    expect(attr(root, "sentry.description")).toBe("example.run feature");
+    expect(attr(root, "sentry.description")).toBe("example.run");
     expect(step.spanId).toBe(providerSpanId(P, KEY, "step-1"));
     expect(step.parentSpanId).toBe(root.spanId);
     expect(decide.kind).toBe(3);
@@ -271,7 +271,7 @@ describe("trace providers", () => {
     await report(trace(true, spansNow));
     await tick();
     expect(sent).toHaveLength(before + 3);
-    expect(names(must(sent.at(-1), "last request").spans)).toEqual(["example.run feature", "step-1"]);
+    expect(names(must(sent.at(-1), "last request").spans)).toEqual(["example.run", "step-1"]);
     expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ sentAt: expect.any(Number) as unknown });
     // Reported again after it was sent: nothing goes twice.
     await report(trace(true, spansNow));
@@ -291,7 +291,7 @@ describe("trace providers", () => {
     expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ sentAt: null });
     await report(trace(true));
     await tick();
-    expect(names(must(sent.at(-1), "request").spans)).toEqual(["example.run feature"]);
+    expect(names(must(sent.at(-1), "request").spans)).toEqual(["example.run"]);
   });
 
   it("never sends a root early, even one marked final", async () => {
@@ -323,7 +323,7 @@ describe("trace providers", () => {
     await tick();
     expect(sent).toHaveLength(before + 1);
     const structure = must(sent.at(-1), "request").spans;
-    expect(names(structure)).toEqual(["example.run feature", "step-1"]);
+    expect(names(structure)).toEqual(["example.run", "step-1"]);
     expect(attr(must(structure[0], "root span"), "bb.trace.state")).toBe("open");
     expect(attr(must(structure[1], "step span"), "bb.trace.state")).toBeUndefined();
     expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ sentAt: expect.any(Number) as unknown });
@@ -966,7 +966,7 @@ describe("trace providers", () => {
         ended: true,
         attributes: { "example.run_id": KEY, "gen_ai.request.reasoning.level": "minimal" },
         spans: [
-          span("root", { parentKey: null, name: "example.run feature" }),
+          span("root", { parentKey: null, name: "example.run" }),
           span("decision-1", {
             name: "decide",
             op: "gen_ai.decide",
@@ -987,7 +987,7 @@ describe("trace providers", () => {
 
       await tick();
       const providerOut = sent.at(-1)!.spans;
-      const providerRoot = must(providerOut.find((one) => one.name === "example.run feature"), "root span");
+      const providerRoot = must(providerOut.find((one) => one.name === "example.run"), "root span");
       const decision = must(providerOut.find((one) => one.name === "decide"), "decision span");
       expect(attr(providerRoot, "gen_ai.request.reasoning.level")).toBeUndefined();
       expect(attr(decision, "gen_ai.request.reasoning.level")).toBe("xhigh");
@@ -1006,12 +1006,13 @@ describe("Sentry links and CLI options", () => {
   });
 
   it("includes the plain HTTP DSN warning in status JSON", async () => {
-    const { harness } = await setup({ settings: { dsn: "http://test-key@sentry.example.com/42" } });
+    const key = "0123456789abcdef".repeat(2);
+    const { harness } = await setup({ settings: { dsn: `http://${key}@sentry.example.com/42` } });
     const result = await harness.behavior.runCli(["status", "--json"]);
     expect(result.exitCode).toBe(0);
     const report = JSON.parse(result.stdout) as { dsn: { warning?: string } };
     expect(report.dsn.warning).toContain("plain http://");
-    expect(result.stdout).not.toContain("test-key");
+    expect(result.stdout).not.toContain(key);
   });
 
   it("rejects combining --all and explicit --turns, including its default value", async () => {
@@ -1126,7 +1127,9 @@ describe("a provider's recorded reports", () => {
     clock.now = 1_800_000_030_000 + 1_000;
     await tick();
     const sentNames = sent.flatMap((request) => names(request.spans));
-    for (const span of real.report_trace.trace.spans) expect(sentNames).toContain(span.name);
+    for (const span of real.report_trace.trace.spans) {
+      expect(sentNames).toContain(span.name.includes(" ") ? span.op : span.name);
+    }
     // The workflow run hangs under the step whose compiled script it ran.
     const step = real.report_trace.trace.spans.find((span) => span.name.startsWith("example.step"))!;
     const workflow = sent.flatMap((request) => request.spans).find((span) => span.name.startsWith("invoke_workflow"))!;
