@@ -415,13 +415,18 @@ off, ordinary attribute strings must be identifiers.
 
 Model IDs are up to 100 characters after trimming. A segment starts with an
 ASCII letter or digit and can also contain underscores and hyphens. A model
-can start with up to two such vendor segments separated by slashes. The
-`hf.co/<vendor>/<model>` and `accounts/<vendor>/models/<model>` forms also
-pass. The final model has optional dot-separated segments and can end with
+can have one such vendor segment before a slash. Three-part IDs must start
+with `hf.co/<vendor>/`, `openrouter/<vendor>/`, `groq/openai/`,
+`vercel/anthropic/` or `lmstudio/qwen/`. Other three-part values such as
+`foo/bar/baz` are refused. Fireworks IDs of the form
+`accounts/<vendor>/models/<model>` also pass. The final model has optional
+dot-separated segments and can end with
 a tag like `:q4` or `:3.5`, a revision like `@20250514` or `@v1.2.3`, or both
 in that order. A context suffix like `[1m]` is accepted and stripped on
-export. The plugin refuses drive letters, path roots like `Users/`, `home/`
-and `src/`, known file extensions, IP addresses and known secret shapes.
+export. The plugin refuses absolute paths, drive letters, dot-relative paths,
+known path roots like `Users/`, `home/` and `src/`, known file extensions,
+IP addresses and known secret shapes. A relative string is treated as a model
+ID if it matches the accepted syntax and passes those checks.
 
 Reasoning levels use plain IDs of up to 80 ASCII letters, digits, underscores
 or hyphens, starting with a letter or digit. With content capture on, other

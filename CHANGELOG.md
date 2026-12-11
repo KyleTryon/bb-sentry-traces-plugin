@@ -91,10 +91,12 @@ All notable changes to this plugin are listed here. Versions follow
   - Unrecognized error codes such as `timeout`, `AbortError` and `http_500`
     become `error` on provider spans. Unrecognized turn error messages
     and model fallback reasons are omitted with content capture off.
-  - Model IDs still accept two vendor segments, Hugging Face IDs and
-    Fireworks resource names. Other four-part IDs, invalid tag or revision
-    syntax, arbitrary bracket suffixes, and path-, file-, IP- or secret-shaped
-    values are dropped. A `[1m]`-style context suffix is stripped on export.
+  - Three-part model IDs require a recognized namespace, such as
+    `groq/openai/`, `vercel/anthropic/` or `lmstudio/qwen/`. Hugging Face,
+    OpenRouter and Fireworks IDs are supported. Unrecognized three- or
+    four-part IDs, invalid tag or revision syntax, arbitrary bracket suffixes,
+    known path roots and file extensions, IP addresses, and known secret
+    shapes are dropped. A `[1m]`-style context suffix is stripped on export.
   - Reasoning levels must be plain IDs, so values such as `max:16k` are
     dropped. Invalid saved environments such as `prod@eu` are omitted from
     export even though `status` still shows the saved value.

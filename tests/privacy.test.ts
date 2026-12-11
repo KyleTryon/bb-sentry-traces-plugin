@@ -801,9 +801,12 @@ describe("model names", () => {
     "home/me/PATH-TEXT",
     "src/vendor/PATH-TEXT",
     "c:/vendor/PATH-TEXT",
-    "vendor/other/192.168.0.1",
-    "vendor/other/PATH-TEXT.gguf",
-    "vendor/other/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "vendor/other/PATH-TEXT",
+    "foo/bar/baz",
+    "groq/cache/PATH-TEXT",
+    "groq/openai/192.168.0.1",
+    "vercel/anthropic/PATH-TEXT.gguf",
+    "lmstudio/qwen/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
     "models/PATH-TEXT-finetune.safetensors",
     "a/b/c/d/PATH-TEXT",
     "Documents/secret/file",
@@ -860,8 +863,10 @@ describe("model names", () => {
   it.each([false, true])("sends no requested model that is not a model id (content %s)", (content) => {
     for (const model of NOT_MODELS) {
       const history = new History();
-      history.turn({ model });
-      const spans = spansFor(oneTurn(history, content), false);
+      history.request("req-1", "A request", model).start("turn-1", "req-1");
+      history.item("turn-1", { type: "agentMessage", id: "m1", text: "A reply" }, 600);
+      history.complete("turn-1");
+      const spans = spansFor(oneTurn(history, content), content);
       expect(wire(spans), model).not.toContain(model);
       expect(spans.every((span) => attr(span, "gen_ai.request.model") === undefined)).toBe(true);
       expect(spans.filter((span) => span.name.startsWith("chat")).map((span) => span.name)).toContain("chat unknown");
@@ -882,17 +887,20 @@ describe("model names", () => {
     }
   });
 
-  it("sends no model a trace provider named, or one kept from before the check, unless it is a model id", () => {
-    const history = new History();
-    history.start("turn-1");
-    history.item("turn-1", { type: "agentMessage", id: "m1", text: "a reply" }, 600);
-    history.complete("turn-1");
-    const claimed = spansFor(oneTurn(history, false), false, context({ model: SECRETS.path }));
-    expect(wire(claimed)).not.toContain("TEXT");
-    const kept = new TraceBuilder({ content: false, model: SECRETS.path });
-    kept.apply(history.events);
-    expect(wire(spansFor(kept.snapshot(history.now)[0]!, false))).not.toContain("TEXT");
-  });
+  it.each([SECRETS.path, "vendor/other/PATH-TEXT", "foo/bar/baz"])(
+    "sends no model a trace provider named or kept from before the check (%s)",
+    (model) => {
+      const history = new History();
+      history.start("turn-1");
+      history.item("turn-1", { type: "agentMessage", id: "m1", text: "a reply" }, 600);
+      history.complete("turn-1");
+      const claimed = spansFor(oneTurn(history, false), false, context({ model }));
+      expect(wire(claimed)).not.toContain(model);
+      const kept = new TraceBuilder({ content: false, model });
+      kept.apply(history.events);
+      expect(wire(spansFor(kept.snapshot(history.now)[0]!, false))).not.toContain(model);
+    },
+  );
 
   it("validates an inherited model before choosing between it and the provider model", () => {
     const history = new History();
