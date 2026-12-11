@@ -15,6 +15,7 @@ import {
   type StandardSchemaV1,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { record, type Json } from "../../core/text.js";
 import {
   claimContext,
   reportThreadsInput,
@@ -29,37 +30,57 @@ import { CONTRACT_VERSION } from "./types.js";
 
 /** A snapshot larger than this, as sent, is refused: it would fill storage, and Sentry would refuse it too. */
 const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+/** Room for 200 claims of 64 KB each, plus their wire fields and escaping. */
+const MAX_THREADS_BYTES = 16 * 1024 * 1024;
 
 const DOCS = "See docs/trace-provider-contract.md in the Sentry Traces plugin.";
-
-/** A call that names a contract version other than this plugin's, whatever else it holds. */
-function otherContract(value: unknown): boolean {
-  return typeof value === "object" && value !== null && "contract" in value && value.contract !== CONTRACT_VERSION;
-}
 
 /**
  * A zod schema as the SDK's Standard Schema, with the JSON Schema export
  * discovery needs. Written out rather than passed as is: zod's failure type
  * does not fit the SDK's under exactOptionalPropertyTypes.
- *
- * With `anyContract`, a call on another version passes whatever its shape,
- * so the handler refuses it naming the version this plugin speaks, rather
- * than as malformed. The handler checks the version before it reads the rest.
  */
-function standard<T>(schema: z.ZodType<T>, options: { anyContract?: boolean } = {}): StandardSchemaV1<T, T> {
+function standard<T>(schema: z.ZodType<T>) {
   const json = (io: "input" | "output") => () =>
     z.toJSONSchema(schema, { io, target: "draft-2020-12", unrepresentable: "any" }) as Record<string, unknown>;
   return {
     "~standard": {
       version: 1,
       vendor: "zod",
-      validate: (value) => {
-        if (options.anyContract && otherContract(value)) return { value: value as T };
+      validate: (value: unknown) => {
         const result = schema.safeParse(value);
         if (result.success) return { value: result.data };
         return { issues: result.error.issues.map((issue) => ({ message: issue.message, path: issue.path })) };
       },
       jsonSchema: { input: json("input"), output: json("output") },
+    },
+  } satisfies StandardSchemaV1<T, T>;
+}
+
+type CheckedReport<T> = { input: T } | { contract: unknown } | { tooLarge: string };
+
+/** Check the version and wire size before Zod walks the report. Refusal happens in the handler. */
+function boundedReport<T>(
+  schema: z.ZodType<T>,
+  maxBytes: number,
+  label: string,
+  body: (raw: Json) => unknown = (raw) => raw,
+): StandardSchemaV1<T, CheckedReport<T>> {
+  const base = standard(schema)["~standard"];
+  return {
+    "~standard": {
+      ...base,
+      validate(value) {
+        const raw = record(value);
+        const contract = raw['contract'];
+        if (Object.hasOwn(raw, "contract") && contract !== CONTRACT_VERSION) return { value: { contract } };
+        if (Buffer.byteLength(JSON.stringify(body(raw)) ?? "", "utf8") > maxBytes) {
+          if (contract === undefined) return { issues: [{ message: "A contract version is required.", path: ["contract"] }] };
+          return { value: { tooLarge: `The ${label} is larger than ${maxBytes / 1024 / 1024} MB. ${DOCS}` } };
+        }
+        const result = base.validate(value);
+        return result.issues ? { issues: result.issues } : { value: { input: result.value } };
+      },
     },
   };
 }
@@ -69,14 +90,14 @@ const traceProviderContract = defineRpcContract({
     experimental_description:
       "Claim threads for a trace of yours, or clear your claim with a null context. " +
       "Claim a thread before its first turn ends: a turn is placed when it is exported.",
-    input: standard(reportThreadsInput, { anyContract: true }),
+    input: boundedReport(reportThreadsInput, MAX_THREADS_BYTES, "thread report"),
     output: standard(reportThreadsOutput),
   },
   report_trace: {
     experimental_description:
       "Report a trace's own spans as a whole snapshot, replacing the last one, or say it was deleted. " +
       "Report whenever it changes, and once after it ends.",
-    input: standard(reportTraceInput, { anyContract: true }),
+    input: boundedReport(reportTraceInput, MAX_SNAPSHOT_BYTES, "trace", (raw) => raw['trace']),
     output: standard(reportTraceOutput),
   },
 });
@@ -98,16 +119,16 @@ function refuse(code: "forbidden" | "invalid", message: string): never {
  * and agents are not providers, and this plugin cannot report to itself. A
  * call on another version is refused here, before anything else of it is read.
  */
-function providerOf(caller: ExperimentalPluginRpcCaller, self: string, contract: unknown): string {
+function checkedReport<T extends { contract: number }>(
+  caller: ExperimentalPluginRpcCaller,
+  self: string,
+  report: CheckedReport<T>,
+): { provider: string; input: T } {
   if (caller.kind !== "plugin") refuse("forbidden", `Only another bb plugin can report traces. ${DOCS}`);
   if (caller.pluginId === self) refuse("forbidden", "This plugin does not report to itself.");
-  if (contract !== CONTRACT_VERSION) {
-    refuse(
-      "invalid",
-      `This plugin speaks trace provider contract ${CONTRACT_VERSION}, not ${JSON.stringify(contract)}. ${DOCS}`,
-    );
-  }
-  return caller.pluginId;
+  if ("input" in report) return { provider: caller.pluginId, input: report.input };
+  refuse("invalid", "tooLarge" in report ? report.tooLarge :
+    `This plugin speaks trace provider contract ${CONTRACT_VERSION}, not ${JSON.stringify(report.contract)}. ${DOCS}`);
 }
 
 /** Stores a snapshot, refusing one too large to store. */
@@ -124,8 +145,8 @@ export function registerProviderRpc(bb: Pick<BbPluginApi, "rpc" | "pluginId">, d
   bb.rpc.register(
     traceProviderContract,
     {
-      async report_threads(input, { experimental_caller }) {
-        const provider = providerOf(experimental_caller, bb.pluginId, input.contract);
+      async report_threads(report, { experimental_caller }) {
+        const { provider, input } = checkedReport(experimental_caller, bb.pluginId, report);
         const results: Record<string, "ok" | "conflict" | "invalid" | "limit"> = {};
         for (const { threadId, context } of input.threads) {
           results[threadId] = await deps.store.setClaim(
@@ -139,13 +160,9 @@ export function registerProviderRpc(bb: Pick<BbPluginApi, "rpc" | "pluginId">, d
         return { contract: CONTRACT_VERSION, sending, results };
       },
 
-      async report_trace(input, { experimental_caller }) {
-        const provider = providerOf(experimental_caller, bb.pluginId, input.contract);
+      async report_trace(report, { experimental_caller }) {
+        const { provider, input } = checkedReport(experimental_caller, bb.pluginId, report);
         const { trace, deleted } = input;
-        // Checked whether or not export is on, so a provider learns of it the same way.
-        if (trace && Buffer.byteLength(JSON.stringify(trace), "utf8") > MAX_SNAPSHOT_BYTES) {
-          refuse("invalid", `The trace is larger than ${MAX_SNAPSHOT_BYTES / 1024 / 1024} MB. ${DOCS}`);
-        }
         const { sending, captureContent } = await deps.sending();
         if (deleted) await deps.store.saveDeleted(provider, deleted.key);
         // Nothing is sent from a trace while export is off, so nothing of it is kept.

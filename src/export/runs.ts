@@ -127,16 +127,24 @@ function traceRef(trace: TraceContext): TraceRef {
 export async function noteTrace(ctx: ExportContext, trace: TraceContext): Promise<void> {
   const key = `${TRACE_PREFIX}${trace.provider}/${trace.traceKey}`;
   if ((await kv(ctx).get(key)) !== undefined) return;
+  if (await ctx.providers.traceWasSent(trace.provider, trace.traceKey)) return;
   await kv(ctx).set(key, { ...traceRef(trace), firstSeenAt: ctx.now(), sentAt: null } satisfies TraceEntry);
   await trim<TraceEntry>(ctx, TRACE_PREFIX, MAX_RUN_ENTRIES, dropFirst, (entry) =>
-    ctx.providers.deleteSnapshot(entry.provider, entry.traceKey),
+    discardSnapshot(ctx, entry),
   );
 }
 
-/** Drops a provider trace's entry, and the snapshot it was sent from: neither is needed again. */
+function discardSnapshot(ctx: ExportContext, entry: TraceEntry): Promise<void> {
+  const { provider, traceKey } = entry;
+  return entry.sentAt === null
+    ? ctx.providers.deleteSnapshot(provider, traceKey)
+    : ctx.providers.retireSnapshot(provider, traceKey);
+}
+
+/** Retire the snapshot before removing the entry so later turns cannot reopen a sent trace. */
 async function dropTrace(ctx: ExportContext, key: string, entry: TraceEntry): Promise<void> {
+  await discardSnapshot(ctx, entry);
   await kv(ctx).delete(key);
-  await ctx.providers.deleteSnapshot(entry.provider, entry.traceKey);
 }
 
 /**
@@ -203,7 +211,7 @@ async function sweepTrace(
   }
   const spans =
     trace === null
-      ? deletedTraceSpans(entry, { from: entry.firstSeenAt, to: now })
+      ? deletedTraceSpans(entry, { from: entry.firstSeenAt, to: now }, settings.captureContent)
       : providerSpans(entry, trace, settings.captureContent, {
           only: keys,
           rootAttributes: trace.ended ? {} : { "bb.trace.state": "open" },
@@ -263,7 +271,7 @@ async function sweepWorkflow(
   const view = await ctx.workflows.runView(entry.originThreadId, runId);
   // No answer: ask again later. Still queued or running: its spans wait.
   if (view === undefined || (view !== null && !workflowEnded(view))) return "next";
-  const placement = await placeWorkflow(ctx, runId, entry, view);
+  const placement = await placeWorkflow(ctx, runId, entry, view, settings.captureContent);
   if (!placement) return "next";
   const spans =
     view === null

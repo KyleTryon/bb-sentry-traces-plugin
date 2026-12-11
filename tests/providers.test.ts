@@ -5,6 +5,7 @@ import { workflowSpan } from "../src/integrations/providers/placement.js";
 import { traceSchema } from "../src/integrations/providers/schema.js";
 import { providerSpanId, providerTraceId } from "../src/integrations/providers/spans.js";
 import { workflowCallSpanId } from "../src/integrations/workflows/ids.js";
+import { parseOrganization } from "../src/links.js";
 import { attr, History, SECRETS } from "./helpers.js";
 import { asPlugin, disposeHosts, KEY, must, names, P, setup, THREAD, turnIndexes } from "./host.js";
 
@@ -402,8 +403,8 @@ describe("trace providers", () => {
     expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ failures: null });
   });
 
-  it("drops a trace's snapshot with its entry, a day after it was sent", async () => {
-    const { bb, history, emit, tick, clock, claim, report } = await setup();
+  it("drops a sent trace's snapshot after a day without ever resending its structure", async () => {
+    const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
     await claim({ [THREAD]: context() });
     await report(trace(true, [span("step-1")]));
     history.turn();
@@ -414,9 +415,60 @@ describe("trace providers", () => {
     await tick();
     expect(await bb.storage.kv.list("trace:")).toEqual([]);
     expect(await bb.storage.kv.list("snapshot")).toEqual([]);
+    history.wait(clock.now - history.now + 1_000).turn();
+    await emit("thread.idle");
+    await report(trace(true, [span("step-1")]));
+    await tick();
+    expect(turnIndexes(spans())).toEqual([1, 2]);
+    expect(await bb.storage.kv.list("snapshot")).toEqual([]);
+    for (const key of ["root", "step-1"]) {
+      expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, key))).toHaveLength(1);
+    }
+  });
+
+  it("puts a turn under the root if its provider parent was never reported or was removed", async () => {
+    const { history, emit, spans, claim, report } = await setup();
+    const parent = "step-1";
+    await claim({ [THREAD]: context({ parent }) });
+    history.turn();
+    await emit("thread.idle");
+    await report(trace(false, [span(parent)]));
+    history.turn();
+    await emit("thread.idle");
+    await report(trace(false));
+    history.turn();
+    await emit("thread.idle");
+    expect(spans().filter((one) => attr(one, "bb.agent.role") === "turn").map((one) => one.parentSpanId)).toEqual([
+      providerSpanId(P, KEY, "root"), providerSpanId(P, KEY, parent), providerSpanId(P, KEY, "root"),
+    ]);
   });
 
   describe("only takes reports from another plugin, on its contract", () => {
+    it("refuses oversized calls in bytes before parsing and writes nothing", async () => {
+      const { bb, harness } = await setup();
+      const threads = [
+        { threadId: THREAD, context: context({ padding: "😀".repeat(4_200_000) }) },
+        { threadId: 12, context: null },
+      ];
+      const malformedTrace = { ...trace(true), padding: "😀".repeat(1_050_000), spans: [null] };
+      const requests = [["report_threads", { threads }, /16 MB/], ["report_trace", { trace: malformedTrace }, /4 MB/]] as const;
+      for (const [method, fields, limit] of requests) {
+        const refused = harness.behavior.callRpc(method, { contract: 2, ...fields }, asPlugin(P));
+        await expect(refused).rejects.toMatchObject({ code: "invalid" });
+        await expect(refused).rejects.toThrow(limit);
+      }
+      expect(await bb.storage.kv.list()).toEqual([]);
+    });
+
+    it("refuses a thread id the RPC result map cannot represent before storing any claims", async () => {
+      const { bb, harness } = await setup();
+      const threads = [{ threadId: THREAD, context: context() }, { threadId: "__proto__", context: context() }];
+      await expect(harness.behavior.callRpc("report_threads", { contract: 2, threads }, asPlugin(P))).rejects.toMatchObject({
+        code: "invalid_input", issues: [expect.objectContaining({ path: ["threads", 1, "threadId"] })],
+      });
+      expect(await bb.storage.kv.list("claim:")).toEqual([]);
+    });
+
     it("refuses the app, the CLI and agents", async () => {
       const { bb, harness } = await setup();
       const input = { contract: 2, threads: [{ threadId: THREAD, context: context() }] };
@@ -760,12 +812,11 @@ describe("trace providers", () => {
       expect(attr(agent, "sentry.op")).toBe("gen_ai.invoke_agent");
       expect(attr(agent, "gen_ai.conversation.id")).toBe(THREAD);
       expect(attr(agent, "bb.thread.id")).toBe(THREAD);
-      // Not reserved, but this plugin's own value wins.
       expect(attr(agent, "bb.provider.id")).toBe("claude-code");
       expect(attr(agent, "bad key")).toBeUndefined();
       expect(attr(agent, "nested")).toBeUndefined();
       expect(attr(agent, "list")).toBeUndefined();
-      expect(String(attr(agent, "long"))).toHaveLength(2_000);
+      expect(attr(agent, "long")).toBeUndefined();
       expect(attr(agent, "ok")).toBe(7);
     });
 
@@ -941,6 +992,34 @@ describe("trace providers", () => {
       expect(attr(providerRoot, "gen_ai.request.reasoning.level")).toBeUndefined();
       expect(attr(decision, "gen_ai.request.reasoning.level")).toBe("xhigh");
     });
+  });
+});
+
+describe("Sentry links and CLI options", () => {
+  it("accepts a bare SaaS organization hostname and rejects reserved SaaS slugs", () => {
+    expect(parseOrganization("acme.sentry.io")).toEqual({ ok: true, base: "https://acme.sentry.io" });
+    for (const slug of ["us", "de", "www", "api"]) {
+      expect(parseOrganization(slug)).toMatchObject({ ok: false });
+      expect(parseOrganization(`https://${slug}.sentry.io/organizations/${slug}/issues/`)).toMatchObject({ ok: false });
+    }
+    expect(parseOrganization("https://us.sentry.io/organizations/acme/issues/")).toEqual({ ok: true, base: "https://acme.sentry.io" });
+  });
+
+  it("includes the plain HTTP DSN warning in status JSON", async () => {
+    const { harness } = await setup({ settings: { dsn: "http://test-key@sentry.example.com/42" } });
+    const result = await harness.behavior.runCli(["status", "--json"]);
+    expect(result.exitCode).toBe(0);
+    const report = JSON.parse(result.stdout) as { dsn: { warning?: string } };
+    expect(report.dsn.warning).toContain("plain http://");
+    expect(result.stdout).not.toContain("test-key");
+  });
+
+  it("rejects combining --all and explicit --turns, including its default value", async () => {
+    const { harness, history } = await setup();
+    history.turn();
+    const result = await harness.behavior.runCli(["export", THREAD, "--all", "--turns", "1"]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("--all and --turns cannot be combined");
   });
 });
 

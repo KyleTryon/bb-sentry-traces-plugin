@@ -70,8 +70,8 @@ export async function trim<T>(
   if (keys.length <= max) return;
   const all = Object.entries(await entries<T>(ctx, prefix)).sort(([, a], [, b]) => dropFirst(a, b));
   for (const [id, entry] of all.slice(0, Math.max(0, all.length - max))) {
-    await kv(ctx).delete(prefix + id);
     await dropped(entry);
+    await kv(ctx).delete(prefix + id);
   }
 }
 

@@ -4,6 +4,7 @@
  * speed, and the shape of what is sent (times, strings, redirects).
  */
 import { describe, expect, it } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
 import { envelope, nanos, span as otlpSpan, attributes } from "../src/core/otlp.js";
 import { recap, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
@@ -15,7 +16,7 @@ import type { Turn } from "../src/core/trace/types.js";
 import { HostInfoReader } from "../src/export/host-info.js";
 import { resourceOf } from "../src/export/settings.js";
 import { turnSpans } from "../src/export/spans.js";
-import { resanitizeContent, sanitizeAttributes, sanitizeContent, traceSchema } from "../src/integrations/providers/schema.js";
+import { resanitizeContent, sanitizeAttributes, sanitizeContent, sanitizeSharedAttributes, traceSchema } from "../src/integrations/providers/schema.js";
 import { deletedTraceSpans, providerSpans } from "../src/integrations/providers/spans.js";
 import type { TraceContext } from "../src/integrations/providers/types.js";
 import { workflowSpans } from "../src/integrations/workflows/spans.js";
@@ -94,6 +95,92 @@ describe("provider attributes", () => {
     "example.role": "coordinator",
   };
 
+  it("refuses every plugin span attribute in a shared provider map", () => {
+    const src = new URL("../src/", import.meta.url);
+    const keys = new Set<string>();
+    for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+      if (!file.endsWith(".ts")) continue;
+      const code = readFileSync(new URL(file, src), "utf8");
+      for (const [, key] of code.matchAll(/"((?:bb|gen_ai|error|process|sentry)\.[\w.]+)"\s*:/g)) {
+        if (key) keys.add(key);
+      }
+    }
+    expect(keys).toContain("bb.agent.role");
+    expect(keys).toContain("gen_ai.context.utilization");
+    const values = Object.fromEntries([...keys].map((key) => [key.toUpperCase(), "forged"]));
+    expect(sanitizeSharedAttributes(values)).toEqual({});
+  });
+
+  it("filters provider strings with content off and scrubs before cutting with content on", () => {
+    const values = {
+      "example.state": "in_progress",
+      "example.prompt": "The user asked for a password=hunter2",
+      "example.token": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      "example.path": "/Users/example/input",
+      "example.count": 7,
+      "example.ok": false,
+    };
+    const history = new History();
+    history.turn();
+    const threadSpans = spansFor(oneTurn(history, false), false, context({ traceAttributes: values, attributes: values }));
+    const snapshot = traceSchema.parse({
+      key: "run_42", ended: true, attributes: values,
+      spans: [{ key: "root", name: "run", start: 1, end: 2, attributes: values }],
+    });
+    for (const span of [...threadSpans, ...providerSpans(context(), snapshot, false)]) {
+      expect(attr(span, "example.state")).toBe("in_progress");
+      expect(attr(span, "example.count")).toBe(7);
+      expect(attr(span, "example.ok")).toBe(false);
+      for (const field of ["prompt", "token", "path"]) expect(attr(span, `example.${field}`)).toBeUndefined();
+    }
+
+    const boundary = `${"a".repeat(1_978)} ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ${"😀".repeat(20)}`;
+    const withContent = spansFor(oneTurn(history, true), true, context({
+      traceAttributes: { "example.note": boundary }, attributes: values,
+    }));
+    const [span] = withContent;
+    expect(attr(span!, "example.note")).toContain("[redacted]");
+    expect(String(attr(span!, "example.note")).length).toBeLessThanOrEqual(2_000);
+    expect(attr(span!, "example.prompt")).toContain("The user asked");
+    expect(wire(withContent)).not.toMatch(/ghp_|hunter2|\\ud[89ab][0-9a-f]{2}/i);
+  });
+
+  it("scrubs provider agent labels before cutting even with content off", () => {
+    const history = new History();
+    history.turn();
+    const trace = context({
+      agentName: "Senior Dev ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      agentId: `${"a".repeat(68)} ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`,
+    });
+    const [root] = spansFor(oneTurn(history, false), false, trace);
+    expect(attr(root!, "gen_ai.agent.name")).toBe("Senior Dev [redacted]");
+    expect(attr(root!, "bb.agent.id")).toBe(`${"a".repeat(68)} [redacted]`);
+  });
+
+  it("keeps provider content from overriding attributes or spoofing protected keys", () => {
+    const snapshot = traceSchema.parse({
+      key: "run_42", ended: true, attributes: { "example.state": "running" },
+      spans: [{
+        key: "root", name: "run", start: 1, end: 2,
+        attributes: { "gen_ai.usage.input_tokens": 400, "gen_ai.request.model": "model-a", "example.result": 2 },
+        content: {
+          "gen_ai.usage.input_tokens": "12345", "gen_ai.request.model": "fake-model",
+          "GEN_AI.Response.Model": "fake-model", "gen_ai.tool.call.id": "fake-call",
+          "example.result": "the result", "EXAMPLE.STATE": "fake-state", "bb.span.detail": "fake-detail",
+          "gen_ai.input.messages": "the prompt", "example.note": "a note",
+        },
+      }],
+    });
+    const [root] = providerSpans(context(), snapshot, true);
+    expect(attr(root!, "gen_ai.usage.input_tokens")).toBe(400);
+    expect(attr(root!, "gen_ai.request.model")).toBe("model-a");
+    expect(attr(root!, "example.result")).toBe(2);
+    expect(attr(root!, "example.state")).toBe("running");
+    expect(attr(root!, "gen_ai.input.messages")).toBe("the prompt");
+    expect(attr(root!, "example.note")).toBe("a note");
+    expect(wire([root!])).not.toMatch(/fake-|the result/);
+  });
+
   it("keeps content, usage and plugin-owned keys out of thread and trace attributes", () => {
     const history = new History();
     history.turn();
@@ -127,10 +214,10 @@ describe("provider attributes", () => {
       "GEN_AI.Response.Text",
       "Gen_AI.Tool.Output",
     ];
-    const values: Record<string, unknown> = { "gen_ai.tool.name": "Read" };
+    const values: Record<string, string> = { "example.tool": "Read" };
     for (const key of keys) values[key] = "secret";
     const kept = sanitizeAttributes(values);
-    expect(kept).toEqual({ "gen_ai.tool.name": "Read" });
+    expect(kept).toEqual({ "example.tool": "Read" });
   });
 
   it("filters attributes that reached a context before this check", () => {

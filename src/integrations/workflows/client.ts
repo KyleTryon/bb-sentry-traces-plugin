@@ -31,6 +31,7 @@ const FAILING_WAIT_MS = 30 * 60 * 1_000;
 
 /** What `workerContext` gives while Workflows fails for a moment: ask again shortly. */
 export const NOT_NOW = "not-now";
+const REFUSED = "refused";
 
 /** A field of a thrown value, which may be anything. */
 function fieldOf(cause: unknown, name: string): unknown {
@@ -38,18 +39,20 @@ function fieldOf(cause: unknown, name: string): unknown {
 }
 
 /**
- * Whether a failed call says Workflows is not there to ask, rather than that
- * it failed this once. bb answers 404 for a plugin that is not installed and
- * for a method it lacks (`unknown_method`), and 503 for one that is not
- * running, with its status: only `disabled` lasts. A refusal (`not_found`,
- * `forbidden`) or an answer of an unknown shape would come again too.
+ * Only errors about the plugin or method itself should stop lookups of other runs.
  */
 function absent(cause: unknown): boolean {
-  if (cause instanceof z.ZodError || fieldOf(cause, "name") === "ZodError") return true;
+  const status = fieldOf(cause, "status");
+  const message = errorMessage(cause);
+  return fieldOf(cause, "code") === "unknown_method" ||
+    (status === 404 && /unknown plugin/.test(message)) ||
+    (status === 503 && /status: disabled/.test(message));
+}
+
+function runRefused(cause: unknown): boolean {
   const code = fieldOf(cause, "code");
-  if (code === "unknown_method" || code === "not_found" || code === "forbidden") return true;
-  if (fieldOf(cause, "status") === 404) return true;
-  return /status: disabled/.test(errorMessage(cause));
+  return code === "not_found" || code === "forbidden" || code === "invalid_output" || code === "invalid_response" ||
+    cause instanceof z.ZodError || fieldOf(cause, "name") === "ZodError";
 }
 
 export class WorkflowsClient {
@@ -69,6 +72,11 @@ export class WorkflowsClient {
    * not answer.
    */
   async runView(originThreadId: string, runId: string): Promise<WorkflowRunView | null | undefined> {
+    const run = await this.readRun(originThreadId, runId);
+    return run === REFUSED ? undefined : run;
+  }
+
+  private async readRun(originThreadId: string, runId: string): Promise<WorkflowRunView | null | undefined | typeof REFUSED> {
     if (this.unavailableUntil > this.now()) return undefined;
     try {
       const result = await this.bb.sdk.plugins.callRpc({
@@ -83,13 +91,14 @@ export class WorkflowsClient {
       this.failingSince = null;
       return run;
     } catch (cause) {
+      this.logOnce(`Workflows workflowRunView is not available: ${errorMessage(cause)}`);
+      if (runRefused(cause)) return REFUSED;
       if (absent(cause)) {
         this.unavailableUntil = this.now() + UNAVAILABLE_MS;
         this.failingSince = null;
       } else {
         this.failingSince ??= this.now();
       }
-      this.logOnce(`Workflows workflowRunView is not available: ${errorMessage(cause)}`);
       return undefined;
     }
   }
@@ -129,17 +138,19 @@ export class WorkflowsClient {
     const originThreadId = plainId(text(metadata['originThreadId']) || thread.lifecycleOwnerThreadId);
     if (!runId || !callId || !originThreadId) return null;
 
-    const run = await this.runView(originThreadId, runId);
+    const run = await this.readRun(originThreadId, runId);
     // Workflows is disabled, removed or has failed for too long: nothing
     // would ever send the run's own spans, so the worker's turns go out as its own.
     if (run === undefined) return this.failingBriefly() ? NOT_NOW : null;
-    const call = run ? allCalls(run).find((candidate) => candidate.id === callId) : undefined;
+    if (!run || run === REFUSED || run.id !== runId) return null;
+    const call = allCalls(run).find((candidate) => candidate.id === callId && candidate.childThreadId === thread.id);
+    if (!call) return null;
     return {
       runId,
       callId,
       originThreadId,
-      name: run ? identifier(run.name) : null,
-      callIndex: call?.index ?? null,
+      name: identifier(run.name),
+      callIndex: call.index,
     };
   }
 }

@@ -27,10 +27,10 @@ import {
   providerTraceId,
   traceAttributes,
 } from "../integrations/providers/spans.js";
-import { sanitizeSharedAttributes } from "../integrations/providers/schema.js";
+import { agentLabel, sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, identifier, modelName, oneLine, plainId } from "../core/text.js";
+import { errorCode, identifier, modelName, plainId } from "../core/text.js";
 import { threadId, type TurnCause } from "../core/trace/cause.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
@@ -162,15 +162,13 @@ export function genAiProvider(providerId: string | null, model: string | null): 
 }
 
 /** Agent names are what Sentry groups agents by; a long one is free text, not a name. */
-const MAX_AGENT_NAME = 80;
-
 /**
  * The agent's name in Sentry: the one a trace provider gave, else bb's
  * provider. A provider's name may have spaces ("Senior Dev"), so it is only
  * kept to one short line.
  */
 function agentNameFor(thread: ThreadInfo, trace: TraceContext | null): string {
-  const given = oneLine(trace?.agentName || trace?.agentId || "", MAX_AGENT_NAME);
+  const given = agentLabel(trace?.agentName) ?? agentLabel(trace?.agentId);
   return given || thread.providerId || "bb-agent";
 }
 
@@ -389,9 +387,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     // Checked again for a context kept from before the check: they land on every span here.
     ...(trace
       ? {
-          ...sanitizeSharedAttributes(trace.attributes),
-          ...traceAttributes(trace),
-          "bb.agent.id": trace.agentId ? oneLine(trace.agentId, MAX_AGENT_NAME) : undefined,
+          ...sanitizeSharedAttributes(trace.attributes, captureContent),
+          ...traceAttributes(trace, captureContent),
+          "bb.agent.id": agentLabel(trace.agentId),
         }
       : {}),
     ...(workflow ? workflowAttributes(workflow, !trace?.pipeline) : {}),

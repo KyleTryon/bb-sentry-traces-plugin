@@ -19,13 +19,13 @@ It sends nothing until a DSN is set and `enabled` is on.
 
 | Command | Effect |
 | --- | --- |
-| `bb sentry-traces status` | Shows whether export is on, the Sentry host and project, counts, the last failure, and the trace providers that reported in the last 30 days. Add `--json` for code. |
+| `bb sentry-traces status` | Shows whether export is on, the Sentry host and project, counts, the last failure, and the trace providers that reported in the last 30 days. Add `--json` for code. A plain HTTP DSN warning appears at `dsn.warning` when applicable. |
 | `bb sentry-traces test` | Sends one synthetic trace with fixed text and prints its trace id. Works while `enabled` is off. |
 | `bb sentry-traces export [thread-id]` | Prints the OTLP JSON the thread would send. Sends nothing. Defaults to the current thread and its newest finished turn. Token usage appears only with `--all`, as the thread's whole total on the last turn; what was sent has each turn's own. |
 
-`export` options: `--turns N` (1-50), `--all`, `--running` (also the turn in
-progress), `--summary` (one line per span instead of JSON), `--content`
-(include message content in the printout).
+Choose at most one of `--turns N` (1-50) and `--all` for `export`. Other
+options are `--running` (include the turn in progress), `--summary` (one
+line per span instead of JSON), and `--content` (include message content).
 
 ## Settings
 

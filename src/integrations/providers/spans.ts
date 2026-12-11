@@ -22,6 +22,8 @@ export function providerSpanId(provider: string, traceKey: string, spanKey: stri
   return spanIdFor(`provider/${provider}/${traceKey}/${spanKey}`);
 }
 
+type TraceRef = Pick<TraceContext, "provider" | "traceKey" | "pipeline" | "traceAttributes">;
+
 /**
  * The attributes every span of a provider's trace carries. The provider's own
  * are checked again here, so a context kept from before a check was added
@@ -29,14 +31,9 @@ export function providerSpanId(provider: string, traceKey: string, spanKey: stri
  * sent only when they read as ids: the contract asks for ids there, and
  * nothing else stops a provider putting a prompt in them.
  */
-export function traceAttributes(context: {
-  provider: string;
-  traceKey: string;
-  pipeline: string | null;
-  traceAttributes: Record<string, AttributeValue>;
-}): Record<string, AttributeValue> {
+export function traceAttributes(context: TraceRef, captureContent: boolean): Record<string, AttributeValue> {
   return {
-    ...sanitizeSharedAttributes(context.traceAttributes),
+    ...sanitizeSharedAttributes(context.traceAttributes, captureContent),
     "bb.trace.provider": context.provider,
     "bb.trace.key": identifier(context.traceKey),
     // Left out entirely when unknown, so it cannot blank another source's value.
@@ -49,13 +46,11 @@ function rootName(provider: string, pipeline: string | null, traceKey: string): 
   return `${provider}.trace ${identifier(pipeline) ?? identifier(traceKey) ?? "trace"}`;
 }
 
-type TraceRef = Pick<TraceContext, "provider" | "traceKey" | "pipeline" | "traceAttributes">;
-
 /**
  * A root for a trace its provider no longer has, so the thread turns already
  * sent into it are not left without one.
  */
-export function deletedTraceSpans(ref: TraceRef, seen: { from: number; to: number }): OtlpSpan[] {
+export function deletedTraceSpans(ref: TraceRef, seen: { from: number; to: number }, captureContent = false): OtlpSpan[] {
   return [
     otlpSpan({
       traceId: providerTraceId(ref.provider, ref.traceKey),
@@ -64,7 +59,7 @@ export function deletedTraceSpans(ref: TraceRef, seen: { from: number; to: numbe
       start: seen.from,
       end: Math.max(seen.from, seen.to),
       attributes: {
-        ...traceAttributes(ref),
+        ...traceAttributes(ref, captureContent),
         "sentry.op": `${ref.provider}.trace`,
         "bb.trace.state": "deleted",
         // The trace's real times went with it; these are when this plugin saw it.
@@ -153,8 +148,8 @@ export function providerSpans(
   const shared = traceAttributes({
     ...ref,
     pipeline: trace.pipeline || ref.pipeline,
-    traceAttributes: { ...ref.traceAttributes, ...sanitizeSharedAttributes(trace.attributes) },
-  });
+    traceAttributes: { ...ref.traceAttributes, ...sanitizeSharedAttributes(trace.attributes, captureContent) },
+  }, captureContent);
   const unique = firstOfEachKey(trace);
   const keys = new Set(unique.map((span) => span.key));
   const cyclic = cyclicKeys(unique);
@@ -185,6 +180,13 @@ export function providerSpans(
     // The contract asks for a short, fixed reason; anything else reads as free text.
     const errorType = errorCode(span.errorType) ?? "error";
     const op = identifier(span.op) ?? `${ref.provider}.span`;
+    const attributes = sanitizeAttributes(span.attributes, captureContent);
+    const content = captureContent
+      ? resanitizeContent(
+          span.content,
+          new Set([...Object.keys(shared), ...Object.keys(attributes)].map((key) => key.toLowerCase())),
+        )
+      : {};
     spans.push(
       otlpSpan({
         traceId,
@@ -196,8 +198,8 @@ export function providerSpans(
         start: span.start,
         end: span.end,
         attributes: {
-          ...sanitizeAttributes(span.attributes),
-          ...(captureContent ? resanitizeContent(span.content) : {}),
+          ...content,
+          ...attributes,
           ...shared,
           ...(isRoot ? rootAttributes : {}),
           "sentry.op": op,

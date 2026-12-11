@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { queue } from "../../core/queue.js";
 import type { AttributeValue } from "../../core/otlp.js";
 import type { ProviderSpan, ProviderTrace } from "./schema.js";
+import { providerTraceId } from "./spans.js";
 import type { ProviderRecord, StoredClaim, TraceContext } from "./types.js";
 
 /** The part of bb's plugin storage this uses. */
@@ -30,6 +31,7 @@ export interface Kv {
 const CLAIM_PREFIX = "claim:";
 const SNAPSHOT_PREFIX = "snapshot:";
 const PART_PREFIX = "snapshot-part:";
+const SENT_PREFIX = "trace-sent:";
 const PROVIDER_PREFIX = "provider:";
 
 /** A stored value may be 256 KB; a part of a snapshot stays well under that. */
@@ -250,12 +252,23 @@ export class ProviderStore {
   private replace(provider: string, traceKey: string, write: (version: string) => Promise<SnapshotHead>): Promise<void> {
     const key = snapshotKey(provider, traceKey);
     return queue(this.locks, key, async () => {
+      if (await this.traceWasSent(provider, traceKey)) return;
       const version = `${this.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       const head = await write(version);
       const old = await this.kv.get<SnapshotHead>(key);
       await this.kv.set(key, head);
       if (old) await this.dropParts(old);
     });
+  }
+
+  async traceWasSent(provider: string, traceKey: string): Promise<boolean> {
+    return (await this.kv.get<boolean>(SENT_PREFIX + providerTraceId(provider, traceKey))) === true;
+  }
+
+  /** Keep a small receipt after the snapshot and active export entry are dropped. */
+  async retireSnapshot(provider: string, traceKey: string): Promise<void> {
+    await this.kv.set(SENT_PREFIX + providerTraceId(provider, traceKey), true);
+    await this.deleteSnapshot(provider, traceKey);
   }
 
   private async dropParts(head: SnapshotHead): Promise<void> {
