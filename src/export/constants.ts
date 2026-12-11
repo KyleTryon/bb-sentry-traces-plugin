@@ -67,7 +67,7 @@ export const OPEN_RUN_KEEP_MS = 30 * 24 * 60 * 60_000;
  * of a run started longer ago than this is exported as a thread of its own,
  * so a run outliving its receipt is never placed, or sent, again.
  */
-export const WORKFLOW_RECEIPT_KEEP_MS = OPEN_RUN_KEEP_MS;
+export const WORKFLOW_RECEIPT_KEEP_MS = 30 * 24 * 60 * 60_000;
 export const MAX_WORKFLOW_RECEIPTS = 1_000;
 /**
  * A provider that has not reported for this long is taken to be gone: its
