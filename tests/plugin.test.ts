@@ -752,7 +752,7 @@ describe("content capture", () => {
     ]);
     expect(attr(agent, "bb.thread.title")).toBe(SECRETS.title);
     const tool = spans().find((span) => span.name === "execute_tool shell")!;
-    expect(attr(tool, "gen_ai.tool.call.arguments")).toBe(SECRETS.command);
+    expect(attr(tool, "gen_ai.tool.call.arguments")).toBe("deploy-acme-prod.sh --token [redacted]");
     expect(attr(tool, "gen_ai.tool.call.result")).toBe(SECRETS.output);
   });
 

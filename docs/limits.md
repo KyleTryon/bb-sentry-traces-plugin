@@ -19,7 +19,10 @@ from what an agent ran up.
   finishes. bb keeps Claude Code's total in memory, so it starts again at 0
   when bb or the agent's session restarts; the turn after a restart is
   charged with what was counted since, and what was used between the last
-  export and the restart is lost.
+  export and the restart is lost. A cache split that appears after the
+  baseline is available from the next comparable pair of totals. An
+  individual counter that is corrected contributes zero for that interval
+  when there is no other evidence of a restart.
 - **No share of a rate limit used, and no metrics.** bb reports where a
   provider stands on its limits (allowed, warning, blocked) and when each
   window resets, not how much of it is used, so no percentage is sent. The

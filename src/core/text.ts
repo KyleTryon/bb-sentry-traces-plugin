@@ -7,6 +7,7 @@
  * Charpentier. See THIRD_PARTY_NOTICES.md.
  */
 
+import { getSystemErrorMap } from "node:util";
 import { scrubSecrets } from "./scrub/secrets.js";
 
 export type Json = Record<string, unknown>;
@@ -60,14 +61,10 @@ export function oneLine(value: string, max = 90): string {
   return line.length > max ? `${head(line, max - 1)}…` : line;
 }
 
-/**
- * A name as sent without content capture: workflow names and agent kinds are
- * written by whoever wrote the script, so only a plain identifier passes. A
- * `/` is refused, so a path cannot pass for a name.
- */
+/** An operation or workflow name. Script names can include a `#` suffix. */
 export function identifier(value: string | null | undefined): string | null {
   const name = (value ?? "").trim();
-  return /^[\w.:@#-]{1,80}$/.test(name) ? name : null;
+  return /^[A-Za-z0-9_][\w.#-]{0,79}$/.test(name) && scrubSecrets(name) === name ? name : null;
 }
 
 /**
@@ -81,25 +78,23 @@ export function plainId(value: string | null | undefined): string | null {
   return /^[A-Za-z0-9][\w-]{0,79}$/.test(id) ? id : null;
 }
 
-/**
- * A model id as providers write one: `claude-opus-5-5[1m]`,
- * `zai-coding-plan/glm-5.4`, `hf.co/acme/coder:q4`. Anything else may be free
- * text or a path to a local model file, so it is not a model: each part
- * between slashes starts with a letter or digit, which refuses `/abs/path`,
- * `./rel`, `../up` and `~/home`; a drive, a home or system folder at the
- * start, a model file's extension, or more than four parts is a path too.
- */
+const MODEL_PART = "[A-Za-z0-9][\\w-]*(?:\\.[A-Za-z0-9][\\w-]*)*";
+const MODEL_ID = new RegExp(
+  String.raw`^(?:(?:(?:hf\.co|openrouter)/)?[A-Za-z0-9][\w-]*/)?${MODEL_PART}(?::${MODEL_PART})?(?:\[\d+[km]\])?$`,
+  "i",
+);
+const FILE_EXTENSION = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile|ts|tsx|js|jsx|py|json|yaml|yml|txt|md)(?:[:[]|$)/i;
+const LOCAL_MODEL_ROOT = /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc|srv|usr|Documents|src)\//i;
+const IP_ADDRESS = /^\d{1,3}(?:\.\d{1,3}){3}(?=:|\[|$)/;
+
+/** A model id as providers write it, with optional organization, tag and context suffix. */
 export function modelId(value: string | null | undefined): string | null {
   const id = (value ?? "").trim();
-  if (id.length > 100 || !/^[A-Za-z0-9][\w.:@[\]-]*(?:\/[A-Za-z0-9][\w.:@[\]-]*)*$/.test(id)) return null;
-  // A path that starts at a drive (`C:/…`) or a home or system folder
-  // (`home/me/…`), or that names a model file (`…/coder.gguf`), is a path.
-  if (/^[A-Za-z]:/.test(id) || MODEL_FILE.test(id) || PATH_ROOT.test(id)) return null;
-  return id.split("/").length <= 4 ? id : null;
+  if (id.length > 100 || !MODEL_ID.test(id) || /^[A-Za-z]:/.test(id)) return null;
+  if (FILE_EXTENSION.test(id) || LOCAL_MODEL_ROOT.test(id)) return null;
+  const model = id.slice(id.lastIndexOf("/") + 1);
+  return IP_ADDRESS.test(model) || scrubSecrets(id) !== id ? null : id;
 }
-
-const MODEL_FILE = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile)$/i;
-const PATH_ROOT = /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc|srv|usr)\//i;
 
 /**
  * A model id as pricing tables know it. Claude Code marks a long context
@@ -109,45 +104,25 @@ const PATH_ROOT = /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc
  * reads as a model id.
  */
 export function modelName(model: string | null | undefined): string | null {
-  return modelId((model ?? "").replace(/\[[^\]]*\]\s*$/, ""));
+  return modelId(model)?.replace(/\[\d+[km]\]$/i, "") ?? null;
 }
 
-/**
- * A span name another plugin chose, such as `example.step develop#1` or
- * `decide example/decider-1`: at most three words of id characters and no
- * secret. Longer text reads as a sentence, which is content.
- */
-export function spanLabel(value: string | null | undefined): string | null {
-  const name = (value ?? "").trim();
-  if (name.length > 120) return null;
-  const words = name.split(" ");
-  if (words.length > 3 || !words.every((word) => /^[\w.:@#/-]{1,80}$/.test(word))) return null;
-  return scrubSecrets(name) === name ? name : null;
-}
-
-/**
- * A tool's name as sent without content capture: `shell`, `Read`,
- * `mcp__docs__search`. Tool names come from providers and MCP servers, which
- * could put anything in one, so only a plain identifier passes: no `/`, no
- * spaces, and not long.
- */
+/** A provider or MCP tool name. Tools have no script suffix such as `#1`. */
 export function toolName(value: string | null | undefined): string | null {
-  const name = (value ?? "").trim();
-  return /^[\w.:@-]{1,80}$/.test(name) ? name : null;
+  const name = identifier(value);
+  return name?.includes("#") ? null : name;
 }
 
-/**
- * An error message as sent without content capture: only one that reads as a
- * code, such as `overloaded_error`, `rate_limit_error` or `manual-stop`. Any
- * other message may hold a path, a command line or a credential, so it is
- * content.
- */
+const FIXED_ERROR_CODES = new Set([
+  "overloaded",
+  "provider",
+  ...[...getSystemErrorMap().values()].map(([code]) => code),
+]);
+
+/** Free-text errors may pass only in the form of a system or machine error code. */
 export function errorCode(value: string | null | undefined): string | null {
   const code = (value ?? "").trim();
-  // No dots: a host name (`db01.prod.acme.com`) or a file name reads as one word too.
-  if (!/^[A-Za-z][\w-]{0,63}$/.test(code)) return null;
-  // Nor a token, a key or a random id: a known token shape, or a long run of
-  // letters and digits with no separator, which no error code has.
-  if (scrubSecrets(code) !== code) return null;
-  return code.split(/[_-]/).some((part) => part.length >= 16 && /\d/.test(part)) ? null : code;
+  if (FIXED_ERROR_CODES.has(code)) return code;
+  if (code.length > 64 || !/^[a-z]+(?:[_-][a-z]+)+$/.test(code)) return null;
+  return scrubSecrets(code) === code ? code : null;
 }

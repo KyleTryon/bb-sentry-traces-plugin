@@ -21,7 +21,7 @@ import {
 import { turnLinks } from "./links.js";
 import { placeNow, placeThread } from "./location.js";
 import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
-import { clearRetry, scheduleCheck, scheduleRetry } from "./retries.js";
+import { clearRetry, scheduleCheck, scheduleRetry, throttled } from "./retries.js";
 import { noteTrace, noteWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
 import { type TurnLinks, type TurnPlace, type TurnUsage, turnSpans } from "./spans.js";
@@ -398,10 +398,11 @@ async function sendTurns(
     const already = partial?.turnId === turn.id ? new Set(partial.spanIds) : null;
     const spans = already ? all.filter((span) => !already.has(span.spanId)) : all;
     const deadline = AbortSignal.timeout(SEND_TIMEOUT_MS);
-    const result = await sendSpans(plan.target, spans, plan.resource, ctx.fetch, deadline);
-    const accepted = spans.slice(0, result.spans);
-    spansSent += accepted.length;
-    for (const span of accepted) traceIds.add(span.traceId);
+    const result = await sendSpans(plan.target, spans, plan.resource, ctx.fetch, deadline, ctx.now);
+    spansSent += result.spans;
+    // Every span of the turn shares its trace id. A partial success gives a count only.
+    const first = spans[0];
+    if (result.spans > 0 && first) traceIds.add(first.traceId);
     if (result.ok || result.payloadRejected) {
       if (result.ok) {
         turnsSent++;
@@ -414,7 +415,7 @@ async function sendTurns(
       }
       done.add(turn.index);
       lastDone = Math.max(lastDone, turn.index);
-      if (index + 1 < due.length && (result.ok || accepted.length > 0)) {
+      if (index + 1 < due.length && (result.ok || result.spans > 0)) {
         // The last turn is saved as part of settling the export.
         try {
           await checkpoint({ done, lastDone, usageSent, spansSent, cut });
@@ -427,6 +428,7 @@ async function sendTurns(
       continue;
     }
     failure = result;
+    const accepted = spans.slice(0, result.spans);
     cut = {
       turnId: turn.id,
       spanIds: [...(already ?? []), ...accepted.map((span) => span.spanId)].slice(0, MAX_PARTIAL_IDS),
@@ -508,6 +510,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
   const key = THREAD_KEY + thread.id;
   const stored = await readThreadState(ctx, key);
   if (excludes(settings, thread.projectId)) return exclude(ctx, thread, stored);
+  if (await throttled(ctx, thread.id)) return { kind: "nothing" };
   const since = await threadSendingSince(ctx, stored);
   const start = afterGap(stored, since);
   const caught = await catchUp(
@@ -656,7 +659,7 @@ async function failed(
 ): Promise<ExportOutcome> {
   ctx.bb.log.warn(`Could not send the trace of ${threadId}: ${result.message}`);
   await recordFailure(ctx, result.message);
-  if (result.retryable) await scheduleRetry(ctx, threadId, waitUntil);
+  if (result.retryable) await scheduleRetry(ctx, threadId, waitUntil, result.retryAfterMs);
   else if (waitUntil !== null) await scheduleCheck(ctx, threadId, waitUntil);
   else await clearRetry(ctx, threadId);
   return { kind: "failed", message: result.message, retryable: result.retryable };

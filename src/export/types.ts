@@ -76,6 +76,8 @@ export interface Stats {
 export interface RetryEntry {
   attempts: number;
   nextAt: number;
+  /** New turns also wait while a server's Retry-After is in effect. */
+  retryAfterAt?: number;
 }
 /** The part of a provider trace that outlives one export. */
 export interface TraceRef {

@@ -115,7 +115,7 @@ export function workflowSpans(
       attributes: {
         ...base,
         "sentry.op": "bb.workflow.call",
-        "bb.workflow.call_id": identifier(call.id),
+        "bb.workflow.call_id": plainId(call.id),
         "bb.workflow.call.index": call.index,
         "bb.workflow.call.status": plainId(call.status),
         "bb.workflow.phase.index": phaseIndex ?? undefined,
@@ -129,7 +129,7 @@ export function workflowSpans(
         "bb.agent.name": agent?.agentName ? oneLine(agent.agentName, MAX_AGENT_NAME) : undefined,
         "bb.provider.id": plainId(call.provider),
         "gen_ai.request.model": modelName(call.model),
-        "gen_ai.request.reasoning.level": identifier(call.reasoningLevel),
+        "gen_ai.request.reasoning.level": plainId(call.reasoningLevel),
         "error.type": callFailed ? "workflow_call_failed" : undefined,
       },
       error: callFailed

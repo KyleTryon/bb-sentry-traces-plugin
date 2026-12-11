@@ -261,6 +261,26 @@ describe("provider attributes", () => {
     expect(wire(spans)).not.toContain("secret");
   });
 
+  it("refuses paths, addresses and free text as provider span names", () => {
+    const names = ["run /Users/me/x", "src/secret/path.ts", "fix login bug", "user:pass@host"];
+    const trace = traceSchema.parse({
+      key: "run_42",
+      ended: true,
+      spans: names.map((name, index) => ({
+        key: `span_${index}`, name, op: "example.step", start: 2, end: 3,
+        workflowRunId: "user@host",
+        attributes: { "gen_ai.request.model": "src/index.ts", "gen_ai.request.reasoning.level": "user@host" },
+      })),
+    });
+    const spans = providerSpans(context({ traceKey: "run_42" }), trace, false);
+    for (const name of names) {
+      expect(wire(spans)).not.toContain(name);
+    }
+    expect(wire(spans)).not.toContain("user@host");
+    expect(wire(spans)).not.toContain("src/index.ts");
+    expect(spans.filter((span) => span.name === "example.step")).toHaveLength(names.length);
+  });
+
   it("sends a provider's key, pipeline, span names, ops and run ids only when they read as names", () => {
     const named = providerSpans(
       context({ traceKey: "run_42" }),
@@ -275,10 +295,10 @@ describe("provider attributes", () => {
       }),
       false,
     );
-    const root = named.find((span) => span.name === "example.run feature-dev")!;
+    const root = named.find((span) => span.name === "example.run")!;
     expect(attr(root, "bb.trace.key")).toBe("run_42");
     expect(attr(root, "gen_ai.pipeline.name")).toBe("feature-dev");
-    const step = named.find((span) => span.name === "decide example/decider-1")!;
+    const step = named.find((span) => span.name === "example.decide")!;
     expect(attr(step, "sentry.op")).toBe("example.decide");
     expect(attr(step, "bb.workflow.run_id")).toBe("wfr_1");
 
@@ -413,6 +433,8 @@ describe("error text without content capture", () => {
       "sk-ant-api03-abcdefghijklmnop1234567890",
       "db01.prod.acme-internal.com",
       "secret-plan.md",
+      "hunter2",
+      "privateword",
       "session_9f8e7d6c5b4a39281706",
     ];
     for (const secret of secrets) expect(errorCode(secret), secret).toBeNull();
@@ -707,6 +729,11 @@ describe("model names", () => {
     "Users/me/PATH-TEXT",
     "models/PATH-TEXT-finetune.safetensors",
     "a/b/c/d/PATH-TEXT",
+    "Documents/secret/file",
+    "src/index.ts",
+    "192.168.0.1:11434/llama",
+    "john@acme.com",
+    "models/llama.gguf/x",
   ];
 
   it("sends a model id as it is, with a vendor or a tag", () => {
@@ -721,6 +748,7 @@ describe("model names", () => {
       expect(modelId(id), id).toBe(id);
       expect(modelName(`${id}[1m]`), id).toBe(id);
     }
+    expect(modelId("claude-opus-5-5[1m]")).toBe("claude-opus-5-5[1m]");
     for (const text of [...NOT_MODELS, "", "x".repeat(101)]) expect(modelId(text), text).toBeNull();
   });
 
@@ -729,7 +757,7 @@ describe("model names", () => {
       const history = new History();
       history.turn({ model });
       const spans = spansFor(oneTurn(history, content), false);
-      expect(wire(spans), model).not.toContain("TEXT");
+      expect(wire(spans), model).not.toContain(model);
       expect(spans.every((span) => attr(span, "gen_ai.request.model") === undefined)).toBe(true);
       expect(spans.filter((span) => span.name.startsWith("chat")).map((span) => span.name)).toContain("chat unknown");
     }
@@ -810,6 +838,17 @@ describe("workflow runs without content capture", () => {
       expect(attr(sent, key), key).toBeUndefined();
     }
     expect(attr(spans[0]!, "bb.workflow.status")).toBeUndefined();
+  });
+
+  it("refuses punctuation in workflow run ids, call ids and reasoning levels", () => {
+    const spans = workflowSpans(
+      run({ id: "user@host", phases: [{ calls: [{ ...call, id: "user@host", reasoningLevel: "really:high" }] }] }),
+      "thr_one",
+      placement,
+      false,
+      1_800_000_040_000,
+    );
+    expect(wire(spans)).not.toMatch(/user@host|really:high/);
   });
 
   it("sends its ids, statuses, provider, model and reasoning level when they read as such", () => {
@@ -1232,11 +1271,75 @@ describe("scrubber coverage", () => {
     ["google", "AIzaSyA1234567890abcdefghijklmnopqrstuv", "SyA123"],
     ["jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "dozjg"],
     ["github", "token ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789", "aBcDeFgH"],
+    ["const assignment", "const apiKey = 'hunter2'", "hunter2"],
+    ["let assignment", 'let token = "hunter2"', "hunter2"],
+    ["member assignment", 'self.api_key = "hunter2"', "hunter2"],
+    ["environment index", "os.environ['API_KEY'] = 'hunter2'", "hunter2"],
+    ["hashrocket", '"password" => "hunter2"', "hunter2"],
+    ["define", "define('DB_PASSWORD','hunter2')", "hunter2"],
+    ["password flag", "cli --password hunter2", "hunter2"],
+    ["token flag", "cli --token X", " X"],
+    ["auth flag", `cli --auth-token ${"f".repeat(64)}`, "ffff"],
+    ["sshpass flag", "sshpass -p 'hunter two' ssh host", "hunter two"],
+    ["docker login flag", "docker login --username bob -p hunter2", "hunter2"],
+    ["redis-cli flag", "redis-cli -a hunter2 PING", "hunter2"],
+    ["private token header", 'curl -H "PRIVATE-TOKEN: hunter2"', "hunter2"],
+    ["apikey header", '-H "apikey: hunter2"', "hunter2"],
+    ["yaml list", "- password: hunter2", "hunter2"],
+    ["yaml dotted key", "db.password: hunter2", "hunter2"],
+    ["numeric JSON", 'event {"password": 12345}', "12345"],
+    ["userinfo", "https://hunter2@github.com/owner/repo", "hunter2"],
+    ["plural name", "GITHUB_TOKENS=hunter2", "hunter2"],
+    ["SendGrid", `SG.${"a".repeat(22)}.${"b".repeat(43)}`, "bbbb"],
+    ["Google OAuth", `ya29.${"a".repeat(36)}`, "aaaa"],
+    ["DigitalOcean", `dop_v1_${"a".repeat(64)}`, "aaaa"],
+    ["PyPI", `pypi-${"a".repeat(48)}`, "aaaa"],
+    ["Linear", `lin_api_${"a".repeat(40)}`, "aaaa"],
+    ["age", `AGE-SECRET-KEY-1${"Q".repeat(58)}`, "QQQQ"],
+    ["Twilio", `SK${"a".repeat(32)}`, "aaaa"],
+    ["Azure storage key", "AZURE_STORAGE_KEY=hunter2", "hunter2"],
+    ["glued token", "xxxghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_"],
+    ["pg at and slash", "postgres://user:p@ss/w@host/db", "ss/w@"],
+    ["mysql digits and slash", "mysql://root:1234/5@localhost/x", "1234/5"],
     ["github fine-grained", "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789", "11ABCDEFG"],
   ];
 
   it.each(leaks)("redacts %s", (_name, input, secret) => {
     expect(scrubSecrets(input)).not.toContain(secret);
+  });
+
+  it("scrubs a JWT embedded after an identifier separator", () => {
+    const token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+    expect(scrubSecrets(`MY_${token}`)).toBe("MY_[redacted]");
+  });
+
+  it("redacts escaped JSON pairs in log lines and incomplete JSON", () => {
+    for (const input of [
+      String.raw`log {\"password\": \"hunter2\"}`,
+      String.raw`{"message":"{\"password\": \"hunter2\"}"} trailing`,
+      String.raw`log {\"password\": \"hunter2`,
+      `log ${JSON.stringify(JSON.stringify('{"password":"hunter2"}'))}`,
+    ]) expect(scrubSecrets(input), input).not.toContain("hunter2");
+  });
+
+  it("scrubs consecutive escaped log lines when one quoted value is cut off", () => {
+    const input = String.raw`log {\\\"password\\\": \\\"hunter2
+\\\"password\\\": \\\"other-secret\\\"`;
+    expect(scrubSecrets(input)).not.toMatch(/hunter2|other-secret/);
+  });
+
+  it("scrubs keys, credential subtrees and name/value entries", () => {
+    const out = scrubValue({
+      ghp_abcdefghijklmnopqrstuvwxyz0123456789: 1,
+      "postgres://u:pw@h/d": true,
+      password: ["array-secret"],
+      nested: { token: { value: "object-secret" } },
+      env: [{ name: "DB_PASSWORD", value: { text: "env-secret" } }],
+      headers: [{ name: "PRIVATE-TOKEN", value: "header-secret" }],
+      settings: [{ name: "PORT", value: 8000 }],
+    }, 4_000);
+    expect(out).not.toMatch(/ghp_|u:pw|array-secret|object-secret|env-secret|header-secret/);
+    expect(out).toContain('"value":8000');
   });
 
   it("redacts numbers under credential keys in structured values", () => {
@@ -1291,6 +1394,12 @@ describe("scrubber speed", () => {
     ["mysql", `mysql ${rep("-p ")}`],
     ["aws secret", rep("aws_secret ")],
     ["pem begins", rep("-----BEGIN RSA PRIVATE KEY-----\n")],
+    ["escaped JSON pairs", rep(String.raw`\"password\": \"x\", `)],
+    ["dotted words", rep("SG.a.")],
+    ["JWT prefixes", rep("_eyJabcdefghijk")],
+    ["database URL fragments", rep("postgres://a:@x/")],
+    ["space-separated flags", rep("--token       ")],
+    ["quoted inline values", rep('TOKEN="x" ')],
     ["pem spaces", `-----BEGIN ${" ".repeat(N)}`],
   ])("scrubs adversarial %s in under 50 ms", (_name, input) => {
     scrubSecrets(input.slice(0, 1_000));
@@ -1314,6 +1423,11 @@ describe("provider times", () => {
     expect(parse(1_800_000_000_000.5)).toBe(true);
     expect(parse(1e300)).toBe(false);
     expect(parse(-5)).toBe(false);
+  });
+
+  it.each([Infinity, -Infinity, NaN])("clamps a non-finite end (%s) to the start", (end) => {
+    const span = otlpSpan({ traceId: "t", spanId: "s", name: "x", start: 1, end, attributes: {} });
+    expect(span.endTimeUnixNano).toBe(span.startTimeUnixNano);
   });
 
   it("writes any time as a plain nanosecond string", () => {
@@ -1573,6 +1687,13 @@ describe("turn dimensions, rollups and agent roles without content capture", () 
 describe("bb's version on the resource", () => {
   const reader = (answer: () => unknown) =>
     new HostInfoReader({ sdk: { system: { version: async () => answer() } } } as never, () => 0);
+
+  it("omits a stale environment label that would fail settings validation", () => {
+    const host = { bbVersion: null, installKind: null };
+    for (const environment of ["None", "/Users/me", "fix login bug", "user:pass@host", "x".repeat(65)]) {
+      expect(resourceOf({ dsn: DSN, enabled: true, captureContent: false, environment }, host).environment).toBeNull();
+    }
+  });
 
   it("sends bb's version and install kind as bb reports them", async () => {
     const host = await reader(() => ({ currentVersion: "0.62.1", installKind: "desktop" })).get();

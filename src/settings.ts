@@ -5,15 +5,12 @@
  */
 import type { PluginSettingDescriptors, StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import { invalidPrograms, programsMessage } from "./core/trace/programs.js";
-import { projectIds } from "./export/settings.js";
+import { environmentProblem, projectIds } from "./export/settings.js";
 import { parseOrganization } from "./links.js";
 import { parseDsn } from "./sentry.js";
 
 /** Settings above this many characters are refused. */
 const MAX_LIST_SETTING = 4_000;
-/** Sentry's limit on an environment name. */
-const MAX_ENVIRONMENT = 64;
-
 /**
  * A text setting's check: `problem` names what is wrong with a value, or
  * null. Written out rather than taken from zod, whose failure type does not
@@ -41,16 +38,6 @@ function dsnProblem(value: string): string | null {
   if (value.trim() === "") return null;
   const dsn = parseDsn(value);
   return dsn.ok ? null : dsn.reason;
-}
-
-/** Empty, or a name Sentry accepts as an environment. */
-function environmentProblem(value: string): string | null {
-  const name = value.trim();
-  if (name === "") return null;
-  if (name.length > MAX_ENVIRONMENT) return `Use at most ${MAX_ENVIRONMENT} characters`;
-  if (/[\s/]/.test(name)) return "Sentry does not accept spaces or slashes in an environment name";
-  if (name === "None") return "Sentry does not accept None as an environment name";
-  return null;
 }
 
 /** Empty, or an organization a link can be built for. */

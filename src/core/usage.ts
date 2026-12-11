@@ -86,8 +86,8 @@ export function parseRawUsage(value: Json): RawUsage | null {
 export function usageDelta(current: RawUsage, previous: RawUsage | null): RawUsage {
   const { latest: _latest, ...now } = current;
   if (!previous) return now;
-  const sub = (a: number, b: number) => a - b;
-  // A split the earlier total did not have is unknown for this stretch, not all new.
+  const sub = (a: number, b: number) => Math.max(0, a - b);
+  // A split the earlier total did not have is unknown for this stretch.
   const optional = (a: number | null, b: number | null) =>
     a === null || b === null ? null : sub(a, b);
   const delta: RawUsage = {
@@ -99,18 +99,32 @@ export function usageDelta(current: RawUsage, previous: RawUsage | null): RawUsa
     outputTokens: sub(current.outputTokens, previous.outputTokens),
     reasoningOutputTokens: sub(current.reasoningOutputTokens, previous.reasoningOutputTokens),
   };
-  const values = Object.values(delta).filter((value): value is number => value !== null);
-  const changed = values.some((value) => value !== 0);
-  const wentBack = values.some((value) => value < 0);
-  // Every bb provider builds its total as the sum of its reports, so a total
-  // that grew by less than its latest report started over. A provider whose
+  const sameSplit =
+    (current.cacheReadInputTokens === null) === (previous.cacheReadInputTokens === null) &&
+    (current.cacheWriteInputTokens === null) === (previous.cacheWriteInputTokens === null);
+  // The reported total takes precedence. Without it, a rollback needs
+  // corroboration unless the provider only reports one nonzero counter.
+  const counters = [
+    [current.inputTokens, previous.inputTokens],
+    [cacheOf(current), cacheOf(previous)],
+    [current.outputTokens, previous.outputTokens],
+  ] as const;
+  const fell = counters.filter(([after, before]) => after < before).length;
+  const active = counters.filter(([, before]) => before > 0).length;
+  const wentBack = current.totalTokens > 0 && previous.totalTokens > 0
+    ? current.totalTokens < previous.totalTokens
+    : sameSplit && (fell > 1 || (fell === 1 && active === 1)) && sizeOf(current) < sizeOf(previous);
+  // When the reports are comparable, growth smaller than the latest report
+  // suggests a restart. A provider whose
   // "latest report" is the whole total cannot tell that apart, and must never
   // be charged the whole total again: an earlier total that was all one
   // report does not count as evidence, and neither does one stored without
   // its latest report (by a version of this plugin that did not keep it).
   const earlierSummed = previous.latest !== undefined && previous.latest < sizeOf(previous);
+  const growth = sizeOf(delta);
   const grewTooLittle =
-    changed && earlierSummed && current.latest !== undefined && sizeOf(delta) < current.latest;
+    sameSplit && fell !== 1 && earlierSummed && current.latest !== undefined &&
+    growth > 0 && growth < current.latest;
   return wentBack || grewTooLittle ? now : delta;
 }
 

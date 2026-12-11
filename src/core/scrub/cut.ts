@@ -9,14 +9,8 @@ import { scrubSecrets } from "./secrets.js";
 /** Room for the marker a cut adds, so text already cut to a cap is not cut again. */
 const MARKER_ROOM = 64;
 
-/**
- * How far past a cut text is still scrubbed, so a secret that starts before
- * the cut is seen whole. Longer than any token shape above.
- */
-export const SCRUB_MARGIN = 16_384;
-
 /** The marker a cut leaves after the text it kept. The one place this format is written. */
-export function endMarker(cut: number): string {
+function endMarker(cut: number): string {
   return `\n[… ${cut} more characters cut]`;
 }
 
@@ -27,27 +21,21 @@ function startMarker(cut: number): string {
 
 /** Scrubs, then keeps the first `max` characters, with a visible marker when cut. */
 export function scrub(value: string, max: number): string {
-  // Only the part that can be kept, plus a margin, is worth scrubbing.
-  const kept = head(value, max + SCRUB_MARGIN);
-  const clean = scrubSecrets(kept, { end: kept !== value });
-  if (kept === value && clean.length <= max) return clean;
-  const over = Math.max(value.length, clean.length) - max;
-  return `${head(clean, max)}${endMarker(over)}`;
+  const clean = scrubSecrets(value);
+  if (clean.length <= max) return clean;
+  return `${head(clean, max)}${endMarker(clean.length - max)}`;
 }
 
 /** Scrubs, then keeps the last `max` characters, with a visible marker when cut. */
 export function scrubTail(value: string, max: number): string {
-  const kept = tail(value, max + SCRUB_MARGIN);
-  const clean = scrubSecrets(kept, { start: kept !== value });
-  if (kept === value && clean.length <= max) return clean;
-  const over = Math.max(value.length, clean.length) - max;
-  return `${startMarker(over)}${tail(clean, max)}`;
+  const clean = scrubSecrets(value);
+  if (clean.length <= max) return clean;
+  return `${startMarker(clean.length - max)}${tail(clean, max)}`;
 }
 
 /** Scrubs, then makes one line of at most `max` characters, ending in "…" when cut. */
 export function scrubLine(value: string, max: number): string {
-  const kept = head(value, max + SCRUB_MARGIN);
-  return oneLine(scrubSecrets(kept, { end: kept !== value }), max);
+  return oneLine(scrubSecrets(value), max);
 }
 
 // Must match `endMarker` and `startMarker` below.

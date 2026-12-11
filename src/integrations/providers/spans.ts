@@ -4,7 +4,7 @@
  */
 import { span as otlpSpan, spanIdFor, traceIdFor, type AttributeValue, type OtlpSpan } from "../../core/otlp.js";
 import { scrub } from "../../core/scrub/cut.js";
-import { errorCode, identifier, spanLabel } from "../../core/text.js";
+import { errorCode, identifier, plainId } from "../../core/text.js";
 import { MAX_ERROR } from "../../core/trace/types.js";
 import {
   resanitizeContent,
@@ -193,7 +193,7 @@ export function providerSpans(
         spanId: id(span.key),
         parentSpanId: isRoot ? null : id(parentKey),
         // The contract asks for a small set of names; one that reads as text gives way to the op.
-        name: spanLabel(span.name) ?? op,
+        name: identifier(span.name) ?? op,
         client: span.kind === "client",
         start: span.start,
         end: span.end,
@@ -203,7 +203,7 @@ export function providerSpans(
           ...shared,
           ...(isRoot ? rootAttributes : {}),
           "sentry.op": op,
-          "bb.workflow.run_id": identifier(span.workflowRunId) ?? undefined,
+          "bb.workflow.run_id": plainId(span.workflowRunId) ?? undefined,
           "error.type": failed ? errorType : undefined,
         },
         error: failed

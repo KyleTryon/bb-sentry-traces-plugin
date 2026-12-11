@@ -75,6 +75,22 @@ All notable changes to this plugin are listed here. Versions follow
   its recent history only contains later turns.
 - Fixed: trace ancestry and message links use the first accepted prompt
   even when bb accepted it before the turn started.
+- Fixed secret fragments appearing in cut text after redactions shortened it.
+- Scrubbed structured keys and redacted entire credential fields and
+  credential name/value records.
+- Redacted credential pairs in escaped JSON and incomplete logs.
+- Expanded redaction to more API tokens, code assignments, flags and headers.
+- Redacted URL userinfo with raw slashes and at signs in database passwords.
+- Tightened what can be sent as a span name, error code, model, reasoning
+  level, workflow id or environment. **Breaking change:** external span
+  names containing spaces or slashes now use their operation and invalid
+  environment names are dropped. Update any filters that use these labels.
+- Validated DSN keys before sending and kept them out of send-failure messages.
+- Honored `Retry-After`, retried HTTP 408 and 425, counted OTLP partial
+  success and kept HTTP error messages valid Unicode.
+- Fixed usage overcounts when cache splits appear or breakdown counters
+  are corrected.
+- Clamped invalid span end times to the start time.
 
 ## 0.4.0
 

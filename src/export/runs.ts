@@ -7,8 +7,6 @@ import { errorMessage } from "../core/text.js";
 import {
   MAX_RETRY_ATTEMPTS,
   MAX_RUN_ENTRIES,
-  RETRY_BASE_MS,
-  RETRY_MAX_MS,
   MAX_SENT_KEYS_BYTES,
   OPEN_RUN_KEEP_MS,
   SENT_RUN_KEEP_MS,
@@ -16,6 +14,7 @@ import {
   WORKFLOW_PREFIX,
 } from "./constants.js";
 import { placeWorkflow } from "./location.js";
+import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
 import { entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
 import { type ExportContext, type ExportSettings, type TraceEntry, type TraceRef, type WorkflowEntry } from "./types.js";
@@ -95,6 +94,7 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
   // Refused as it is: it would be refused again, so it is given up.
   if (result.payloadRejected) {
     await settle(ctx, key, done);
+    if (result.spans > 0) await recordSuccess(ctx, { turns: 0, spans: result.spans });
     return "next";
   }
   // A refused key refuses everything else too: try again next time.
@@ -104,7 +104,7 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
     ctx.bb.log.warn(`Giving up on ${label} after ${attempts} failed sends.`);
     await settle(ctx, key, done);
   } else {
-    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempts - 1));
+    const delay = retryDelay(attempts, result.retryAfterMs);
     await settle(ctx, key, { ...entry, failures: { attempts, nextAt: ctx.now() + delay } });
   }
   return "stop";
@@ -220,7 +220,7 @@ async function sweepTrace(
   const done: TraceEntry = ended
     ? { ...entry, sentAt: now, sentKeys: null, seenVersion, failures: null }
     : { ...entry, sentKeys: [...sent, ...keys], seenVersion, failures: null };
-  const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch);
+  const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
   if (!result.ok) return failedRun(ctx, `trace ${id}`, key, result, entry, done);
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0 });
@@ -281,7 +281,7 @@ async function sweepWorkflow(
         })
       : workflowSpans(view, entry.originThreadId, placement, settings.captureContent, now);
   const done: WorkflowEntry = { ...entry, sentAt: now, failures: null };
-  const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch);
+  const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
   if (!result.ok) return failedRun(ctx, `workflow run ${runId}`, key, result, entry, done);
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1 });

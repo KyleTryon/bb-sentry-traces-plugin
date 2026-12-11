@@ -107,6 +107,15 @@ describe("parseDsn", () => {
     expect(parseDsn(dsn)).toEqual({ ok: false, reason });
   });
 
+  it.each(["abc%0Adef", "pub,sentry_secret=x", "abc%09def", "abc%0A"])(
+    "refuses a DSN with unsafe key characters (%s) without echoing it", (key) => {
+      expect(parseDsn(`https://${key}@host/42`)).toEqual({
+        ok: false,
+        reason: "The DSN's public key is not valid.",
+      });
+    },
+  );
+
   it("refuses a DSN whose key does not decode instead of throwing", () => {
     expect(parseDsn("https://abc%E0@o1.ingest.sentry.io/1")).toEqual({
       ok: false,
@@ -365,6 +374,39 @@ describe("token usage", () => {
     expect(delta.cacheReadInputTokens).toBeNull();
     expect(delta.cacheWriteInputTokens).toBeNull();
     expect(toSentryUsage(delta).cacheReadTokens).toBe(800);
+  });
+
+  it("takes a delta when a cache split first appears even if the latest report includes it", () => {
+    const previous = { ...parseRawUsage({ inputTokens: 100, outputTokens: 50 })!, latest: 60 };
+    const current = {
+      ...previous, inputTokens: 110, outputTokens: 60, cacheReadInputTokens: 5_000, latest: 5_020,
+    };
+    expect(usageDelta(current, previous)).toMatchObject({
+      inputTokens: 10, outputTokens: 10, cacheReadInputTokens: null,
+    });
+  });
+
+  it("clamps a corrected breakdown counter without charging the whole total again", () => {
+    const previous = {
+      ...parseRawUsage({
+        totalTokens: 150, inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 20, reasoningOutputTokens: 9,
+      })!,
+      latest: 30,
+    };
+    const current = {
+      ...previous, totalTokens: 180, inputTokens: 120, outputTokens: 60, cacheReadInputTokens: 18, reasoningOutputTokens: 4,
+    };
+    expect(usageDelta(current, previous)).toMatchObject({
+      totalTokens: 30, inputTokens: 20, outputTokens: 10, cacheReadInputTokens: 0, reasoningOutputTokens: 0,
+    });
+  });
+
+  it("separates one corrected counter from a restart when the reported total is missing", () => {
+    const earlier = parseRawUsage({ inputTokens: 100, outputTokens: 50 })!;
+    const corrected = { ...earlier, inputTokens: 90, outputTokens: 55 };
+    expect(usageDelta(corrected, earlier)).toMatchObject({ inputTokens: 0, outputTokens: 5 });
+    const restarted = { ...earlier, inputTokens: 5, outputTokens: 6 };
+    expect(usageDelta(restarted, earlier)).toEqual(restarted);
   });
 
   it("counts split-only cache tokens in emptiness, latest size, and restart detection", () => {
@@ -680,6 +722,19 @@ describe("scrubSecrets", () => {
 });
 
 describe("truncation", () => {
+  it("never exposes a fragment when earlier redactions shrink a cut window", () => {
+    const pem = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64).concat("\n").repeat(252)}-----END PRIVATE KEY-----`;
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    for (let size = 65; size <= 120; size++) {
+      const value = `${pem}\n${".".repeat(20)} ${token}`;
+      for (const output of [scrub(value, size), scrubLine(value, size), scrubValue({ output: value }, size)]) {
+        expect(output, `head cap ${size}`).not.toMatch(/ghp_|abcdefghijkl/);
+      }
+      const output = scrubTail(`${token} ${".".repeat(20)}\n${pem}`, size);
+      expect(output, `tail cap ${size}`).not.toMatch(/0123456789|ghp_/);
+    }
+  });
+
   it("does not cut text again that was already cut to the cap", () => {
     const reply = `${"a".repeat(20_000)}THE-END`;
     const kept = scrubTail(reply, 16_000);
@@ -970,6 +1025,55 @@ describe("sendSpans", () => {
     expect(offline.message).not.toContain("0123456789abcdef");
   });
 
+  it.each([408, 425])("retries HTTP %s", async (status) => {
+    const result = await sendSpans(target, spans, { pluginVersion: "1" }, async () => new Response(null, { status }));
+    expect(result).toMatchObject({ status, retryable: true, payloadRejected: false });
+  });
+
+  it.each([
+    { partialSuccess: { rejectedSpans: "2", errorMessage: target.authHeader } },
+    { partial_success: { rejected_spans: 2, error_message: target.authHeader } },
+  ])("counts only accepted spans on partial success and does not retry the batch", async (body) => {
+    const result = await sendSpans(target, spans, { pluginVersion: "1" }, async () => Response.json(body));
+    expect(result).toMatchObject({ ok: false, spans: spans.length - 2, retryable: false, payloadRejected: true });
+    expect(result.message).not.toContain(target.authHeader);
+  });
+
+  it("counts a partial-success warning with zero rejected spans as sent", async () => {
+    const result = await sendSpans(target, spans, { pluginVersion: "1" }, async () =>
+      Response.json({ partialSuccess: { rejectedSpans: "0", errorMessage: "warning" } }),
+    );
+    expect(result).toMatchObject({ ok: true, spans: spans.length });
+  });
+
+  it.each(["120", "Tue, 14 Nov 2023 22:15:20 GMT"])("reads Retry-After (%s) on HTTP 429", async (retryAfter) => {
+    const result = await sendSpans(target, spans, { pluginVersion: "1" }, async () =>
+      new Response(null, { status: 429, headers: { "retry-after": retryAfter } }),
+      undefined,
+      () => 1_700_000_000_000,
+    );
+    expect(result).toMatchObject({ retryable: true, retryAfterMs: 120_000 });
+  });
+
+  it("omits a reflected DSN key from transport errors and HTTP diagnostics", async () => {
+    const key = "0123456789abcdef0123456789abcdef";
+    const reflected = await sendSpans(target, spans, { pluginVersion: "1" }, async () =>
+      new Response(`Invalid sentry_key=${key}`, { status: 401 }),
+    );
+    const failed = await sendSpans(target, spans, { pluginVersion: "1" }, () =>
+      Promise.reject(new Error(`Invalid header ${target.authHeader}`)),
+    );
+    expect(reflected.message).not.toContain(key);
+    expect(failed.message).not.toContain(key);
+  });
+
+  it("keeps the shortened HTTP error body valid Unicode", async () => {
+    const result = await sendSpans(target, spans, { pluginVersion: "1" }, async () =>
+      new Response(`${"a".repeat(199)}😀`, { status: 403 }),
+    );
+    expect(result.message).toMatch(/a{199}$/u);
+  });
+
   it("splits requests by size as well as by count", () => {
     const big = (index: number) =>
       otlpSpan({
@@ -1125,7 +1229,7 @@ describe("TraceBuilder", () => {
     expect(turn.thoughts).toEqual([{ at: expect.any(Number) as number, text: SECRETS.thought }]);
     expect(itemAt(turn.spans, 0)).toMatchObject({
       toolName: "shell",
-      args: SECRETS.command,
+      args: "deploy-acme-prod.sh --token [redacted]",
       result: SECRETS.output,
     });
     expect(itemAt(turn.spans, 1)).toMatchObject({

@@ -9,7 +9,7 @@ import { scrub, scrubLine } from "../../core/scrub/cut.js";
 import { scrubSecrets } from "../../core/scrub/secrets.js";
 import { rescrubText, scrubText } from "../../core/scrub/value.js";
 import { MAX_TIME_MS, type AttributeValue } from "../../core/otlp.js";
-import { head, identifier, modelId } from "../../core/text.js";
+import { head, identifier, modelName, plainId } from "../../core/text.js";
 import { ROOT_KEY, type TraceContext } from "./types.js";
 
 const MAX_SPANS = 2_000;
@@ -149,17 +149,11 @@ const CALL_KEY =
   /^gen_ai\.(?:usage\.|cost\.|operation\.name$|request\.model$|response\.model$|request\.reasoning\.level$)/i;
 const ATTRIBUTE_KEY = /^[A-Za-z][\w.-]{0,99}$/;
 const MODEL_KEY = /^gen_ai\.(?:request|response)\.model$/i;
+const REASONING_KEY = /^gen_ai\.request\.reasoning\.level$/i;
 type AttributeMap = Record<string, unknown> | null | undefined;
 
 function validKey(name: string): boolean {
   return ATTRIBUTE_KEY.test(name) && !RESERVED_KEY.test(name);
-}
-
-/** Attribute strings may be read as text only when content capture is on. */
-function attributeText(name: string, value: string, captureContent: boolean): string | null {
-  if (captureContent) return head(scrubSecrets(value), MAX_ATTRIBUTE_CHARS);
-  const id = (MODEL_KEY.test(name) ? modelId : identifier)(value);
-  return id && scrubSecrets(id) === id ? id : null;
 }
 
 function keepAttributes(values: AttributeMap, captureContent: boolean, shared: boolean): Record<string, AttributeValue> {
@@ -168,8 +162,13 @@ function keepAttributes(values: AttributeMap, captureContent: boolean, shared: b
   for (const [name, value] of Object.entries(values ?? {})) {
     if (count >= MAX_ATTRIBUTES) break;
     if (!validKey(name) || CONTENT_KEY.test(name) || (shared && CALL_KEY.test(name))) continue;
-    if (typeof value === "string") {
-      const text = attributeText(name, value, captureContent);
+    const dimension = MODEL_KEY.test(name) ? modelName : REASONING_KEY.test(name) ? plainId : null;
+    if (dimension) {
+      const id = typeof value === "string" ? dimension(value) : null;
+      if (id === null || scrubSecrets(id) !== id) continue;
+      kept[name] = id;
+    } else if (typeof value === "string") {
+      const text = captureContent ? head(scrubSecrets(value), MAX_ATTRIBUTE_CHARS) : identifier(value);
       if (text === null) continue;
       kept[name] = text;
     } else if (typeof value === "boolean") kept[name] = value;
