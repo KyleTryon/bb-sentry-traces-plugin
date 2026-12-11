@@ -15,7 +15,8 @@
  * it arrives as the same `thread/tokenUsage/updated` total and is read here
  * like any other provider's, with nothing to change.
  */
-import { modelId, record, text, type Json } from "./text.js";
+import { modelText, safeModel } from "./model.js";
+import { record, text, type Json } from "./text.js";
 
 /** bb's `tokenUsage.total` (or `.last`), as stored. */
 export interface RawUsage {
@@ -258,11 +259,13 @@ export function readContextWindow(data: unknown): ContextWindow | null {
 
 /**
  * The model a context window reading names, as Claude Code's snapshot does.
- * Only a model id passes: anything else may be free text.
+ * Free text does not count as a report (the thread's model stays); whether
+ * the name may be sent is decided at export.
  */
 export function readContextModel(data: unknown): string | null {
   const snapshot = record(record(record(data)['contextWindowUsage'])['snapshot']);
-  return modelId(text(snapshot['model']));
+  const model = modelText(snapshot['model']);
+  return model && safeModel(model) ? model : null;
 }
 
 /** A newer reading over an older one; a number the newer one lacks stays. */

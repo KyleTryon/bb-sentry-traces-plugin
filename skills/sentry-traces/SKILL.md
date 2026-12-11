@@ -41,6 +41,7 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 | `excludedProjects` | none | bb project ids (from `bb project list`) whose turns are never sent. Related threads may be read with content capture off to place other turns. |
 | `organization` | none | Sentry organization slug (`acme`), hostname (`acme.sentry.io`), or the URL of one of its pages. Used by `link`, `status` and **View in Sentry**. The setting stays local. |
 | `commandPrograms` | none | More program names to report on command spans. |
+| `modelIds` | none | Model names to send that bb does not list: exact ids, `prefix/*`, or `id=model-name` to price a custom model as one Sentry knows. |
 
 ## Rules
 
@@ -83,13 +84,22 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
    reports its own cost in USD, that is sent as the cost instead. Each turn's `bb.usage.reported`
    (`tokens`, `cost` or `none`) says which; `none` means the agent sent bb
    nothing to report.
-6. Conversations show as untitled while `captureContent` is off, since the
+6. A model shows as `chat unknown` with `bb.model.withheld: true` when
+   nothing vouched for its name: bb's model catalog did not list it, the
+   `modelIds` setting does not name it, and it does not read as a model id.
+   `status` counts such turns and says whether bb's catalog could be read;
+   `bb sentry-traces export <thread> --summary` names the model (that output
+   stays local). Suggest adding it to the agent's `customModels` or to
+   `modelIds`; do not add it without the user's say. Sentry prices
+   `gen_ai.response.model`, the bare model name: a model Sentry does not
+   list has no cost unless `modelIds` maps it (`id=model-name`).
+7. Conversations show as untitled while `captureContent` is off, since the
    title comes from the first prompt, which is content. Do not turn it on to
    fix that unless the user asks.
-7. Error messages without content capture are sent only when they are a
+8. Error messages without content capture are sent only when they are a
    short code such as `overloaded_error`; other error text needs
    `captureContent`.
-8. A workflow run's workers share one trace. Workflows metadata names the
+9. A workflow run's workers share one trace. Workflows metadata names the
    run and call, and its `workflowRunView` RPC must identify the worker as
    that call's child. Workers export without workflow placement if the run
    lookup is refused or invalid, the metadata does not match, or Workflows
@@ -99,12 +109,12 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
    turn if the call is unclear. It waits up to 15 minutes for origin
    placement before using a standalone trace. Provider placement comes
    first. The run's own spans are sent when the run ends.
-9. Rate limit attributes (`bb.rate_limit.*`) are on a turn only when its
+10. Rate limit attributes (`bb.rate_limit.*`) are on a turn only when its
    provider reported rate limits to bb during the turn. The window ones
    (`bb.rate_limit.window`, `.window_status`, `.resets_in_ms`) are set only
    while a window is in warning or blocked. bb reports no share of a limit
    used, so there is none to send.
-10. Threads join another plugin's trace only when that plugin claims them by
+11. Threads join another plugin's trace only when that plugin claims them by
     calling this plugin's `report_threads` RPC, before the thread's turn ends.
     `status` lists each provider that reported in the last 30 days, with the
     threads it claims and its open traces. A provider's own spans are sent
@@ -112,7 +122,7 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
     so, the rest once it reports the trace ended. Otherwise a thread's turns
     go in the trace of the request that caused them. The contract is in the
     plugin's `docs/trace-provider-contract.md`.
-11. A spawned or messaged thread's turn is a child span in the trace of the
+12. A spawned or messaged thread's turn is a child span in the trace of the
     turn that sent its prompt, under the `bb thread spawn` or `bb thread
     tell` call; a turn bb started is under the thread's latest turn that bb
     did not start, when that one began in the last 24 hours. `bb.turn.cause`

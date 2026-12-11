@@ -31,7 +31,8 @@ import {
 import { providerAgent, sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, identifier, modelName, plainId } from "../core/text.js";
+import { checkModel, type Model, type ModelPolicy, NAME_CHECK, providerName } from "../core/model.js";
+import { errorCode, identifier, plainId } from "../core/text.js";
 import { threadId, type TurnCause } from "../core/trace/cause.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
@@ -80,6 +81,8 @@ export interface TurnSpanOptions {
   links?: ReadonlyMap<string, TurnLinks>;
   /** Where each turn goes that is in no workflow run or provider trace, by turn id. A turn without one is its own trace. */
   places?: ReadonlyMap<string, TurnPlace>;
+  /** What vouches for the thread's models: bb's catalog and the `modelIds` setting. The name check alone without. */
+  models?: ModelPolicy;
 }
 
 /** The trace of a turn of a thread on its own, and the span of that trace it hangs under. */
@@ -119,46 +122,6 @@ export function turnTraceId(
 /** The id of a turn's span: `turn` for its `invoke_agent` span, or a call's id. Any trace the turn is in. */
 export function turnSpanId(threadId: string, turnId: string, key: string): string {
   return spanIdFor(`thread/${threadId}/turn/${turnId}/${key}`);
-}
-
-const PROVIDER_NAMES: Record<string, string> = {
-  "claude-code": "anthropic",
-  codex: "openai",
-};
-
-/** Vendor prefixes of `vendor/model` ids whose OpenTelemetry name differs. */
-const VENDOR_NAMES: Record<string, string> = {
-  google: "gcp.gemini",
-  "google-vertex": "gcp.vertex_ai",
-  vertex: "gcp.vertex_ai",
-  xai: "x_ai",
-  "x-ai": "x_ai",
-  mistral: "mistral_ai",
-  bedrock: "aws.bedrock",
-  "amazon-bedrock": "aws.bedrock",
-  azure: "azure.ai.openai",
-  "azure-openai": "azure.ai.openai",
-};
-
-/**
- * The model vendor in OpenTelemetry's names. bb's provider id names the agent
- * CLI, which is not always the vendor, so the model string decides when it
- * can: first by the model family, then by the vendor in a `vendor/model` id
- * (`zai-coding-plan/glm-5` is `zai-coding-plan`), and only then by the bb
- * provider, where its vendor is known.
- */
-export function genAiProvider(providerId: string | null, model: string | null): string | null {
-  const name = (model ?? "").toLowerCase();
-  if (/(^|[/:])claude/.test(name)) return "anthropic";
-  if (/(^|[/:])(gpt|o\d|codex|chatgpt)/.test(name)) return "openai";
-  if (/(^|[/:])gemini/.test(name)) return "gcp.gemini";
-  if (/(^|[/:])grok/.test(name)) return "x_ai";
-  if (/(^|[/:])(mistral|codestral)/.test(name)) return "mistral_ai";
-  if (/(^|[/:])deepseek/.test(name)) return "deepseek";
-  const vendor = /^([a-z0-9][a-z0-9._-]{0,63})\/./.exec(name)?.[1];
-  if (vendor) return VENDOR_NAMES[vendor] ?? vendor;
-  if (!providerId) return null;
-  return PROVIDER_NAMES[providerId] ?? providerId;
 }
 
 /**
@@ -369,8 +332,15 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const turnEnd = turn.end ?? Math.max(now, turn.start);
   const agent = providerAgent(trace, captureContent);
   const agentName = agent.name ?? agent.id ?? identifier(thread.providerId) ?? "bb-agent";
-  const model = modelName(turn.model ?? trace?.model);
-  const provider = genAiProvider(thread.providerId, model);
+  const policy = options.models ?? NAME_CHECK;
+  // A model the turn only inherited gives way to the provider's when nothing vouches for it.
+  const own = checkModel(turn.model, policy);
+  const requested =
+    own === null || (own === "withheld" && turn.modelSource !== "request" && trace?.model)
+      ? checkModel(trace?.model, policy)
+      : own;
+  const model = requested === "withheld" ? null : requested;
+  const provider = providerName(model, thread.providerId);
 
   const shared: Record<string, AttributeValue> = {
     // A provider's own attributes first, so they cannot replace this plugin's.
@@ -415,10 +385,19 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     "bb.environment.workspace_kind": plainId(thread.workspaceKind) ?? undefined,
   };
   // The model the provider switched to mid-turn is the one that answered from
-  // then on. bb records no other answering model, so until then it is the one
-  // requested: Sentry lists the response model on chat spans.
+  // then on. Until then it is the one requested, or for an alias such as
+  // `opus` the model the provider reported running. Sentry prices the
+  // response model, by its bare name.
+  const reported = turn.reportedModel ? checkModel(turn.reportedModel, policy) : null;
+  const concrete: Model | null =
+    model?.alias && reported && reported !== "withheld" && !reported.alias ? reported : model;
+  const fallback = turn.fallback ? checkModel(turn.fallback.model, policy) : null;
+  const fellBack = (end: number) => turn.fallback !== null && end >= turn.fallback.at;
   const answeredBy = (end: number) =>
-    (turn.fallback && end >= turn.fallback.at ? modelName(turn.fallback.model) : null) ?? model;
+    fellBack(end) ? (fallback === "withheld" ? null : (fallback?.price ?? null)) : (concrete?.price ?? null);
+  // A model was named but nothing vouched for it. Only this flag is sent, never the name.
+  const withheld = (end: number) =>
+    requested === "withheld" || (fellBack(end) && fallback === "withheld") ? true : undefined;
   const input = captureContent && turn.input ? inputMessages(turn.input) : undefined;
   // The level the turn's own agent was asked to reason at: on its span and its
   // chat spans, where the cost is. A subagent may run at a level of its own,
@@ -465,9 +444,10 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "bb.agent.role": "turn",
         ...rollups,
         "gen_ai.request.reasoning.level": reasoningLevel,
-        "gen_ai.request.model": model,
+        "gen_ai.request.model": model?.id,
         "gen_ai.provider.name": provider,
         "gen_ai.response.model": answeredBy(turnEnd),
+        "bb.model.withheld": withheld(turnEnd),
         "bb.model_fallback.reason": turn.fallback?.reason
           ? captureContent
             ? scrubLine(turn.fallback.reason, 200)
@@ -517,7 +497,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
       traceId,
       spanId: id(`chat:${index}`),
       parentSpanId: rootId,
-      name: `chat ${model ?? "unknown"}`,
+      name: `chat ${model?.id ?? "unknown"}`,
       client: true,
       start: stretch.start,
       end: stretch.end,
@@ -527,8 +507,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
         "gen_ai.operation.name": "chat",
         "gen_ai.request.reasoning.level": reasoningLevel,
         "gen_ai.agent.name": agentName,
-        "gen_ai.request.model": model,
+        "gen_ai.request.model": model?.id,
         "gen_ai.response.model": answeredBy(stretch.end),
+        "bb.model.withheld": withheld(stretch.end),
         "gen_ai.provider.name": provider,
         "bb.inferred": true,
         "bb.phases": stretch.phases.join(","),

@@ -5,7 +5,8 @@
  */
 import { type OtlpSpan } from "../core/otlp.js";
 import { queue } from "../core/queue.js";
-import { errorMessage } from "../core/text.js";
+import { modelPatterns, type ModelPolicy } from "../core/model.js";
+import { errorMessage, plainId } from "../core/text.js";
 import {
   MAX_PARTIAL_IDS,
   MAX_RETRY_ATTEMPTS,
@@ -27,7 +28,7 @@ import { contextForTurn } from "../integrations/providers/placement.js";
 import { deletedTraceSpans, keysToSend, providerSpanId, providerSpans } from "../integrations/providers/spans.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
-import { workflowEnded } from "../integrations/workflows/schema.js";
+import { allCalls, type WorkflowRunView, workflowEnded } from "../integrations/workflows/schema.js";
 import { deletedWorkflowSpans, workflowSpans } from "../integrations/workflows/spans.js";
 import { type SendResult, type SentryTarget, sendSpans } from "../sentry.js";
 
@@ -251,6 +252,8 @@ async function sweepTrace(
           only: keys,
           rootAttributes: trace.ended ? {} : { "bb.trace.state": "open" },
           seen: { from: entry.firstSeenAt, to: now },
+          // A provider's spans name no bb provider, so bb's catalog cannot say.
+          models: { allowed: modelPatterns(settings.modelIds) },
         })
   ).filter((span) => !sentIds.has(span.spanId));
   const done: TraceEntry = ended
@@ -375,7 +378,14 @@ async function sweepWorkflow(
           from: entry.firstSeenAt,
           to: now,
         })
-      : workflowSpans(view, entry.originThreadId, placement, settings.captureContent, now)
+      : workflowSpans(
+          view,
+          entry.originThreadId,
+          placement,
+          settings.captureContent,
+          now,
+          await callModels(ctx, view, settings.modelIds),
+        )
   ).filter((span) => !sentIds.has(span.spanId));
   const done: WorkflowEntry = { ...entry, sentAt: now, sentSpanIds: null, failures: null };
   const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
@@ -388,4 +398,24 @@ async function sweepWorkflow(
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1 });
   return "next";
+}
+
+/**
+ * What vouches for each workflow call's model: bb's catalog for the call's
+ * provider on this machine, where Workflows runs its workers, and the setting.
+ */
+async function callModels(
+  ctx: ExportContext,
+  view: WorkflowRunView,
+  modelIds: string | undefined,
+): Promise<(provider: string | null) => ModelPolicy> {
+  const allowed = modelPatterns(modelIds);
+  const byProvider = new Map<string, ModelPolicy>();
+  const calls = allCalls(view);
+  for (const providerId of new Set(calls.map((call) => plainId(call.provider)))) {
+    if (!providerId) continue;
+    const models = calls.filter((call) => call.provider === providerId).map((call) => call.model);
+    byProvider.set(providerId, { catalog: await ctx.models.lookup({ providerId }, models), allowed });
+  }
+  return (provider) => byProvider.get(provider ?? "") ?? { allowed };
 }

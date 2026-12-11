@@ -2423,3 +2423,157 @@ describe("links between threads", () => {
     expect(sentChild.every((span) => span.links === undefined)).toBe(true);
   });
 });
+
+describe("bb's model catalog", () => {
+  const catalog = (models: Array<string | { id: string; displayName?: string; routeProviderId?: string }>) => ({
+    modelLoadError: null,
+    models: models.map((entry) =>
+      typeof entry === "string"
+        ? { id: entry, model: entry, displayName: entry }
+        : { model: entry.id, displayName: entry.id, ...entry },
+    ),
+    providers: [{ id: "claude-code", capabilities: { modelCatalogScope: "host" } }],
+  });
+  const chats = (all: OtlpSpan[]) => all.filter((span) => span.name.startsWith("chat"));
+
+  it("sends a model only bb lists, and keeps bb's list for ten minutes", async () => {
+    const models = vi.fn(() => catalog(["myproxy/coder-2"]));
+    const { history, emit, spans, harness, clock } = await setup({ models });
+    history.turn({ model: "myproxy/coder-2" });
+    await emit("thread.idle");
+    const chat = must(chats(spans())[0], "chat span");
+    expect(chat.name).toBe("chat myproxy/coder-2");
+    expect(attr(chat, "gen_ai.request.model")).toBe("myproxy/coder-2");
+    expect(attr(chat, "gen_ai.response.model")).toBe("coder-2");
+    expect(attr(chat, "gen_ai.provider.name")).toBe("myproxy");
+    expect(attr(chat, "bb.model.withheld")).toBeUndefined();
+    expect(models).toHaveBeenCalledWith(expect.objectContaining({ providerId: "claude-code", preferCached: true }));
+
+    clock.now += 5 * 60_000;
+    history.turn({ model: "myproxy/coder-2" });
+    await emit("thread.idle");
+    expect(harness.inspection.sdk.callsTo("providers.models")).toHaveLength(1);
+
+    clock.now += 6 * 60_000;
+    history.turn({ model: "myproxy/coder-2" });
+    await emit("thread.idle");
+    expect(harness.inspection.sdk.callsTo("providers.models")).toHaveLength(2);
+  });
+
+  it("asks bb once for a fresh list when it lacks a model, then waits ten minutes to ask again", async () => {
+    // bb's stored list is older than its fresh one.
+    const models = vi.fn((args: { preferCached?: boolean }) =>
+      catalog(args.preferCached ? ["myproxy/coder-2"] : ["myproxy/coder-2", "myproxy/coder-3"]),
+    );
+    const { history, emit, spans, clock } = await setup({ models });
+    history.turn({ model: "myproxy/coder-3" });
+    await emit("thread.idle");
+    // bb's stored list was older than the model: the fresh one has it.
+    expect(models.mock.calls.map((call) => (call as unknown as [{ preferCached: boolean }])[0].preferCached)).toEqual([
+      true,
+      false,
+    ]);
+    expect(attr(must(chats(spans()).at(-1), "chat"), "gen_ai.request.model")).toBe("myproxy/coder-3");
+
+    clock.now += 60_000;
+    history.turn({ model: "myproxy/unlisted-4" });
+    await emit("thread.idle");
+    expect(models).toHaveBeenCalledTimes(2);
+    const withheld = must(chats(spans()).at(-1), "chat");
+    expect(withheld.name).toBe("chat unknown");
+    expect(attr(withheld, "bb.model.withheld")).toBe(true);
+    expect(JSON.stringify(spans())).not.toContain("unlisted-4");
+
+    clock.now += 10 * 60_000;
+    history.turn({ model: "myproxy/unlisted-4" });
+    await emit("thread.idle");
+    expect(models.mock.calls.map((call) => (call as unknown as [{ preferCached: boolean }])[0].preferCached)).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  it("falls back to the name check when bb does not answer within two seconds", async () => {
+    const { history, emit, spans, sent, harness } = await setup({ models: () => new Promise(() => undefined) });
+    history.turn({ model: "openai/gpt-5" });
+    await emit("thread.idle");
+    await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
+    const chat = must(chats(spans())[0], "chat");
+    expect(attr(chat, "gen_ai.request.model")).toBe("openai/gpt-5");
+    expect(attr(chat, "gen_ai.response.model")).toBe("gpt-5");
+    const status = await harness.behavior.runCli(["status"]);
+    expect(status.stdout).toContain("model catalog: unavailable for claude-code, using the name check");
+  });
+
+  it("falls back to the name check when bb refuses, withholding what only bb could vouch for", async () => {
+    const { history, emit, spans, harness } = await setup({
+      models: () => {
+        throw new Error("no catalog");
+      },
+    });
+    history.turn({ model: "myproxy/coder-2" });
+    await emit("thread.idle");
+    const chat = must(chats(spans())[0], "chat");
+    expect(chat.name).toBe("chat unknown");
+    expect(attr(chat, "bb.model.withheld")).toBe(true);
+    const status = JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as {
+      stats: { modelsWithheld: number };
+      modelCatalog: { state: string; unavailable: string[] };
+    };
+    expect(status.stats.modelsWithheld).toBe(1);
+    expect(status.modelCatalog).toEqual({ state: "unavailable", unavailable: ["claude-code"] });
+  });
+
+  it("reads the catalog only in the export, never in an event handler", async () => {
+    const models = vi.fn(() => new Promise(() => undefined));
+    const { history, harness } = await setup({ models });
+    history.turn({ model: "myproxy/coder-2" });
+    const thread = makeThreadResponse({ id: THREAD, providerId: "claude-code", projectId: "proj_1" });
+    const handled = await Promise.race([
+      harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: null }).then(() => "returned"),
+      new Promise((resolve) => setTimeout(() => resolve("blocked"), 200)),
+    ]);
+    expect(handled).toBe("returned");
+    await harness.behavior.emitThreadEvent("thread.active", { thread });
+    // Only the queued export asked, once.
+    await vi.waitFor(() => expect(models).toHaveBeenCalledTimes(1));
+  });
+
+  it("prices an alias as the model the provider reported running", async () => {
+    const { history, emit, spans } = await setup({
+      models: () => catalog([{ id: "opus", displayName: "Opus alias" }, "claude-opus-5-5"]),
+    });
+    history.request("req-1", "a prompt", "opus").start("turn-1", "req-1");
+    history.push(
+      "thread/contextWindowUsage/updated",
+      { providerThreadId: "p", contextWindowUsage: { usedTokens: 10, snapshot: { model: "claude-opus-5-5[1m]" } } },
+      "turn-1",
+    );
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "a reply" }, 600);
+    history.complete("turn-1");
+    await emit("thread.idle");
+    const chat = must(chats(spans())[0], "chat");
+    expect(attr(chat, "gen_ai.request.model")).toBe("opus");
+    expect(attr(chat, "gen_ai.response.model")).toBe("claude-opus-5-5");
+    expect(attr(chat, "gen_ai.provider.name")).toBe("anthropic");
+  });
+
+  it("sends and prices the models the modelIds setting names, and refuses entries that cannot be models", async () => {
+    const { history, emit, spans, harness } = await setup({ settings: { modelIds: "myproxy/*, my-orchestrator=gpt-5" } });
+    await expect(harness.behavior.setSettings({ modelIds: "ok-model, /Users/me/model.gguf" })).rejects.toThrow(
+      /Not a model id, prefix\/\* or id=model-name: \/Users\/me\/model.gguf/,
+    );
+    await expect(harness.behavior.setSettings({ modelIds: "x=notes/plan" })).rejects.toThrow(/x=notes\/plan/);
+    history.turn({ model: "myproxy/coder-2" });
+    await emit("thread.idle");
+    history.turn({ model: "my-orchestrator" });
+    await emit("thread.idle");
+    const first = chats(spans()).at(0);
+    const second = chats(spans()).at(-1);
+    expect(attr(must(first, "first"), "gen_ai.request.model")).toBe("myproxy/coder-2");
+    expect(attr(must(second, "second"), "gen_ai.request.model")).toBe("my-orchestrator");
+    expect(attr(must(second, "second"), "gen_ai.response.model")).toBe("gpt-5");
+  });
+});

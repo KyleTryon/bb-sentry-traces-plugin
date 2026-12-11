@@ -32,7 +32,7 @@ With `captureContent` off (the default), a span carries only:
 - error messages only when they are a short machine code, such as
   `overloaded_error`, a known system code such as `ENOENT`, or a fixed
   provider reason. Free-text error messages are content.
-- the [model ID](trace-provider-contract.md#attributes), reasoning level,
+- the [model ID](#model-names) when something vouches for it, reasoning level,
   token counts or cost, and the thread, turn and project IDs. A reasoning
   level must be a plain ID of up to 80 ASCII letters, digits, underscores
   or hyphens, starting with a letter or digit.
@@ -68,6 +68,50 @@ stay on the machine.
 
 See the [trace provider contract](trace-provider-contract.md#attributes)
 for the attribute rules.
+
+### Model names
+
+A model name is not written by a user as such, but every place it comes
+from can carry other text: a model spawning a thread can pass any
+`--model`, a custom agent's model can be a path to a local file, a workflow
+script names its own, and a trace provider can send anything. So a model is
+sent, with content capture on or off, only when something vouches for it:
+
+1. **Basic checks, always.** At most 128 characters, no whitespace or `\`,
+   no absolute or relative path (`/`, `.`, `~/`, a drive letter, `//`,
+   `..`, a root such as `Users/`, `Desktop/` or `src/`), no file extension,
+   no IP address, `localhost` or host name (`.com`, `.internal`, `.local`
+   and similar; `hf.co` and `inference.net` are namespaces), at most one
+   `@`, and no known secret shape. These apply to every source below,
+   bb's catalog included.
+2. **bb's model catalog.** A model bb lists for the thread's provider (what
+   the model picker shows, including `customModels` and what a custom agent
+   reports) is one the user picked or configured. The export reads the list
+   from bb, never an event handler; see [limits](limits.md#model-names).
+3. **The `modelIds` setting.** Exact ids, or `prefix/*` for every model
+   under a prefix, for models nothing else can vouch for, such as an Azure
+   deployment name a trace provider reports. `id=model-name` also prices a
+   custom, orchestrator or reseller model as a model Sentry knows. It is
+   empty by default.
+4. **The name check.** A bare name (`claude-opus-5-5`, `llama3.1:8b`), a name
+   under a provider or vendor (`zai-coding-plan/glm-5.4`), or under a gateway
+   and a vendor (`openrouter/anthropic/claude-opus-5-5`), where each prefix
+   is on a bundled list of provider and vendor names taken from models.dev
+   and LiteLLM, without common words and folder names such as `public`,
+   `notes` or `src`. Hugging Face's `hf.co/<org>/<model>` and Fireworks'
+   `accounts/<account>/models/<model>` shapes also pass.
+
+Anything else is withheld: neither model attribute is sent, the model span
+is `chat unknown`, and the spans carry `bb.model.withheld: true`. Never a
+hash or part of the name: a hash of a short text can be guessed, and is a
+stable pseudonym either way. `bb sentry-traces status` counts the turns
+whose model was withheld, without naming it; `bb sentry-traces export
+<thread> --summary`, whose output stays on this machine, names it, so it can
+be added to `customModels` or `modelIds`.
+
+A single bare word still passes the name check: `acquire-acme-corp` cannot
+be told from a deployment or model name. See
+[limits](limits.md#model-names).
 
 ## With content capture on
 

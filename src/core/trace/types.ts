@@ -151,6 +151,11 @@ export interface Turn {
    * replaces an inherited model, never a requested one.
    */
   modelSource: ModelSource | null;
+  /**
+   * The model the provider's own report named, whatever was requested: the
+   * model behind an alias such as `opus`.
+   */
+  reportedModel: string | null;
   reasoningLevel: string | null;
   serviceTier: string | null;
   permissionMode: string | null;
@@ -215,8 +220,13 @@ export interface TraceBuilderOptions {
 type ModelSource = "request" | "reported" | "inherited";
 
 /** A model the provider reported for a turn, over the one it had unless that was requested. */
-export function reportModel(turn: Pick<Turn, "model" | "modelSource">, model: string | null): boolean {
-  if (!model || turn.modelSource === "request") return false;
+export function reportModel(
+  turn: Pick<Turn, "model" | "modelSource" | "reportedModel">,
+  model: string | null,
+): boolean {
+  if (!model) return false;
+  turn.reportedModel = model;
+  if (turn.modelSource === "request") return false;
   turn.model = model;
   turn.modelSource = "reported";
   return true;

@@ -4,6 +4,7 @@
  * when it is saved, rather than after.
  */
 import type { PluginSettingDescriptors, StandardSchemaV1 } from "@get-bb/plugin-sdk";
+import { invalidModelPatterns } from "./core/model.js";
 import { invalidPrograms, programsMessage } from "./core/trace/programs.js";
 import { environmentProblem, projectIds } from "./export/settings.js";
 import { parseOrganization } from "./links.js";
@@ -58,6 +59,13 @@ function projectsProblem(value: string): string | null {
   const invalid = projectIds(value).filter((id) => !/^[A-Za-z0-9_-]+$/.test(id));
   if (invalid.length === 0) return tooLong(value);
   return `Not a project id: ${invalid.slice(0, 3).join(", ")}. Run \`bb project list\` to see project ids.`;
+}
+
+/** Model ids, `prefix/*` or `id=pricing-name`; the pricing name must read as a model id. */
+function modelsProblem(value: string): string | null {
+  const invalid = invalidModelPatterns(value);
+  if (invalid.length === 0) return tooLong(value);
+  return `Not a model id, prefix/* or id=model-name: ${invalid.slice(0, 3).join(", ")}`;
 }
 
 export const SETTINGS = {
@@ -115,5 +123,14 @@ export const SETTINGS = {
       "Add :category to set its category, as in ship:deploy.",
     default: "",
     experimental_schema: textCheck(programsProblem),
+  },
+  modelIds: {
+    type: "string",
+    label: "Extra model ids",
+    description:
+      "Model names to send that bb does not list, comma or space separated: an exact id, or prefix/* for all " +
+      "under it. Write id=model-name to price a custom or reseller model as a model Sentry knows.",
+    default: "",
+    experimental_schema: textCheck(modelsProblem),
   },
 } as const satisfies PluginSettingDescriptors;

@@ -89,6 +89,7 @@ describe("architecture", () => {
       "cli.ts",
       "settings.ts",
       "export/host-info.ts",
+      "export/models.ts",
       "export/read.ts",
       "export/types.ts",
       "integrations/providers/rpc.ts",

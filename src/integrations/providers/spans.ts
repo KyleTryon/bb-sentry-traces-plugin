@@ -3,6 +3,7 @@
  * when it names none, and the spans it sends, checked and attributed.
  */
 import { span as otlpSpan, spanIdFor, traceIdFor, type AttributeValue, type OtlpSpan } from "../../core/otlp.js";
+import { type ModelPolicy } from "../../core/model.js";
 import { scrub } from "../../core/scrub/cut.js";
 import { errorCode, identifier, plainId } from "../../core/text.js";
 import { MAX_ERROR } from "../../core/trace/types.js";
@@ -140,9 +141,11 @@ export function providerSpans(
     only?: ReadonlySet<string>;
     rootAttributes?: Record<string, AttributeValue>;
     seen?: { from: number; to: number };
+    /** What vouches for a span's model besides its name: the `modelIds` setting. */
+    models?: ModelPolicy;
   } = {},
 ): OtlpSpan[] {
-  const { only, rootAttributes = {}, seen } = options;
+  const { only, rootAttributes = {}, seen, models } = options;
   const traceId = providerTraceId(ref.provider, ref.traceKey);
   const id = (spanKey: string) => providerSpanId(ref.provider, ref.traceKey, spanKey);
   const shared = traceAttributes({
@@ -180,7 +183,7 @@ export function providerSpans(
     // The contract asks for a short, fixed reason; anything else reads as free text.
     const errorType = errorCode(span.errorType) ?? "error";
     const op = identifier(span.op) ?? `${ref.provider}.span`;
-    const attributes = sanitizeAttributes(span.attributes, captureContent);
+    const attributes = sanitizeAttributes(span.attributes, captureContent, models);
     const content = captureContent
       ? resanitizeContent(
           span.content,
