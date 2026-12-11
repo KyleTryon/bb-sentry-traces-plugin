@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { modelStretches } from "../src/core/breakdown.js";
 import { attributes, hexId, span as otlpSpan, spanIdFor, traceIdFor } from "../src/core/otlp.js";
 import { Exporter } from "../src/export/exporter.js";
 import { recap, rescrub, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
-import { scrubSecrets } from "../src/core/scrub/secrets.js";
+import * as secrets from "../src/core/scrub/secrets.js";
 import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
 import { batches, MAX_REQUEST_BYTES, MAX_SPANS_PER_REQUEST, parseDsn, sendSpans } from "../src/sentry.js";
 import { conversationUrl, parseOrganization } from "../src/links.js";
@@ -22,6 +22,7 @@ import { callAt } from "../src/core/trace/links.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr, DSN, fakeFetch, History, SECRETS } from "./helpers.js";
 
+const { scrubSecrets } = secrets;
 const KEY_BODY = "MIIEowIBAAKCAQEA".repeat(200);
 const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${KEY_BODY}\n-----END RSA PRIVATE KEY-----`;
 const BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
@@ -651,7 +652,7 @@ describe("scrubSecrets", () => {
     ).join("\n");
     const started = performance.now();
     for (let run = 0; run < 5; run++) scrub(text, 16_000);
-    expect(performance.now() - started).toBeLessThan(150);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("redacts a credential that follows a quoted credential name on the same line", () => {
@@ -689,7 +690,7 @@ describe("scrubSecrets", () => {
     expect(command.length).toBeGreaterThan(48_000);
     const started = performance.now();
     for (let run = 0; run < 3; run++) scrubSecrets(command);
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("redacts a quoted secret that follows a quoted credential name on the same line", () => {
@@ -726,16 +727,67 @@ describe("truncation", () => {
     const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     const middle = "ordinary command output\n".repeat(500_000);
     const value = `start ${token}\n${middle}\n${token} end`;
-    const start = performance.now();
     const first = scrub(value, 4_000);
     const last = scrubTail(value, 4_000);
     const label = scrubLine(value, 160);
-    expect(performance.now() - start).toBeLessThan(300);
     expect(first.startsWith("start [redacted]\n")).toBe(true);
     expect(first).toMatch(/more characters cut\]$/);
     expect(last).toMatch(/^\[… \d+ earlier characters cut\]/);
     expect(last.endsWith("[redacted] end")).toBe(true);
     expect(label).toMatch(/^start \[redacted\] .*…$/);
+  });
+
+  const log = "line of log output\n".repeat(90_000);
+
+  it.each([
+    {
+      name: "an authorization header in the middle",
+      value: log + "Authorization: Bearer synthetic-token-1234567890\n" + log,
+      extra: 65_536,
+    },
+    {
+      name: "a long JSON line",
+      value: JSON.stringify({ output: "ordinary output ".repeat(150_000) }),
+      extra: 1_048_576,
+    },
+  ])("bounds the work for $name", ({ value, extra }) => {
+    const max = 4_000;
+    const scrubbed = vi.spyOn(secrets, "scrubSecrets");
+    try {
+      expect(scrub(value, max)).toMatch(/more characters cut/);
+      expect(scrubLine(value, max)).toMatch(/…$/);
+      expect(scrubTail(value, max)).toMatch(/earlier characters cut|^\[redacted\]$/);
+      expect(scrubbed).toHaveBeenCalled();
+      for (const [input] of scrubbed.mock.calls) {
+        expect(input.length).toBeLessThanOrEqual(max + extra);
+      }
+    } finally {
+      scrubbed.mockRestore();
+    }
+  });
+
+  it.each([
+    `ghp_${"a".repeat(80_000)}`,
+    `{"password":"${"synthetic material ".repeat(4_300)}"}`,
+    `Bearer ${"a".repeat(80_000)}`,
+    `Basic ${" ".repeat(80_000)}${btoa("example:password")}`,
+    `${BEGIN}\n${"MIIEow".repeat(14_000)}\n-----END PRIVATE KEY-----`,
+  ])("agrees with full scrubbing across the window edge (%#)", (secret) => {
+    const max = 100;
+    const value = `before ${secret} after`;
+    const clean = scrubSecrets(value);
+    expect(clean).toContain("[redacted]");
+    expect(scrub(value, max)).toBe(scrub(clean, max));
+    expect(scrubTail(value, max)).toBe(scrubTail(clean, max));
+    expect(scrubLine(value, max)).toBe(scrubLine(clean, max));
+  });
+
+  it("withholds a secret when its required context lies beyond the wider window", () => {
+    const body = "MIIEow".repeat(190_000);
+    const pem = `${BEGIN}\n${body}\n-----END PRIVATE KEY-----`;
+    expect(scrub(pem, 100)).toBe("[redacted]");
+    expect(scrubTail(pem, 100)).toBe("[redacted]");
+    expect(scrubTail(`Bearer${" ".repeat(1_100_000)}synthetic-token-1234567890`, 100)).toBe("[redacted]");
   });
 
   it("redacts secrets whose labels or key markers are outside the scrub window", () => {

@@ -429,6 +429,7 @@ async function sendTurns(
           break;
         }
       }
+      if (result.retryable) break;
       continue;
     }
     failure = result;
@@ -638,6 +639,11 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     }
   }
   if (failure) return failed(ctx, thread.id, failure, waitUntil);
+  if (refused?.retryable) {
+    // The dropped spans were counted before saving progress. Back off the remaining turns.
+    await scheduleRetry(ctx, thread.id, { waitUntil, retryAfterMs: refused.retryAfterMs ?? 0 });
+    return { kind: "failed", message: refused.message, retryable: true };
+  }
   // Finished turns may sit in the events this read did not take in, and
   // turns a stop left unsent go once sending is on again.
   const checkAt = stopped || readsOn(folded, state, point) ? now : waitUntil;

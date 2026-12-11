@@ -415,11 +415,13 @@ off, ordinary attribute strings must be identifiers.
 
 Model IDs are up to 100 characters after trimming. A segment starts with an
 ASCII letter or digit and can also contain underscores and hyphens. A model
-can have one such vendor segment before a slash. Three-part IDs must start
-with `hf.co/<vendor>/`, `openrouter/<vendor>/`, `groq/openai/`,
-`vercel/anthropic/` or `lmstudio/qwen/`. Other three-part values such as
-`foo/bar/baz` are refused. Fireworks IDs of the form
-`accounts/<vendor>/models/<model>` also pass. The final model has optional
+can have one such vendor segment before a slash. Three-part IDs can start
+with `hf.co/<vendor>/` or `openrouter/<vendor>/`. With any other gateway
+slug, the vendor must be `openai`, `anthropic`, `google`, `meta-llama`,
+`qwen`, `moonshotai`, `deepseek-ai`, `xai`, `mistralai` or `cohere`.
+Other three-part values such as `foo/bar/baz` are refused. Fireworks-style
+IDs can use `accounts/<account>/models/<model>` with an optional gateway
+slug before `accounts`. The final model has optional
 dot-separated segments and can end with
 a tag like `:q4` or `:3.5`, a revision like `@20250514` or `@v1.2.3`, or both
 in that order. A context suffix like `[1m]` is accepted and stripped on

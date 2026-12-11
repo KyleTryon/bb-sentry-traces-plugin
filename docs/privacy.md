@@ -97,10 +97,11 @@ With capture off, `content` fields are dropped at ingestion and on export.
 ## Secret scrubbing
 
 Text is scrubbed before the final cut. For long plain text, the scrubber
-looks at the end it will keep plus extra context. It scans the whole text
-when a secret could extend across that window or redactions bring the
-window's edge too close to the retained text. In structured content, keys
-and values are scrubbed before serialization and cutting. A credential-named
+looks at the end it will keep plus extra context. When a secret may cross
+the window's edge or too little context remains after redaction, it tries a
+wider window with up to 1 MiB of extra context. It withholds text when that
+window cannot establish a safe cut. In structured content, keys and values
+are scrubbed before serialization and cutting. A credential-named
 field's entire value is redacted, including arrays and objects. In records
 such as `{"name":"DB_PASSWORD","value":"…"}` and
 `{"key":"X-Api-Key","value":"…"}`, the credential name also protects the

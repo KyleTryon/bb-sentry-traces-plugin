@@ -193,6 +193,34 @@ describe("Sentry responses", () => {
     expect(turnIndexes(spans())).toEqual([1]);
   });
 
+  it("honors Retry-After for the next turn when the span checkpoint fills", async () => {
+    let requests = 0;
+    const { bb, clock, history, emit, tick, posts } = await setup({
+      respond: () => ++requests === 13
+        ? new Response(null, { status: 503, headers: { "retry-after": "180" } })
+        : 200,
+    });
+    history.turn();
+    await emit("thread.idle");
+    turnOf(history, "large-turn", 4_500);
+    history.turn();
+    await emit("thread.idle");
+    expect(requests).toBe(13);
+    expect(await bb.storage.kv.get("stats")).toMatchObject({ failures: 1, spansDropped: 101 });
+    expect(await bb.storage.kv.get(`retry:${THREAD}`)).toMatchObject({ nextAt: clock.now + 180_000 });
+    expect(await bb.storage.kv.get(`thread:${THREAD}`)).toMatchObject({ partial: null });
+
+    clock.now += 179_000;
+    await tick();
+    expect(requests).toBe(13);
+    clock.now += 1_000;
+    await tick();
+    expect(requests).toBe(14);
+    expect(turnIndexes(posts.at(-1)!.spans)).toEqual([3]);
+    const ids = posts.flatMap((post) => post.spans.map((span) => span.spanId));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("records a partially accepted turn once and goes on to the next turn", async () => {
     let requests = 0;
     const { bb, clock, history, emit, tick, spans } = await setup({

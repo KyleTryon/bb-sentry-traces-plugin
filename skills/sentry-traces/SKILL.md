@@ -69,6 +69,10 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
    turn Sentry refuses as it is (400, 413, 422) is skipped and logged, so
    the turns after it still go. A partial-success response counts its
    accepted spans and logs the rejection, then export moves to the next turn.
+   A retryable response still delays later turns when the current turn's
+   checkpoint fills and its remaining spans are dropped. A rejected batch
+   in an open provider trace only counts the unaccepted spans in that send
+   as dropped. Later snapshots can still send new spans and the root.
    Each accepted turn is checkpointed before the next sends. If storage
    fails, the exporter retries the checkpoint before sending again.
 4. A turn is sent when its thread goes idle or fails, not while it runs.

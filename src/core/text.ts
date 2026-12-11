@@ -81,8 +81,9 @@ export function plainId(value: string | null | undefined): string | null {
 
 const MODEL_SLUG = "[A-Za-z0-9][\\w-]*";
 const MODEL_PART = String.raw`${MODEL_SLUG}(?:\.${MODEL_SLUG})*`;
-// Three-part IDs need a recognized namespace to exclude arbitrary relative paths.
-const MODEL_PREFIX = String.raw`(?:${MODEL_SLUG}/|(?:hf\.co|openrouter)/${MODEL_SLUG}/|(?:groq/openai|vercel/anthropic|lmstudio/qwen)/|accounts/${MODEL_SLUG}/models/)`;
+// Recognize model vendors under gateway slugs without admitting arbitrary three-part paths.
+const MODEL_VENDOR = "(?:openai|anthropic|google|meta-llama|qwen|moonshotai|deepseek-ai|xai|mistralai|cohere)";
+const MODEL_PREFIX = String.raw`(?:${MODEL_SLUG}/|(?:hf\.co|openrouter)/${MODEL_SLUG}/|${MODEL_SLUG}/${MODEL_VENDOR}/|(?:${MODEL_SLUG}/)?accounts/${MODEL_SLUG}/models/)`;
 // A numeric revision lets Vertex-style names through without accepting user@host.
 const MODEL_ID = new RegExp(
   String.raw`^${MODEL_PREFIX}?${MODEL_PART}(?::${MODEL_PART})?(?:@(?:\d+|v\d+(?:\.\d+){0,2}))?(?:\[\d+[km]\])?$`,

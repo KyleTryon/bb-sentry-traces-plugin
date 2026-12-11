@@ -23,11 +23,15 @@ not follow redirects, so the key never goes anywhere but the DSN's host.
 - Network failures and HTTP 408, 425, 429 and 5xx responses are retried
   up to 8 times. Backoff starts at 1 minute and grows to 1 hour. A longer
   `Retry-After` extends the wait. Retries of turns, provider traces and workflow
-  runs skip spans from batches Sentry already accepted. When Sentry reports
-  partial success, the exporter counts the accepted spans and counts the
-  rest of that turn or run as dropped. Status shows the cumulative count of
-  dropped spans from rejected payloads, full checkpoints and exhausted run
-  retries. See [known limits](limits.md) for when an open trace can retry again.
+  runs skip spans from batches Sentry already accepted. When a retryable
+  response fills a turn's checkpoint, the remaining spans of that turn are
+  dropped and later turns wait for backoff. A rejected payload drops the
+  unaccepted spans due in that send. This includes OTLP partial success,
+  which reports how many spans Sentry accepted. An open provider trace
+  skips the attempted span keys and continues on its next snapshot.
+  Status counts drops from rejected payloads, full checkpoints and exhausted
+  run retries. See [known limits](limits.md) for when an open trace can retry
+  again.
   Turning export off or changing the DSN takes effect before the next
   turn of an export in progress.
 

@@ -47,8 +47,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run knip
-      # Keep other test files from competing with the timing assertions on macOS.
-      - run: npm test -- ${{ runner.os == 'macOS' && '--no-file-parallelism' || '' }}
+      # Avoid competing test workers on the macOS and Windows runners.
+      - run: npm test -- ${{ runner.os != 'Linux' && '--no-file-parallelism' || '' }}
       - name: Check the version matches package.json
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash

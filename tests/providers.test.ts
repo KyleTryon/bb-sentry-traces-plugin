@@ -353,6 +353,31 @@ describe("trace providers", () => {
     expect(sent).toHaveLength(before + 1);
   });
 
+  it("keeps sending an open trace after Sentry rejects a batch", async () => {
+    let status = 200;
+    const { history, emit, tick, claim, report, sent, harness } = await setup({ respond: () => status });
+    const a = span("a", { final: true });
+    const b = span("b", { final: true });
+    const c = span("c");
+    await claim({ [THREAD]: context() });
+    await report(trace(false, [a]));
+    history.turn();
+    await emit("thread.idle");
+    const before = sent.length;
+    status = 413;
+    await tick();
+    expect(sent).toHaveLength(before);
+
+    status = 200;
+    await report(trace(false, [a, b]));
+    await tick();
+    await report(trace(true, [a, b, c]));
+    await tick();
+    expect(sent.slice(before).map((request) => names(request.spans))).toEqual([["b"], ["example.run", "c"]]);
+    const result = await harness.behavior.runCli(["status", "--json"]);
+    expect(JSON.parse(result.stdout)).toMatchObject({ openTraces: 0, stats: { spansDropped: 1, tracesSent: 1 } });
+  });
+
   it.each([false, true])("keeps only accepted spans at the retry limit (ended: %s)", async (ended) => {
     let sweeping = false;
     let recovered = false;
