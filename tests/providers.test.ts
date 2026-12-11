@@ -553,6 +553,21 @@ describe("trace providers", () => {
     expect(turnIndexes(spans())).toEqual([1]);
   });
 
+  it("counts the spans out of time when Sentry refuses an ended trace's final send", async () => {
+    let status = 200;
+    const { bb, history, emit, tick, clock, claim, report } = await setup({ respond: () => status });
+    await claim({ [THREAD]: context() });
+    history.turn();
+    await emit("thread.idle");
+    const old = clock.now - 61 * 24 * 60 * 60_000;
+    status = 413;
+    await report(trace(true, [span("step-1"), span("odd", { start: old, end: old + 1_000 })]));
+    await tick();
+    // The root and step-1 were refused, and the old span was never sendable.
+    expect((await stats(bb)).spansDropped).toBe(3);
+    expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ abandonedAt: clock.now });
+  });
+
   it("keeps sending a partly sent trace when a later report adds a span out of time, counting only that one", async () => {
     const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
     await claim({ [THREAD]: context() });

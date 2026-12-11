@@ -99,7 +99,8 @@ async function settle(ctx: ExportContext, key: string, value: TraceEntry | Workf
 /**
  * Keeps accepted spans out of retries. A failed open trace can wait for a new
  * snapshot after exhausting its retries. A run that cannot retry is retired
- * with its unsent spans counted separately.
+ * with its unsent spans counted separately, and with them `outOfTime`, the
+ * spans that were never sendable.
  */
 async function failedRun<T extends TraceEntry | WorkflowEntry>(
   ctx: ExportContext,
@@ -110,6 +111,7 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
   spans: OtlpSpan[],
   checkpoint: (accepted: Set<string>) => T | null,
   open?: { skipRejected: T; pause: (saved: T) => T },
+  outOfTime = 0,
 ): Promise<Swept> {
   const attempts = (entry.failures?.attempts ?? 0) + 1;
   const exhausted = result.retryable && attempts >= MAX_RETRY_ATTEMPTS;
@@ -128,9 +130,9 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
       message = `${reason}. ${unsent} spans still unsent. Waiting for a new snapshot. ${message}`;
       await settle(ctx, key, open.pause(saved));
     } else {
-      dropped = unsent;
-      message = `${reason}. ${dropped} spans dropped. ${message}`;
       const skipped = result.payloadRejected ? open?.skipRejected : undefined;
+      dropped = unsent + (skipped ? 0 : outOfTime);
+      message = `${reason}. ${dropped} spans dropped. ${message}`;
       await settle(ctx, key, skipped ?? { ...entry, abandonedAt: ctx.now(), failures: null });
     }
   } else if (saved && result.retryable) {
@@ -320,7 +322,7 @@ async function sweepTrace(
     }, ended ? undefined : {
       skipRejected: done,
       pause: (saved) => ({ ...saved, seenVersion, failures: null }),
-    });
+    }, outOfTime);
   }
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0, textWithheld: withheldIn(spans) });
