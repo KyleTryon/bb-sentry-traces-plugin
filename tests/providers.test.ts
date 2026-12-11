@@ -590,17 +590,22 @@ describe("trace providers", () => {
     expect((await stats(bb)).spansDropped).toBe(1);
   });
 
-  it("sends only a stand-in root for a report whose spans all started too long ago, and retires it", async () => {
+  it.each(["claimed first", "reported first"])("sends only a stand-in root for a report whose spans all started too long ago, and retires it (%s)", async (order) => {
     const DAY = 24 * 60 * 60_000;
     const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
-    await claim({ [THREAD]: context() });
-    history.turn();
-    await emit("thread.idle");
     const old = clock.now - 61 * DAY;
-    await report({ ...trace(true, [span("step-1", { start: old + 1, end: old + 2 })]), spans: [
+    const sendReport = () => report({ ...trace(true, [span("step-1", { start: old + 1, end: old + 2 })]), spans: [
       span("root", { parentKey: null, start: old, end: old + 3 }), span("step-1", { start: old + 1, end: old + 2 }),
     ] });
+    // Reported first, the claim names a span of it as the turn's parent, which is too old to send.
+    if (order === "reported first") await sendReport();
+    await claim({ [THREAD]: context({ parent: "step-1" }) });
+    history.turn();
+    await emit("thread.idle");
+    if (order === "claimed first") await sendReport();
     await tick();
+    const turn = must(spans().find((one) => attr(one, "bb.agent.role") === "turn"), "turn");
+    expect(turn.parentSpanId).toBe(providerSpanId(P, KEY, "root"));
     expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, "step-1"))).toEqual([]);
     // The turn already sent into the trace keeps a root, made from when it was seen here.
     const [root, ...more] = spans().filter((one) => one.spanId === providerSpanId(P, KEY, "root"));

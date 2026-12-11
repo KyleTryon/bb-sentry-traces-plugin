@@ -26,7 +26,7 @@ import {
   WORKFLOW_SENT_PREFIX,
 } from "./constants.js";
 import { workflowRequest } from "./links.js";
-import { placeWorkflow, savedWorkflow, type ThreadPlacement, workflowReceipt } from "./location.js";
+import { placeWorkflow, savedWorkflow, spanOutOfTime, type ThreadPlacement, workflowReceipt } from "./location.js";
 import { type CatalogSaid, sayingAgain } from "./models.js";
 import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
@@ -200,8 +200,8 @@ const DAY_MS = 24 * 60 * 60_000;
  * live trace's spans look old.
  */
 function inTime(trace: ProviderTrace, firstSeenAt: number, now: number): { kept: ProviderTrace; tooOld: number; out: ProviderSpan[] } {
-  const old = (span: ProviderSpan) => span.start < firstSeenAt - PROVIDER_SPAN_MAX_AGE_MS;
-  const out = trace.spans.filter((span) => old(span) || span.start > now + PROVIDER_SPAN_MAX_AHEAD_MS);
+  const old = (span: ProviderSpan) => spanOutOfTime(span.start, firstSeenAt, now) === "old";
+  const out = trace.spans.filter((span) => spanOutOfTime(span.start, firstSeenAt, now) !== null);
   return { kept: { ...trace, spans: trace.spans.filter((span) => !out.includes(span)) }, tooOld: trace.spans.filter(old).length, out };
 }
 

@@ -1,12 +1,15 @@
 /** Where a thread's turns and a workflow run's spans go: a provider trace, a workflow, or their own trace. */
 import {
+  PROVIDER_SPAN_MAX_AGE_MS,
+  PROVIDER_SPAN_MAX_AHEAD_MS,
+  TRACE_PREFIX,
   WORKFLOW_LINK_WAIT_MS,
   WORKFLOW_PREFIX,
   WORKFLOW_RECEIPT_KEEP_MS,
   WORKFLOW_SENT_FLOOR_KEY,
   WORKFLOW_SENT_PREFIX,
 } from "./constants.js";
-import { type ExportContext, type WorkflowEntry, type WorkflowReceipt, type WorkflowRequest } from "./types.js";
+import { type ExportContext, type TraceEntry, type WorkflowEntry, type WorkflowReceipt, type WorkflowRequest } from "./types.js";
 import { kv } from "./store.js";
 import { threadId as safeThreadId } from "../core/trace/cause.js";
 import { workflowSpan } from "../integrations/providers/placement.js";
@@ -17,6 +20,16 @@ import { type WorkflowContext, workflowTraceId } from "../integrations/workflows
 import { type WorkflowPlacement } from "../integrations/workflows/placement.js";
 import { type WorkflowRunView, allCalls } from "../integrations/workflows/schema.js";
 import { type ThreadInfo } from "../thread.js";
+
+/**
+ * Whether a provider's span is never sent: it started more than
+ * `PROVIDER_SPAN_MAX_AGE_MS` before its trace was first seen, or starts more
+ * than `PROVIDER_SPAN_MAX_AHEAD_MS` after now.
+ */
+export function spanOutOfTime(start: number, firstSeenAt: number, now: number): "old" | "ahead" | null {
+  if (start < firstSeenAt - PROVIDER_SPAN_MAX_AGE_MS) return "old";
+  return start > now + PROVIDER_SPAN_MAX_AHEAD_MS ? "ahead" : null;
+}
 
 /**
  * The provider trace a thread is in: the one a provider claimed it for, else,
@@ -31,9 +44,14 @@ async function claimedTrace(
   const own = await ctx.providers.claim(threadId);
   if (own || !workflow) {
     if (!own || workflow || own.parentKey === ROOT_KEY) return own;
-    // The latest snapshot tells us whether the claimed parent can be sent.
+    // The latest snapshot tells us whether the claimed parent can be sent:
+    // it is there, and not so far out of time it never will be.
     const snapshot = await ctx.providers.snapshot(own.provider, own.traceKey);
-    return snapshot?.spans.some((span) => span.key === own.parentKey) ? own : { ...own, parentKey: ROOT_KEY };
+    const parent = snapshot?.spans.find((span) => span.key === own.parentKey);
+    if (!parent) return { ...own, parentKey: ROOT_KEY };
+    const entry = await kv(ctx).get<TraceEntry>(`${TRACE_PREFIX}${own.provider}/${own.traceKey}`);
+    const now = ctx.now();
+    return spanOutOfTime(parent.start, entry?.firstSeenAt ?? now, now) ? { ...own, parentKey: ROOT_KEY } : own;
   }
   const origin = await ctx.providers.claim(workflow.originThreadId);
   return origin ? { ...origin, agentId: null, agentName: null, model: null, attributes: {} } : null;
