@@ -874,11 +874,12 @@ describe("content capture", () => {
     });
     history.request("req-1").start("turn-1", "req-1");
     const key = `-----BEGIN PRIVATE KEY-----\n${"MIIEow".repeat(190_000)}\n-----END PRIVATE KEY-----`;
-    // More spans than one request takes, with withheld command lines in each request.
-    for (let n = 0; n < 450; n++) {
-      const command = n % 150 === 0 || n === 449 ? key : "ls";
-      history.item("turn-1", { type: "commandExecution", id: `c${n}`, command }, 1);
-    }
+    // More spans than one request takes, with withheld text in each request: a reply on the
+    // chat spans, which go first, and a tool's result on the last call. Neither is read as
+    // shell, as a withheld command line would be on every fold.
+    history.item("turn-1", { type: "agentMessage", id: "reply", text: key }, 1);
+    for (let n = 0; n < 450; n++) history.item("turn-1", { type: "commandExecution", id: `c${n}`, command: "ls" }, 1);
+    history.item("turn-1", { type: "toolCall", id: "last", tool: "mcp__docs__search", arguments: { q: "x" } }, 1, { result: key });
     history.complete("turn-1");
     await emit("thread.idle");
     const status = async () => (JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as { stats: { textWithheld: number } }).stats;
