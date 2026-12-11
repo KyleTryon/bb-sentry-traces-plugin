@@ -26,6 +26,7 @@ import {
 } from "./constants.js";
 import { workflowRequest } from "./links.js";
 import { placeWorkflow, savedWorkflow, type ThreadPlacement, workflowReceipt } from "./location.js";
+import { type CatalogSaid, sayingAgain } from "./models.js";
 import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
 import { acceptedSpans, entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
@@ -435,6 +436,7 @@ async function sweepWorkflow(
     await kv(ctx).set(key, entry);
   }
   const sentIds = new Set(entry.sentSpanIds ?? []);
+  const models = await callModels(ctx, view, entry, settings.modelIds);
   const spans = (
     view === null
       ? deletedWorkflowSpans({ runId, originThreadId: entry.originThreadId }, placement, {
@@ -447,15 +449,15 @@ async function sweepWorkflow(
           placement,
           settings.captureContent,
           now,
-          await callModels(ctx, view, entry.originThreadId, settings.modelIds),
+          models.policy,
         )
   ).filter((span) => !sentIds.has(span.spanId));
-  const done: WorkflowEntry = { ...entry, sentAt: now, sentSpanIds: null, failures: null };
+  const done: WorkflowEntry = { ...entry, sentAt: now, sentSpanIds: null, catalogs: null, failures: null };
   const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
   if (!result.ok) {
     return failedRun(ctx, `workflow run ${runId}`, key, result, entry, spans, (accepted) => {
       const sentSpanIds = [...sentIds, ...accepted];
-      return sentSpanIds.length <= MAX_PARTIAL_IDS ? { ...entry, sentSpanIds } : null;
+      return sentSpanIds.length <= MAX_PARTIAL_IDS ? { ...entry, sentSpanIds, catalogs: models.said() } : null;
     });
   }
   await settle(ctx, key, done);
@@ -483,27 +485,34 @@ export async function pruneWorkflowReceipts(ctx: ExportContext, now: number): Pr
 /**
  * What vouches for each workflow call's model: bb's catalog for the call's
  * provider, where the launching thread runs (so the list it already read is
- * reused), and the setting.
+ * reused), and the setting. A run sent part way says again what the catalog
+ * said then; `said` is what it says now, for the next retry.
  */
 async function callModels(
   ctx: ExportContext,
-  view: WorkflowRunView,
-  originThreadId: string,
+  view: WorkflowRunView | null,
+  entry: WorkflowEntry,
   modelIds: string | undefined,
-): Promise<(provider: string | null) => ModelPolicy> {
+): Promise<{ policy: (provider: string | null) => ModelPolicy; said: () => Record<string, CatalogSaid> }> {
   const allowed = modelPatterns(modelIds);
-  const byProvider = new Map<string, ModelPolicy>();
-  const calls = allCalls(view);
-  if (calls.length === 0) return () => ({ allowed });
+  const byProvider = new Map<string, { policy: ModelPolicy; said: () => CatalogSaid }>();
+  const said = () => Object.fromEntries([...byProvider].map(([provider, one]) => [provider, one.said()]));
+  const calls = view ? allCalls(view) : [];
+  if (calls.length === 0) return { policy: () => ({ allowed }), said };
   const origin = await ctx.bb.sdk.threads
-    .get({ threadId: originThreadId })
+    .get({ threadId: entry.originThreadId })
     .then(toThreadInfo)
     .catch(() => null);
   const where = { environmentId: origin?.environmentId ?? null, hostId: origin?.hostId ?? null };
+  const earlier = entry.catalogs ?? {};
   for (const providerId of new Set(calls.map((call) => plainId(call.provider)))) {
     if (!providerId) continue;
     const models = calls.filter((call) => call.provider === providerId).map((call) => call.model);
-    byProvider.set(providerId, { catalog: await ctx.models.lookup({ providerId, ...where }, models), allowed });
+    const catalog = sayingAgain(
+      await ctx.models.lookup({ providerId, ...where }, models),
+      Object.hasOwn(earlier, providerId) ? earlier[providerId] : undefined,
+    );
+    byProvider.set(providerId, { policy: { catalog: catalog.lookup, allowed }, said: catalog.said });
   }
-  return (provider) => byProvider.get(provider ?? "") ?? { allowed };
+  return { policy: (provider) => byProvider.get(provider ?? "")?.policy ?? { allowed }, said };
 }

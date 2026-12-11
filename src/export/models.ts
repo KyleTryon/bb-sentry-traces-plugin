@@ -217,6 +217,43 @@ export async function modelPolicy(
   return { catalog: await catalog.lookup(scope, models), allowed: modelPatterns(modelIds) };
 }
 
+/** What bb's catalog said of the models a send named, kept when it stopped part way. */
+export interface CatalogSaid {
+  /** The entries that vouched for a model. */
+  catalog?: Record<string, CatalogEntry>;
+  /** Models it was asked about and did not vouch for, or could not be read for. */
+  unvouched?: string[];
+}
+
+/** At most this many unvouched models are kept: a send names only a few. */
+const MAX_UNVOUCHED = 100;
+
+/**
+ * A catalog lookup that says again what `said` records, so a retry names
+ * each model as the spans already sent did, falling back on `live` for one
+ * not asked about before. `said()` is what it has said, for the next retry.
+ */
+export function sayingAgain(
+  live: ((id: string) => CatalogEntry | null) | undefined,
+  earlier: CatalogSaid | undefined,
+): { lookup: (id: string) => CatalogEntry | null; said: () => CatalogSaid } {
+  const vouchedThen = vouchedBy(earlier?.catalog);
+  const refusedThen = new Set(earlier?.unvouched ?? []);
+  const vouched = new Map<string, CatalogEntry>();
+  const unvouched = new Set<string>();
+  const lookup = (id: string) => {
+    const entry = vouchedThen(id) ?? (refusedThen.has(id) ? null : (live?.(id) ?? null));
+    if (entry) vouched.set(id, entry);
+    else unvouched.add(id);
+    return entry;
+  };
+  const said = (): CatalogSaid => ({
+    ...(vouched.size > 0 ? { catalog: savedCatalog(vouched) } : {}),
+    ...(unvouched.size > 0 ? { unvouched: [...unvouched].slice(0, MAX_UNVOUCHED) } : {}),
+  });
+  return { lookup, said };
+}
+
 /** The catalog entries that vouched for a turn, as saved with it: own keys only, `__proto__` included. */
 export function savedCatalog(vouched: ReadonlyMap<string, CatalogEntry>): Record<string, CatalogEntry> {
   return Object.fromEntries(vouched);

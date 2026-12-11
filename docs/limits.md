@@ -198,9 +198,9 @@ from what an agent ran up.
   has not been reviewed as a vendor. Add it to `customModels` or the
   `modelIds` setting. `bb sentry-traces status` shows whether the
   catalog could be read. A workflow call's model is looked up in the
-  catalog of the thread that launched it. A turn sent part way keeps the
-  models the catalog vouched for, so its retry names them the same way
-  even when bb cannot be read.
+  catalog of the thread that launched it. A turn or workflow run sent part
+  way keeps what the catalog said of its models, vouched for or not, so its
+  retry names or withholds them the same way whatever bb says by then.
 - **Sentry may price an unknown model by the end of its name.** Sentry
   prices `gen_ai.response.model` by an exact match in its table (from
   OpenRouter and models.dev), then by the first entry the name ends with.

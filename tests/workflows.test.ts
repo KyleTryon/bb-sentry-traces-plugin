@@ -583,6 +583,41 @@ describe("workflow runs", () => {
     expect(lookups.at(-1)).toMatchObject({ providerId: "claude-code", environmentId: "env_1" });
   });
 
+  it.each([
+    { first: true, model: "myproxy/coder-2" },
+    { first: false, model: undefined },
+  ])("names a call's model in a run's retry as its sent part did (listed first: $first)", async ({ first, model }) => {
+    let requests = 0;
+    let status = "running";
+    let listed = first;
+    const calls = Array.from({ length: 450 }, (_, index) => call(index, { model: "myproxy/coder-2" }));
+    const { histories, emit, tick, sent, clock } = await setup({
+      threads,
+      models: () => {
+        if (!listed) throw new Error("bb is busy");
+        return {
+          modelLoadError: null,
+          models: [{ id: "myproxy/coder-2", model: "myproxy/coder-2", displayName: "coder" }],
+          providers: [{ id: "claude-code", capabilities: { modelCatalogScope: "host" } }],
+        };
+      },
+      workflows: { metadata, view: () => view(status, { phases: [], unphasedCalls: calls }) },
+      respond: () => (status === "succeeded" && ++requests === 2 ? 503 : 200),
+    });
+    histories['thr_w1'] = new History();
+    must(histories['thr_w1'], "thr_w1").turn();
+    await emit("thread.idle", "thr_w1");
+    const before = sent.length;
+    status = "succeeded";
+    await tick();
+    listed = !first;
+    clock.now += 2 * 60_000;
+    await tick();
+    const callSpans = sent.slice(before).flatMap((request) => request.spans).filter((one) => one.name.startsWith("workflow.call"));
+    expect(callSpans).toHaveLength(calls.length);
+    expect(new Set(callSpans.map((one) => attr(one, "gen_ai.request.model")))).toEqual(new Set([model]));
+  });
+
   it("exports a worker on its own when Workflows cannot place it", async () => {
     const { histories, emit, spans } = await setup({
       threads,
