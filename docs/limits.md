@@ -156,6 +156,12 @@ from what an agent ran up.
 - **Provider trace receipts stay in local storage.** The plugin keeps one
   small receipt per retired trace so that a late turn or report cannot resend
   its spans. The receipts have no expiry or count limit.
+- **Two-part model IDs are checked by shape.** Any valid
+  `<namespace>/<model>` can be exported, including with content capture off.
+  Path, file extension, drive letter, IP address and known secret checks
+  still apply. A path-like string such as `draft/review` passes because it
+  also has the shape of a model ID. Trace providers should put only model
+  identifiers in model fields.
 - **Custom error codes are checked by shape.** With content capture off,
   lowercase text separated by hyphens or underscores can pass as a code
   even when it reads as a phrase. Trace providers should send a fixed code

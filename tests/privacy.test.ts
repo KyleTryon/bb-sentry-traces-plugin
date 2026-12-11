@@ -803,11 +803,12 @@ describe("model names", () => {
     "c:/vendor/PATH-TEXT",
     "vendor/other/PATH-TEXT",
     "foo/bar/baz",
-    "hello/world",
-    "summarize/secret",
-    "draft/review",
     "unlisted_gateway/unlisted_vendor/gpt-5",
-    "random/accounts/acme/models/llama",
+    "gateway/~anthropic/claude-opus-latest",
+    "openrouter/~~anthropic/claude-opus-latest",
+    "openrouter/~anthropic/claude-opus-latest.gguf",
+    "data/output.json",
+    "vendor/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
     "groq/cache/PATH-TEXT",
     "gateway/accounts/team/files/PATH-TEXT",
     "gateway/accounts/team/models/PATH-TEXT.gguf",
@@ -863,6 +864,11 @@ describe("model names", () => {
     "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
     "fireworks_ai/accounts/fireworks/models/llama-v3p3-70b-instruct",
     "vercel/anthropic/claude-sonnet-4",
+    "sample-gateway/synthetic-model-2",
+    "another_gateway/openai/gpt-5",
+    "another_gateway/accounts/example/models/model-2",
+    "openrouter/~anthropic/claude-opus-latest",
+    "openrouter/~anthropic/claude-opus-latest:thinking",
     "lmstudio/qwen/qwen3-coder-30b",
   ])(
     "exports the full provider model id %s with content off", (model) => {
@@ -887,16 +893,16 @@ describe("model names", () => {
         start: 2,
         end: 3,
         attributes: {
-          "gen_ai.request.model": "summarize/secret",
-          "gen_ai.response.model": "random/accounts/acme/models/llama",
+          "gen_ai.request.model": "draft/review/notes",
+          "gen_ai.response.model": "gateway/accounts/acme/files/llama",
         },
       }],
     });
     const output = wire(providerSpans(context({ traceKey: "run_42" }), trace, false));
     expect(output).not.toContain("gen_ai.request.model");
     expect(output).not.toContain("gen_ai.response.model");
-    expect(output).not.toContain("summarize/secret");
-    expect(output).not.toContain("random/accounts/acme/models/llama");
+    expect(output).not.toContain("draft/review/notes");
+    expect(output).not.toContain("gateway/accounts/acme/files/llama");
   });
 
   it.each([false, true])("sends no requested model that is not a model id (content %s)", (content) => {

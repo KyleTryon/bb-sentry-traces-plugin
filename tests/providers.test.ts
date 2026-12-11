@@ -64,12 +64,12 @@ describe("trace providers", () => {
       trace(ended, [
         span("step-1", { name: "example.step develop#1", op: "example.step" }),
         span("decision-1", {
-          name: "decide openai/gpt-5",
+          name: "decide example/decider-1",
           op: "gen_ai.decide",
           kind: "client",
           attributes: {
             "gen_ai.operation.name": "decide",
-            "gen_ai.request.model": "openai/gpt-5",
+            "gen_ai.request.model": "example/decider-1",
             "gen_ai.usage.input_tokens": 400,
           },
           content: { "gen_ai.input.messages": SECRETS.toolArg },
