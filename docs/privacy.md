@@ -25,9 +25,12 @@ With `captureContent` off (the default), a span carries only:
   `ENOENT`). Free-text error messages are content.
 - the model, reasoning level, token counts or cost, and the thread, turn and
   project ids
-- the parent thread's id, and links to the spans of other threads that this
-  thread spawned or messaged, or that spawned or messaged it, by their ids
-  and a fixed type; see
+- the parent thread's id, and where the turn sits among the threads that
+  spawned or messaged each other: the span of the other thread it hangs
+  under or links to, by its ids and a fixed link type; why the turn is in
+  its trace, as one of four fixed words (`bb.turn.cause`: `user`, `spawn`,
+  `message`, `system`); and the id of the thread whose turn is the trace's
+  root (`bb.trace.root_thread_id`). See
   [threads that start or message other threads](attributes.md#threads-that-start-or-message-other-threads)
 - how full the context window was, and the provider's rate limit statuses,
   kind, window key and time to reset when each reads as an id

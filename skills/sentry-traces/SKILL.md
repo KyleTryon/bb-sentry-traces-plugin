@@ -9,7 +9,9 @@ The Sentry Traces plugin sends finished turns of bb threads to Sentry as
 OpenTelemetry traces: one `invoke_agent` span per turn, with `execute_tool`
 spans for its calls and inferred `chat` spans for model time. A subagent is an
 `execute_tool` span carrying `gen_ai.transfer.*`, with the subagent's own
-`invoke_agent` span under it.
+`invoke_agent` span under it. A trace is one request: a turn a person
+started, with the turns of the threads it spawned or messaged, and the later
+turns bb started in the same thread, as child spans.
 
 It sends nothing until a DSN is set and `enabled` is on.
 
@@ -92,6 +94,15 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
     `status` lists each provider that reported in the last 30 days, with the
     threads it claims and its open traces. A provider's own spans are sent
     from what it reports with `report_trace`: final spans within a minute or
-    so, the rest once it reports the trace ended. Otherwise each turn is its
-    own trace. The contract is in the plugin's
-    `docs/trace-provider-contract.md`.
+    so, the rest once it reports the trace ended. Otherwise a thread's turns
+    go in the trace of the request that caused them. The contract is in the
+    plugin's `docs/trace-provider-contract.md`.
+11. A spawned or messaged thread's turn is a child span in the trace of the
+    turn that sent its prompt, under the `bb thread spawn` or `bb thread
+    tell` call; a turn bb started is under the thread's latest turn that bb
+    did not start, when that one began in the last 24 hours. `bb.turn.cause`
+    (`user`, `spawn`, `message`, `system`) says which, and
+    `bb.trace.root_thread_id` names the thread at the trace's root. A turn is
+    a trace of its own instead when the sender's turn was not sent (its
+    project is excluded, or it ended before sending was on). Turns sent
+    before the plugin was upgraded stay in their old traces, one per turn.

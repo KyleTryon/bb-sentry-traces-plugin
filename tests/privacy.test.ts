@@ -1512,6 +1512,34 @@ describe("bb's version on the resource", () => {
 });
 
 describe("parent threads and links", () => {
+  it("says where a turn is in its trace with a fixed word and thread ids only, with content off", () => {
+    const history = new History();
+    history.turn();
+    const turn = oneTurn(history, false);
+    const place = { traceId: "c".repeat(32), parentSpanId: "d".repeat(16), cause: "spawn" as const, rootThreadId: "thr_root" };
+    const options = { thread: THREAD, captureContent: false, now: turn.start + 60_000, trace: null, usage: new Map() };
+    const spans = turnSpans(turn, { ...options, places: new Map([[turn.id, place]]) });
+    for (const span of spans) {
+      expect(span.traceId, span.name).toBe(place.traceId);
+      expect(attr(span, "bb.turn.cause"), span.name).toBe("spawn");
+      expect(attr(span, "bb.trace.root_thread_id"), span.name).toBe("thr_root");
+    }
+    expect(spans.filter((span) => span.parentSpanId === place.parentSpanId).map((span) => span.name)).toEqual([
+      expect.stringMatching(/^invoke_agent /),
+    ]);
+    const sent = JSON.stringify(spans);
+    for (const secret of Object.values(SECRETS)) expect(sent).not.toContain(secret);
+    // A root that does not read as an id is not sent.
+    const odd = turnSpans(turn, { ...options, places: new Map([[turn.id, { ...place, rootThreadId: SECRETS.prompt }]]) });
+    for (const span of odd) expect(attr(span, "bb.trace.root_thread_id"), span.name).toBeUndefined();
+    // Without a place, neither is sent and the turn is its own trace.
+    for (const span of turnSpans(turn, options)) {
+      expect(attr(span, "bb.turn.cause"), span.name).toBeUndefined();
+      expect(attr(span, "bb.trace.root_thread_id"), span.name).toBeUndefined();
+      expect(span.parentSpanId === place.parentSpanId).toBe(false);
+    }
+  });
+
   it("sends the parent id on every span, and links with only ids and a fixed type, with content off", () => {
     const history = new History();
     history.turn();

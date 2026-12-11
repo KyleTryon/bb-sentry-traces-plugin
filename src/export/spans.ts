@@ -7,9 +7,10 @@
  *   └─ execute_tool Agent         a handoff to a subagent (gen_ai.transfer.*)
  *       └─ invoke_agent <kind>    the subagent's run, with its own tool calls
  *
- * A thread on its own gets one trace per turn. A workflow's workers share the
- * workflow run's trace, and a thread a trace provider claims puts its turns in
- * that provider's trace.
+ * A turn a person starts is the root of a trace, and the turns it causes, in
+ * its own thread and in the threads it spawns or messages, join that trace. A
+ * workflow's workers share the workflow run's trace, and a thread a trace
+ * provider claims puts its turns in that provider's trace.
  */
 import { isToolCall, modelStretches, phaseTime, type ModelStretch } from "../core/breakdown.js";
 import {
@@ -30,6 +31,7 @@ import { sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
 import { errorCode, identifier, modelName, oneLine, plainId } from "../core/text.js";
+import { threadId, type TurnCause } from "../core/trace/cause.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
   MAX_ARGS,
@@ -76,6 +78,19 @@ export interface TurnSpanOptions {
   usageReported?: UsageReported;
   /** Spans of other threads' traces the turn's spans link to, by turn id. */
   links?: ReadonlyMap<string, TurnLinks>;
+  /** Where each turn goes that is in no workflow run or provider trace, by turn id. A turn without one is its own trace. */
+  places?: ReadonlyMap<string, TurnPlace>;
+}
+
+/** The trace of a turn of a thread on its own, and the span of that trace it hangs under. */
+export interface TurnPlace {
+  traceId: string;
+  /** The call that sent the turn's prompt, or the turn it follows; null for the trace's root. */
+  parentSpanId: string | null;
+  /** What started the turn. */
+  cause: TurnCause;
+  /** The thread whose turn is the trace's root. */
+  rootThreadId: string;
 }
 
 /** What a turn's spans link to: other threads' turns that it started or messaged, or that started or messaged it. */
@@ -351,14 +366,16 @@ function turnRollups(turn: Turn, stretches: readonly ModelStretch[], now: number
 export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const { thread, trace, captureContent, now } = options;
   const workflow = options.workflow ?? null;
-  const traceId = turnTraceId(thread.id, turn.id, trace, workflow);
+  // A workflow run or a provider's trace holds the turn first; else the request that caused it does.
+  const place = trace || workflow ? undefined : options.places?.get(turn.id);
+  const traceId = place?.traceId ?? turnTraceId(thread.id, turn.id, trace, workflow);
   // A worker's turns hang under its workflow call; other turns of a trace where its provider says.
   const parentSpanId =
     workflow && workflow.callId
       ? workflowCallSpanId(workflow.runId, workflow.callId)
       : trace
         ? providerSpanId(trace.provider, trace.traceKey, trace.parentKey)
-        : null;
+        : (place?.parentSpanId ?? null);
   const id = (key: string) => turnSpanId(thread.id, turn.id, key);
   const links = options.links?.get(turn.id);
   const rootId = id("turn");
@@ -395,6 +412,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     "bb.turn.status": turn.status,
     "bb.turn.initiator": plainId(turn.initiator),
     "bb.turn.source": plainId(turn.source),
+    // Why the turn is where it is in its trace, and the thread the trace began in.
+    "bb.turn.cause": place?.cause,
+    "bb.trace.root_thread_id": threadId(place?.rootThreadId),
     "bb.permission_mode": plainId(turn.permissionMode),
     "bb.service_tier": plainId(turn.serviceTier),
     "bb.thread.origin": plainId(thread.originKind),

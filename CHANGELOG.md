@@ -4,6 +4,44 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
+## Unreleased
+
+- Changed: **one trace per request**, not one per turn. A turn a person
+  starts is the root of a trace, and everything it causes joins that trace
+  as child spans, so Sentry shows the whole request as one waterfall. The
+  first turn of a thread that `bb thread spawn` started, and a turn that
+  `bb thread tell` started in another thread, hang under the `execute_tool`
+  span of the call that sent them (or under the sending turn when no call
+  was running). A turn bb itself started, as when a child finishes and bb
+  wakes its parent, hangs under the thread's latest earlier turn that bb
+  did not start, when that turn began in the last 24 hours. Each thread is
+  still its own conversation, and span ids are unchanged; a root turn keeps
+  the trace id it had before. See
+  [One trace per request](docs/how-it-works.md#one-trace-per-request).
+- Changed: span links (`spawned_thread`, `spawn_origin`, `messaged_thread`,
+  `message_origin`) are sent only where the two sides are in different
+  traces, as when one is in a workflow run or a trace provider's trace.
+  Inside one trace the parent and child relation replaces them.
+- New on every span of a turn: `bb.turn.cause` (`user`, `spawn`, `message`
+  or `system`) says what started the turn, and
+  `bb.trace.root_thread_id` names the thread whose turn is the trace's
+  root, so `bb.trace.root_thread_id:<id>` finds everything a thread's
+  requests caused. Both are ids and fixed words, sent with content capture
+  off too, and left out for turns in a workflow run or a trace provider's
+  trace.
+- Fixed: a turn another thread spawned or messaged was never tied to the
+  call that sent it. The read of the sending thread asked bb for more than
+  100 events at a time, which bb refuses, so the `spawn_origin` and
+  `message_origin` links of 0.3.0 were silently left out.
+- Note: a trace's duration is now a whole request, which can run for hours,
+  and Sentry's token and cost totals for a trace cover every thread the
+  request started. Turns sent before this version stay in their old traces,
+  one per turn. A turn whose sender was not sent (its project is excluded,
+  or it ended before sending was turned on) is a trace of its own, and a
+  turn whose sender cannot be read waits up to 15 minutes before it is sent
+  that way. See
+  [Known limits](docs/limits.md).
+
 ## 0.3.0
 
 - New: **View in Sentry** thread action in bb's thread menus (header menu,

@@ -70,14 +70,27 @@ off, the DSN was unset, or a project was excluded.
 | A turn | An `invoke_agent <agent>` span, with the model it ran on |
 | A command, tool call, file read or edit, search | An `execute_tool <tool>` span, with status and exit code |
 | A subagent | Its own `invoke_agent <kind>` span, nested under the call that started it |
-| A thread another one spawned or messaged | Its own conversation, its turns [linked both ways](docs/how-it-works.md#threads-that-spawn-or-message-threads) to the call that started them |
+| A thread another one spawned or messaged | Its own conversation, its turns [nested under the call](docs/how-it-works.md#one-trace-per-request) that started them, in the same trace |
 | Model time between calls | A `chat <model>` span, with the turn's token usage or cost on one of them |
 
 ![One turn in Sentry's Agent Activity timeline: the claude-code agent span with its chat and shell spans, and the prompt under Input](docs/images/trace-timeline.png)
 
-Each turn is one trace. A [workflow run](docs/how-it-works.md#workflow-runs)
-is one trace across its workers, and another plugin can group threads into a
-trace of its own as a [trace provider](docs/how-it-works.md#trace-providers).
+Each request is [one trace](docs/how-it-works.md#one-trace-per-request): a
+turn you start is its root, and the threads it spawns or messages, and the
+turns bb starts later in the same thread, are child spans of it:
+
+```
+invoke_agent claude-code                a turn you started
+├─ chat …
+├─ execute_tool shell                   bb thread spawn
+│  └─ invoke_agent codex                the spawned thread's first turn
+│     └─ execute_tool …
+└─ invoke_agent claude-code             bb woke the thread when the child finished
+```
+
+A [workflow run](docs/how-it-works.md#workflow-runs) is one trace across its
+workers, and another plugin can group threads into a trace of its own as a
+[trace provider](docs/how-it-works.md#trace-providers).
 
 Spans also carry turn totals (tool calls, errors, edits, time in model, tools
 and waiting on you), rate limit status, how full the context window got, and
@@ -128,6 +141,8 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
 - **Usage is per turn at best**, and some agents report none: bb records no
   tokens for most ACP agents yet, and Claude Code's subagents are left out.
 - **Sentry prices the tokens** from the model id at list prices.
+- **A trace is a whole request.** It can run for hours, and Sentry's totals
+  for it cover every thread the request started.
 - **Spans take a few minutes** to show in Sentry.
 
 [Known limits](docs/limits.md) has the full list.

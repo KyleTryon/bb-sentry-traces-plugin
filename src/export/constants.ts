@@ -100,3 +100,13 @@ export const THREAD_KEEP_MS = 90 * 24 * 60 * 60_000;
 export const PRUNE_EVERY_MS = 24 * 60 * 60_000;
 /** How long unloading waits for exports still running to save what they sent. */
 export const DISPOSE_WAIT_MS = 5_000;
+/**
+ * A turn bb started joins the trace of the thread's latest turn that bb did
+ * not start, unless that one began longer ago than this: a thread woken days
+ * later starts a trace of its own.
+ */
+export const MAX_TRACE_MS = 24 * 60 * 60_000;
+/** How far a turn's trace is followed up through the turns that caused it. */
+export const MAX_TRACE_HOPS = 12;
+/** How long a turn waits to be sent when the threads that say where it goes cannot be read. */
+export const PLACE_WAIT_MS = 15 * 60_000;
