@@ -11,6 +11,8 @@ With `captureContent` off (the default), a span carries only:
 - the tool's own name (`shell`, `Read`, `mcp__docs__search`), never the
   command line, file name, query or arguments. A tool or subagent name that
   is not a plain identifier is sent as `tool` or `subagent`.
+- for a delegation without a structured kind, only a built-in kind from
+  its display text or the fixed name `subagent`.
 - for a command, the program it ran when that program is on the list of
   [command programs](attributes.md#command-programs), and `other` when
   it is not

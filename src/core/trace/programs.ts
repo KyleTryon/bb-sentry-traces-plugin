@@ -3,7 +3,7 @@
  * fixed list of well-known programs (plus the ones a user adds in settings)
  * and its category, or `other`. Pure: no bb, no I/O.
  */
-import { basename, isSetup, isShellCode, runCommands, simpleCommands } from "./shell.js";
+import { basename, isSetup, isShellCode, runCommands, simpleCommands, type CommandInput } from "./shell.js";
 import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "./subcommands.js";
 import { scrubSecrets } from "../scrub/secrets.js";
 
@@ -278,40 +278,9 @@ const SUBCOMMAND_WRAPPERS: Readonly<Record<string, readonly string[]>> = {
 };
 const SKIPPED_WORD = /^(?:-|[A-Za-z_][A-Za-z0-9_]*=|\d+(?:\.\d+)?[smhd]?$)/;
 
-/**
- * Options of a wrapper that take their value as the next word, so the value
- * is not read as the program: `sudo -u git ls`, `timeout -s KILL 30 npm test`,
- * `npx -p typescript tsc`, `uv run --with rich pytest`.
- */
-const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
-  sudo: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-D", "--chdir", "-R", "-T", "-U", "-r", "-t"],
-  doas: ["-u", "-C"],
-  env: ["-u", "--unset", "-C", "--chdir"],
-  time: ["-o", "--output", "-f", "--format"],
-  timeout: ["-s", "--signal", "-k", "--kill-after"],
-  gtimeout: ["-s", "--signal", "-k", "--kill-after"],
-  nice: ["-n", "--adjustment"],
-  exec: ["-a"],
-  xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-J", "-R", "--max-args", "--max-procs", "--delimiter", "--arg-file"],
-  npx: ["-p", "--package", "-w", "--workspace"],
-  bunx: ["-p", "--package"],
-  pnpx: ["-p", "--package"],
-  uvx: ["--from", "--with", "-w", "--with-editable", "-p", "--python", "--index", "--default-index", "--with-requirements"],
-  caffeinate: ["-t", "-w"],
-  stdbuf: ["-i", "-o", "-e"],
-  watch: ["-n", "--interval"],
-  parallel: ["-j", "--jobs"],
-  dotenv: ["-e", "-f", "--file", "-c", "--cascade"],
-  npm: ["-p", "--package", "-w", "--workspace", "--prefix"],
-  pnpm: ["-C", "--dir", "--filter", "-F", "--package", "--workspace-concurrency"],
-  yarn: ["--cwd", "-p", "--package"],
-  uv: ["--with", "-w", "--with-editable", "--index", "--default-index", "--from", "-p", "--python", "--group", "--extra", "--project", "--directory", "--env-file", "--with-requirements", "--package"],
-  poetry: ["-C", "--directory", "-P", "--project"],
-  conda: ["-n", "--name", "-p", "--prefix", "--cwd"],
-  op: ["--env-file", "--account"],
-  python: ["-W", "-X"],
-  py: ["-W", "-X"],
-};
+function ownEntry<T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return table && Object.hasOwn(table, key) ? table[key] : undefined;
+}
 
 /**
  * The first word at or after `from` that is not an option, an option's
@@ -319,13 +288,13 @@ const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
  * end of the words. A `--` ends the options.
  */
 function pastOptions(words: readonly string[], from: number, program: string, skipped: RegExp): number {
-  const valued = [...(VALUE_OPTIONS[program] ?? []), ...(GLOBAL_OPTIONS[program] ?? [])];
+  const valued = ownEntry(GLOBAL_OPTIONS, program);
   let at = from;
   while (at < words.length) {
     const word = words[at] ?? "";
     if (word === "--") return at + 1;
     if (!skipped.test(word)) return at;
-    at += valued.includes(word) ? 2 : 1;
+    at += valued?.includes(word) ? 2 : 1;
   }
   return at;
 }
@@ -338,16 +307,17 @@ function innerProgram(words: readonly string[], at: number, table: ProgramTable)
   if (!program) return null;
   let next = -1;
   if (PREFIX_WRAPPERS.has(program)) next = pastOptions(words, at + 1, program, SKIPPED_WORD);
-  const subcommands = SUBCOMMAND_WRAPPERS[program];
+  const subcommands = ownEntry(SUBCOMMAND_WRAPPERS, program);
   if (next === -1 && subcommands) {
     if (subcommands.includes("-m")) {
+      const valued = ownEntry(GLOBAL_OPTIONS, program);
       // `python -m pytest` names its module after `-m`, which only counts
       // among python's own options: after the script it is the script's.
       for (let index = at + 1; index < words.length && OPTION.test(words[index] ?? ""); index++) {
         const word = words[index] ?? "";
         if (word === "-m") next = index + 1;
         if (word === "-m" || word === "-c" || word === "-" || word === "--") break;
-        if ((VALUE_OPTIONS[program] ?? []).includes(word)) index++;
+        if (valued?.includes(word)) index++;
       }
     } else {
       const sub = pastOptions(words, at + 1, program, OPTION);
@@ -407,7 +377,7 @@ function isLabel(words: readonly string[]): boolean {
  * with `content` off, for any program not on the list. Nothing else of the
  * command is kept.
  */
-export function commandProgram(command: string, content: boolean, table: ProgramTable): CommandProgram {
+export function commandProgram(command: CommandInput, content: boolean, table: ProgramTable): CommandProgram {
   return readCommand(command, content, table).program;
 }
 
@@ -420,18 +390,18 @@ function isAside(words: readonly string[]): boolean {
 }
 
 /** Whether a command can be the one a line is about: not shell code, not a stray option. */
-function isCommand(words: readonly string[]): boolean {
+function isCommand(words: readonly string[], shell: boolean): boolean {
   const [first = ""] = words;
-  return first !== "" && !first.startsWith("-") && !isShellCode(first);
+  return first !== "" && !first.startsWith("-") && (!shell || !isShellCode(first));
 }
 
 /** The simple command that matters among a line's commands, or null for shell code and an empty line. */
-function mainOf(commands: readonly string[][]): readonly string[] | null {
+function mainOf(commands: readonly string[][], shell: boolean): readonly string[] | null {
   const main =
-    commands.find((words) => !isSetup(words) && !isAside(words)) ??
-    commands.find((words) => !isSetup(words)) ??
+    commands.find((words) => !isSetup(words, shell) && !isAside(words)) ??
+    commands.find((words) => !isSetup(words, shell)) ??
     commands[0];
-  return main && isCommand(main) ? main : null;
+  return main && isCommand(main, shell) ? main : null;
 }
 
 /**
@@ -451,7 +421,7 @@ const TEST_BRACKETS = new Set(["[", "[["]);
  * decides: `cat f | grep x` yes, `grep x f && npm test` no. Only a program
  * on the list counts, read the same with and without content capture.
  */
-export function exitOneIsAnswer(command: string, table: ProgramTable): boolean {
+export function exitOneIsAnswer(command: CommandInput, table: ProgramTable): boolean {
   const last = simpleCommands(command).at(-1);
   if (!last) return false;
   if (TEST_BRACKETS.has(last[0] ?? "")) return true;
@@ -487,15 +457,16 @@ function contentWord(word: string): string {
 function subcommandOfWords(words: readonly string[], content: boolean, table: ProgramTable): string | null {
   const at = programAt(words, table);
   const program = lookup(words[at] ?? "", table)?.name;
-  const list = program ? SUBCOMMANDS[program] : undefined;
-  if (!program || !list) return null;
+  if (!program) return null;
+  const list = ownEntry(SUBCOMMANDS, program);
+  if (!list) return null;
   const subAt = pastOptions(words, at + 1, program, BEFORE_SUBCOMMAND);
   const word = words[subAt];
   if (word === undefined) return null;
-  const sub = list.aliases?.[word] ?? word;
+  const sub = ownEntry(list.aliases, word) ?? word;
   const listed = list.names.includes(sub) || (list.scripts === true && SCRIPT_NAMES.includes(sub));
   if (!listed) return `${program} ${content ? contentWord(word) : OTHER}`;
-  const verbs = list.verbs?.[sub];
+  const verbs = ownEntry(list.verbs, sub);
   if (!verbs) return `${program} ${sub}`;
   const verb = words[pastOptions(words, subAt + 1, `${program} ${sub}`, OPTION)];
   if (verb !== undefined && verbs.includes(verb)) return `${program} ${sub} ${verb}`;
@@ -520,11 +491,11 @@ const MAX_CHAIN_SCAN = 1_000;
  * the same however often a step runs. Cut after ten entries or 200
  * characters, with a last `…`. Null when no command is left.
  */
-function chainOf(commands: readonly string[][], content: boolean, table: ProgramTable): string | null {
+function chainOf(commands: readonly string[][], shell: boolean, content: boolean, table: ProgramTable): string | null {
   const entries: string[] = [];
   let length = 0;
   for (const words of commands.slice(0, MAX_CHAIN_SCAN)) {
-    if (!isCommand(words) || isSetup(words) || CONDITIONS.has(words[0] ?? "") || LABELS_PRINTED.has(words[0] ?? "")) {
+    if (!isCommand(words, shell) || isSetup(words, shell) || CONDITIONS.has(words[0] ?? "") || LABELS_PRINTED.has(words[0] ?? "")) {
       continue;
     }
     if (words.length === 1 && PREFIX_WRAPPERS.has(words[0] ?? "")) continue;
@@ -554,17 +525,18 @@ export interface CommandReading {
  * around it (`if …; then git pull; fi` is `git pull`). `other` and no
  * subcommand for a line that runs nothing else.
  */
-export function readCommand(command: string, content: boolean, table: ProgramTable): CommandReading {
+export function readCommand(command: CommandInput, content: boolean, table: ProgramTable): CommandReading {
   const commands = runCommands(command);
-  const main = mainOf(commands);
+  const shell = typeof command === "string";
+  const main = mainOf(commands, shell);
   return {
     program: main ? programOfWords(main, content, table) : UNKNOWN,
     subcommand: main ? subcommandOfWords(main, content, table) : null,
-    chain: chainOf(commands, content, table),
+    chain: chainOf(commands, shell, content, table),
   };
 }
 
 /** The subcommand of a command line's command that matters; see `readCommand`. */
-export function commandSubcommand(command: string, content: boolean, table: ProgramTable): string | null {
+export function commandSubcommand(command: CommandInput, content: boolean, table: ProgramTable): string | null {
   return readCommand(command, content, table).subcommand;
 }

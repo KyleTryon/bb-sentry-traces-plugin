@@ -68,6 +68,8 @@ export const SUBAGENT = "subagent";
 
 /** The tool name of a handoff bb records as a `delegation` row rather than a tool call. */
 const HANDOFF_TOOL = "Agent";
+/** Built-in kinds that can be recovered from a delegation's display text. */
+const DISPLAY_AGENT_KINDS = new Set(["general-purpose", "Explore", "Plan", "Bash"]);
 
 /**
  * A subagent's kind, when it is a plain identifier. It becomes an agent name
@@ -89,17 +91,17 @@ export function agentKindIn(args: Json): string | null {
 }
 
 /**
- * A `delegation` row's kind. bb does not record it as a field; its providers
- * put it in the row's detail line instead: Claude Code as
- * `general-purpose agent · model …`, Grok as the bare kind. Only a plain
- * identifier survives, so the line's other parts cannot leak through.
+ * Read a structured kind first. A delegation's detail may be a task title,
+ * so only known kinds pass through from that field.
  */
 function delegationKind(item: Json): string | null {
   const own = agentKindIn(item);
   if (own) return own;
   const detail = text(record(item['presentation'])['detail']);
-  const [first = ""] = detail.split(" · ");
-  return agentKind(first.replace(/\s+agent$/, ""));
+  const separator = detail.indexOf(" · ");
+  const first = (separator === -1 ? detail : detail.slice(0, separator)).trim();
+  const kind = first.endsWith(" agent") ? first.slice(0, -" agent".length) : first;
+  return DISPLAY_AGENT_KINDS.has(kind) ? kind : null;
 }
 
 /** A tool call that hands work to another agent by its name alone. */
@@ -143,11 +145,12 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
       // Only the vetted program name and subcommand are kept of the command without content.
       const base = { ...plain("command", "shell"), ...readCommand(command, content, programs) };
       if (!content) return base;
+      const display = typeof command === "string" ? command : command.join(" ");
       return {
         ...base,
-        name: programOf(command),
-        detail: clip(command),
-        args: scrub(command.trim(), MAX_ARGS),
+        name: typeof command === "string" ? programOf(command) : basename(command[0] || "shell"),
+        detail: clip(display),
+        args: scrub(display.trim(), MAX_ARGS),
       };
     }
     case "fileRead": {

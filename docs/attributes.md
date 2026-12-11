@@ -173,6 +173,18 @@ background `&` or a subshell's parentheses separate them:
 `gh`, and `(cd web && npm ci) && npm test` is `npm`. A test (`[ -f x ]`,
 `[[ … ]]`, `test`) is skipped like a label.
 
+A command supplied as an argument array is read as a single invocation.
+Shell operators inside an argument stay part of that argument. For a POSIX
+shell wrapper such as `bash -c`, the script argument is parsed as shell
+source. A string such as `bash -c 'git status' && git push` contributes
+commands from the script and from the rest of the outer line.
+
+Heredoc bodies are skipped up to the exact closing delimiter. The opening
+delimiter can be quoted or contain punctuation. With `<<-`, leading tabs
+are ignored on the closing line. Parsing resumes on the next line for a
+missing delimiter. Here-strings (`<<<`) and arithmetic shifts inside
+`((…))` or `$((…))` open no heredoc.
+
 Shell code is read through to the commands it runs:
 `if [ -f x ]; then git pull; fi` is `git`, and
 `for f in *; do git add "$f"; done` is `git`, as are a `while`, `until`
@@ -299,8 +311,9 @@ handoff in `gen_ai.transfer.target.name` and `gen_ai.transfer.mode`, with
 the subagent's own `invoke_agent <kind>` span and its tool calls nested
 under it.
 
-A subagent is named by its kind (`Explore`, `general-purpose`,
-`code-review`) when bb records one, and `subagent` when it does not. Its
+A subagent is named by its kind when bb records one in a structured field.
+A delegation that only has display text can supply a built-in kind such as
+`Explore` or `general-purpose`. Other display labels use `subagent`. Its
 `invoke_agent` span carries `bb.agent.role: subagent`, and
 `bb.subagent.usage.total`, the tokens it used, when its agent reports them.
 

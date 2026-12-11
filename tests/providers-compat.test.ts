@@ -106,8 +106,8 @@ const presentation = (detail?: string) => ({
  * once (`item/delegation/completed`, thread-scoped), an agent task that ends
  * when the agent does, and the agent's own items pointing at the row.
  */
-function claudeCodeDelegation(detail = "general-purpose agent"): TraceEvent[] {
-  const delegation = { type: "delegation", id: "i1", childRef: "toolu_1", label: "LABEL", background: true };
+function claudeCodeDelegation(detail = "general-purpose agent", kind?: string): TraceEvent[] {
+  const delegation = { type: "delegation", id: "i1", childRef: "toolu_1", label: "LABEL", background: true, subagent_type: kind };
   const task = { type: "backgroundTask", id: "i2", familyId: "f1", taskType: "local_agent", description: "LABEL", skipTranscript: false, foreground: false, parentToolCallId: "i1" };
   return events([
     ...opening("claude-opus-5-5[1m]"),
@@ -168,7 +168,6 @@ describe("Claude Code delegation rows", () => {
 
   it.each([
     ["Explore agent · model haiku", "Explore"],
-    ["pr-review-toolkit:code-reviewer agent", "pr-review-toolkit:code-reviewer"],
     // Grok puts the bare kind there.
     ["general-purpose", "general-purpose"],
     ["model haiku", "subagent"],
@@ -177,6 +176,22 @@ describe("Claude Code delegation rows", () => {
   ])("reads the kind from the detail line %j", (detail, kind) => {
     const turn = only(fold(claudeCodeDelegation(detail)), "turn");
     expect(spanById(turn, "i1").agent).toBe(kind);
+  });
+
+  it.each(["fix-acme-login", "fix-acme-login agent · model haiku", "pr-review-toolkit:code-reviewer agent"])(
+    "keeps an unrecognized delegation detail out of agent names (%s)",
+    (detail) => {
+      const turn = only(fold(claudeCodeDelegation(detail)), "turn");
+      expect(spanById(turn, "i1").agent).toBe("subagent");
+      const spans = otlp(turn, "claude-code");
+      expect(attr(named(spans, "execute_tool shell"), "gen_ai.agent.name")).toBe("subagent");
+      expect(JSON.stringify(spans)).not.toMatch(/fix-acme-login|pr-review-toolkit/);
+    },
+  );
+
+  it("prefers a structured subagent kind over the display detail", () => {
+    const turn = only(fold(claudeCodeDelegation("Explore agent", "code-review")), "turn");
+    expect(spanById(turn, "i1").agent).toBe("code-review");
   });
 
   it("completes a delegation task whose follow-up events omit parentToolCallId and taskType", () => {
@@ -385,7 +400,26 @@ describe("unwrapCommand", () => {
   it("unwraps a command given as words", () => {
     expect(unwrapCommand(["/bin/zsh", "-lc", "git status"])).toBe("git status");
     expect(unwrapCommand(["pwsh", "-NoProfile", "-Command", "Get-Date"])).toBe("Get-Date");
-    expect(unwrapCommand(["git", "status"])).toBe("git status");
+    expect(unwrapCommand(["git", "status"])).toEqual(["git", "status"]);
+  });
+
+  it.each([
+    [["git", "commit", "-m", "fix: a && rm b"], "git commit", "completed"],
+    [["rg", "a && npm test"], "rg", "completed"],
+    [["npm", "test", "x | rg y"], "npm test", "failed"],
+    [["/bin/bash", "-c", "git status && git push", "arg && npm test"], "git status,git push", "failed"],
+  ])("keeps argv boundaries in %j", (command, chain, status) => {
+    const row = { type: "commandExecution", id: "i1", command };
+    const turn = only(fold(events([
+      ...opening("gpt-6.2-sol"),
+      [1_000, "item/started", { item: { ...row, status: "pending" } }, "t1"],
+      [2_000, "item/completed", { item: { ...row, status: "completed", exitCode: command[0] === "git" ? 0 : 1 } }, "t1"],
+      [3_000, "turn/completed", { status: "completed" }, "t1"],
+    ])), "turn");
+    expect(spanById(turn, "i1")).toMatchObject({ chain, status });
+    const sent = named(otlp(turn, "codex"), "execute_tool shell");
+    expect(attr(sent, "bb.command.chain")).toBe(chain);
+    expect(JSON.stringify(sent)).not.toMatch(/fix: a|a && npm test|x \| rg y/);
   });
 
   it("changes only what is captured, never the tool name", () => {

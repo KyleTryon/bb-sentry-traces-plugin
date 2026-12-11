@@ -4,6 +4,22 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
+## Unreleased
+
+- Fixed: here-strings, arithmetic shifts and missing heredoc delimiters
+  no longer hide later commands in a trace. Quoted and punctuated heredoc
+  delimiters match the closing line, so the body stays out of the chain.
+- Fixed: a POSIX shell wrapper reports the commands in its script and
+  any commands that follow it on the outer line.
+- Fixed: shell punctuation in an argument array stays inside its argument
+  when reading the command chain and its exit status.
+- Fixed: names such as `constructor` are handled like other commands and
+  subcommands, including when added through `commandPrograms`.
+- Changed: delegation display text supplies only built-in agent kinds.
+  Sentry filters for custom agent names inferred from display text now
+  need to include `subagent`. Custom names from structured kind fields
+  still appear as recorded.
+
 ## 0.4.0
 
 - Changed: **one trace per request**, not one per turn. A turn a person
