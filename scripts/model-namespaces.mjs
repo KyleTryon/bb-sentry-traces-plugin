@@ -12,7 +12,7 @@
  * OpenRouter's and Vercel's model lists are not used: their terms do not
  * clearly allow reuse, and models.dev lists their vendors anyway.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const MODELS_DEV = "https://models.dev/api.json";
 const LITELLM =
@@ -37,32 +37,32 @@ const COMMON = new Set(
 );
 
 /**
- * English words (the system word list, when it exists) are left out too:
- * `recursive/merger-plan` or `inference/q3-notes` reads as a folder or a
- * note, not a model. So is a name made only of words (`stepping-stone`),
- * unless one part is `ai` or a vendor below. These vendors are well-known
- * enough to keep although their names are words. Anything left out still gets
- * through bb's catalog or the modelIds setting.
+ * Which names are kept. A provider key (a models.dev provider id or a LiteLLM
+ * `litellm_provider`) is a vendor by the registry's own account and is kept,
+ * even when it is a word (`meta`, `concentrate`). So is a name of several
+ * parts taken from a model id (`aleph-alpha`). A single word taken only from
+ * the start of a model id (`recursive/...`, `orca/...`) may be a vendor or
+ * an English word, and is kept only when it is on this list, checked by hand
+ * against the registries. New ones are left out and printed for review, so
+ * the same inputs give the same list on any machine. Anything left out still
+ * gets through bb's catalog or the modelIds setting.
  */
-const WORDS_FILE = "/usr/share/dict/words";
-const VENDORS = new Set(
-  `amazon anthropic azure bedrock cohere gemini hyperbolic meta-llama meta_llama mistral perplexity
-  poolside replicate snowflake stability upstage venice voyage writer`.split(/\s+/),
+const SEGMENT_VENDORS = new Set(
+  `qwen mistralai inclusionai bytedance amazon minimaxai fireworks cf baidu spacexai microsoft bfl flexai
+  canopywave runware thedrummer consensusprotocol fastino bailian xiaomimimo klingai zhipu relace kimi sao10k
+  perceptron gryphe rekaai radixark meituan nousresearch nanogpt lyber ideogramai elorian quiverai greenference
+  runpod mindlab steelskull routerhub ricursiveai grok writer baai paperinstruments cognitivecomputations
+  dealignai unsloth tngtech vanchin intfloat lightonai subquadratic interfaze humansand callstack mixedbread
+  paddlepaddle mindai sciforium regolo heabsy reka soob3123 speakleash hemmingway pqhaz astorias moondream
+  aisingapore kt liquidai antdigital canopylabs intel kblab stabilityai lumalabs trytako poetools allenai
+  opendatalab wanx heygen baichuan ornith mancer atlascloud coder3101 sicariussicariistuff readyart failspy
+  jcartu inflatebot nothingiisreal hyperresearch yetalabs latitudegames abacusai mlabonne dphn coherelabs ibm`.split(/\s+/),
 );
-if (!existsSync(WORDS_FILE)) throw new Error(`${WORDS_FILE} is needed to leave out English words`);
-const WORDS = new Set(
-  readFileSync(WORDS_FILE, "utf8")
-    .split("\n")
-    .map((word) => word.trim().toLowerCase())
-    .filter((word) => word.length > 1),
-);
-/** @param {string} name */
-const everyday = (name) => {
-  if (VENDORS.has(name)) return false;
-  const parts = name.split(/[-_]/);
-  if (parts.some((part) => part === "ai" || VENDORS.has(part))) return false;
-  return parts.every((part) => WORDS.has(part));
-};
+/**
+ * Single words seen at the start of model ids and reviewed as English words
+ * or folder names, not vendors: left out without a warning.
+ */
+const SEGMENT_WORDS = new Set(`creekside luminal orca particle quartz recursive sparrow tee topaz`.split(/\s+/));
 
 /**
  * @param {unknown} value
@@ -90,29 +90,45 @@ const [modelsDev, litellm] = await Promise.all([
   load(process.argv[3], LITELLM),
 ]);
 
-/** @type {Set<string>} */
-const names = new Set();
 /** @param {string} value */
-const add = (value) => {
+const slug = (value) => {
   const name = value.replace(/^[~@]/, "").toLowerCase();
   // Plain slugs only: a region (`us-east-1`), a size or a dotted host is not a namespace.
-  if (!/^[a-z][a-z0-9_-]{1,39}$/.test(name)) return;
-  if (/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(name) || COMMON.has(name) || everyday(name)) return;
-  names.add(name);
+  if (!/^[a-z][a-z0-9_-]{1,39}$/.test(name)) return null;
+  if (/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(name) || COMMON.has(name)) return null;
+  return name;
+};
+
+/** @type {Set<string>} */
+const providers = new Set();
+/** @type {Set<string>} */
+const segments = new Set();
+/** @param {Set<string>} into @param {string} value */
+const add = (into, value) => {
+  const name = slug(value);
+  if (name) into.add(name);
 };
 
 for (const [providerId, provider] of Object.entries(modelsDev)) {
-  add(providerId);
+  add(providers, providerId);
   for (const modelId of Object.keys(record(record(provider)["models"]))) {
     // Fireworks' accounts/<account>/models/<model> has a shape of its own.
-    if (modelId.includes("/") && !/(?:^|\/)accounts\//.test(modelId)) add(modelId.split("/")[0] ?? "");
+    if (modelId.includes("/") && !/(?:^|\/)accounts\//.test(modelId)) add(segments, modelId.split("/")[0] ?? "");
   }
 }
 for (const [key, entry] of Object.entries(litellm)) {
   if (key === "sample_spec") continue;
   const provider = record(entry)["litellm_provider"];
-  if (typeof provider === "string") add(provider);
-  if (key.includes("/")) add(key.split("/")[0] ?? "");
+  if (typeof provider === "string") add(providers, provider);
+  if (key.includes("/")) add(segments, key.split("/")[0] ?? "");
+}
+
+const names = new Set(providers);
+/** @type {string[]} */
+const unreviewed = [];
+for (const name of segments) {
+  if (providers.has(name) || /[-_]/.test(name) || SEGMENT_VENDORS.has(name)) names.add(name);
+  else if (!SEGMENT_WORDS.has(name)) unreviewed.push(name);
 }
 
 const sorted = [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -140,3 +156,8 @@ ${lines.join("\n")}
 `,
 );
 process.stdout.write(`Wrote ${names.size} namespaces to ${OUT.pathname}\n`);
+if (unreviewed.length > 0) {
+  process.stdout.write(
+    `Left out, not reviewed yet (add each to SEGMENT_VENDORS or SEGMENT_WORDS): ${unreviewed.sort().join(" ")}\n`,
+  );
+}

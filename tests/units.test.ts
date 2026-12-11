@@ -19,9 +19,9 @@ import { VERSION } from "../src/version.js";
 import { MAX_INPUT, type Span, type Turn } from "../src/core/trace/types.js";
 import { turnSpans } from "../src/export/spans.js";
 import { callAt } from "../src/core/trace/links.js";
-import { checkModel, invalidModelPatterns, modelPatterns, pricingName, providerName } from "../src/core/model.js";
+import { type CatalogEntry, checkModel, invalidModelPatterns, modelPatterns, pricingName, providerName } from "../src/core/model.js";
 import { MODEL_NAMESPACES } from "../src/core/model-namespaces.js";
-import { ModelCatalog } from "../src/export/models.js";
+import { ModelCatalog, savedCatalog, vouchedBy } from "../src/export/models.js";
 import type { ThreadInfo } from "../src/thread.js";
 import { attr, DSN, fakeFetch, History, SECRETS } from "./helpers.js";
 
@@ -2177,19 +2177,25 @@ describe("model names", () => {
     for (const name of names) expect(name, name).toMatch(/^[a-z][a-z0-9_-]{1,39}$/);
     const common = `public private auto pro prime acme notes note src models model data default free latest
       desktop documents downloads drafts draft home users user tmp temp test tests docs lib bin app api chat
-      secret secrets team work project projects config scripts code dev local internal recursive concentrate
-      inference infer ambient nova meta cognition liquid reflection modal prism stepping-stone inference-net`.split(/\s+/);
+      secret secrets team work project projects config scripts code dev local internal recursive orca particle
+      quartz sparrow topaz tee`.split(/\s+/);
     for (const word of common) expect(MODEL_NAMESPACES.has(word), word).toBe(false);
     const vendors = ["openai", "anthropic", "openrouter", "zai-coding-plan", "groq", "vercel", "mistral", "meta-llama"];
-    for (const vendor of [...vendors, "together-ai", "cohere", "perplexity", "amazon-bedrock"]) {
+    // Provider keys stay though they are words, and so do vendors named in several parts.
+    const words = ["meta", "kilo", "poe", "merge-gateway", "aleph-alpha", "cline-pass", "io-net", "amazon", "writer"];
+    for (const vendor of [...vendors, "together-ai", "cohere", "perplexity", "amazon-bedrock", ...words]) {
       expect(MODEL_NAMESPACES.has(vendor), vendor).toBe(true);
     }
   });
 
-  it("withholds an id that starts with an everyday word", () => {
-    for (const id of ["recursive/merger-plan", "concentrate/q3-layoffs", "inference/ambient/acme-deal", "meta/review-notes"]) {
+  it("withholds an id that starts with an English word no registry names as a provider", () => {
+    for (const id of ["recursive/merger-plan", "orca/q3-layoffs", "particle/acme-deal", "notes/review"]) {
       expect(checkModel(id), id).toBe("withheld");
     }
+    // `meta` is a provider key in LiteLLM, so `meta/<anything>` reads as a vendor's model, as
+    // `openai/<anything>` does: a residual docs/limits.md names.
+    expect(checkModel("meta/llama-4-maverick")).toMatchObject({ price: "llama-4-maverick", route: null });
+    expect(checkModel("meta/review-notes")).toMatchObject({ id: "meta/review-notes" });
     expect(checkModel("meta-llama/llama-4-maverick")).toMatchObject({ id: "meta-llama/llama-4-maverick" });
   });
 
@@ -2229,6 +2235,16 @@ describe("bb's model catalog", () => {
     modelLoadError: null,
     models: ids.map((id) => ({ id, model: id, displayName: id })),
     providers: [{ id: "codex", capabilities: { modelCatalogScope: "host" } }],
+  });
+
+  it("reads a saved catalog by its own entries only", () => {
+    const vouched = new Map([["__proto__", { route: null, alias: false }]]);
+    const saved = JSON.parse(JSON.stringify(savedCatalog(vouched))) as Record<string, CatalogEntry>;
+    const lookup = vouchedBy(saved);
+    expect(lookup("__proto__")).toEqual({ route: null, alias: false });
+    for (const id of ["constructor", "toString", "hasOwnProperty", "valueOf"]) expect(lookup(id), id).toBeNull();
+    expect(vouchedBy({})("__proto__")).toBeNull();
+    expect(vouchedBy(undefined)("constructor")).toBeNull();
   });
 
   it("gives up after two seconds and leaves the name check to decide", async () => {

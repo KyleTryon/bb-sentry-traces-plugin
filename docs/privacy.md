@@ -99,9 +99,11 @@ sent, with content capture on or off, only when something vouches for it:
    under a provider or vendor (`zai-coding-plan/glm-5.4`), or under a gateway
    and a vendor (`openrouter/anthropic/claude-opus-5-5`), where each prefix
    is on a bundled list of provider and vendor names taken from models.dev
-   and LiteLLM, without folder names such as `public`, `notes` or `src`
-   and without English words (`recursive`, `inference`, `meta`) unless they
-   name a well-known vendor (`anthropic`, `mistral`). Hugging Face's `hf.co/<org>/<model>` and Fireworks'
+   and LiteLLM, without folder names such as `public`, `notes` or `src`.
+   Provider keys in those registries are kept even when they are words
+   (`meta`, `writer`); a single word seen only at the start of model ids is
+   kept only once reviewed as a vendor, so `recursive/merger-plan` is
+   withheld. Hugging Face's `hf.co/<org>/<model>` and Fireworks'
    `accounts/<account>/models/<model>` shapes also pass.
 
 Anything else is withheld: neither model attribute is sent, the model span

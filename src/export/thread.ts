@@ -21,7 +21,7 @@ import {
 } from "./constants.js";
 import { turnLinks, workflowRequest } from "./links.js";
 import { placeNow, placeThread, type PlacedWorkflow } from "./location.js";
-import { modelPolicy } from "./models.js";
+import { modelPolicy, savedCatalog, vouchedBy } from "./models.js";
 import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
 import { clearRetry, scheduleCheck, scheduleRetry, throttled } from "./retries.js";
 import { noteTrace, prepareWorkflow } from "./runs.js";
@@ -412,14 +412,14 @@ async function sendTurns(
     }
     // The models bb's catalog vouches for in this turn. A retry of a turn
     // sent part way falls back on those it vouched for then.
-    const earlier = partial?.turnId === turn.id ? partial.catalog : undefined;
-    const vouched: Record<string, CatalogEntry> = {};
+    const earlier = vouchedBy(partial?.turnId === turn.id ? partial.catalog : undefined);
+    const vouched = new Map<string, CatalogEntry>();
     const lookup = plan.models.catalog;
     const models: ModelPolicy = {
       ...plan.models,
       catalog: (id) => {
-        const entry = lookup?.(id) ?? earlier?.[id] ?? null;
-        if (entry) vouched[id] = entry;
+        const entry = lookup?.(id) ?? earlier(id);
+        if (entry) vouched.set(id, entry);
         return entry;
       },
     };
@@ -490,7 +490,7 @@ async function sendTurns(
     cut = {
       turnId: turn.id,
       spanIds: [...(already ?? []), ...accepted.map((span) => span.spanId)],
-      ...(Object.keys(vouched).length > 0 ? { catalog: vouched } : {}),
+      ...(vouched.size > 0 ? { catalog: savedCatalog(vouched) } : {}),
     };
     break;
   }

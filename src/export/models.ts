@@ -201,3 +201,13 @@ export async function modelPolicy(
 ): Promise<ModelPolicy> {
   return { catalog: await catalog.lookup(scope, models), allowed: modelPatterns(modelIds) };
 }
+
+/** The catalog entries that vouched for a turn, as saved with it: own keys only, `__proto__` included. */
+export function savedCatalog(vouched: ReadonlyMap<string, CatalogEntry>): Record<string, CatalogEntry> {
+  return Object.fromEntries(vouched);
+}
+
+/** A lookup in a saved catalog that never finds what an object inherits (`constructor`, `toString`). */
+export function vouchedBy(saved: Record<string, CatalogEntry> | undefined): (id: string) => CatalogEntry | null {
+  return (id) => (saved && Object.hasOwn(saved, id) ? (saved[id] ?? null) : null);
+}

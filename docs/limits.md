@@ -166,7 +166,9 @@ from what an agent ran up.
   [privacy](privacy.md#model-names)). What still gets through when placed in
   a model field: a single bare word such as `acquire-acme-corp`, which reads
   like a deployment or model name; a listed provider followed by a word
-  (`openai/bob-salary-2027`), and anything under `hf.co/<org>/` or Fireworks'
+  (`openai/bob-salary-2027`), including providers whose names are English
+  words, because the registries name them as providers (`meta/review-notes`,
+  `concentrate/q3-layoffs`, `inference/...`), and anything under `hf.co/<org>/` or Fireworks'
   `accounts/<account>/models/`; and anything a user lists in `customModels`,
   an agent's own model configuration or `modelIds`, which is a declaration
   that it is a model. Put only model identifiers in model fields.
@@ -175,9 +177,10 @@ from what an agent ran up.
   environment (or host), with one fresh read when a model is missing. A
   model added since, a trace provider's span, or a bb whose catalog cannot be
   read is checked by name only, which withholds a model under a namespace no
-  public registry lists (a user's own proxy), or a vendor whose name is an
-  English word (`liquid/`, `modal/`) and that bb does not list. Add it to
-  `customModels` or the `modelIds` setting. `bb sentry-traces status` shows whether the
+  public registry lists (a user's own proxy), or a vendor named by a single
+  word that the registries give only at the start of model ids and that
+  has not been reviewed as a vendor. Add it to `customModels` or the
+  `modelIds` setting. `bb sentry-traces status` shows whether the
   catalog could be read. A workflow call's model is looked up in the
   catalog of the thread that launched it. A turn sent part way keeps the
   models the catalog vouched for, so its retry names them the same way
