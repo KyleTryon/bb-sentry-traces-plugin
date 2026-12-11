@@ -103,7 +103,7 @@ export async function awaitLateContext(ctx: ExportContext, threadId: string, tur
     if (row?.scope.kind === "turn" && row.scope.turnId === turn.id) {
       turn.context = readContextWindow(row.data);
       // The model it names prices a turn that had none of its own.
-      reportModel(turn, readContextModel(row.data));
+      reportModel(turn, readContextModel(row.data), row.createdAt);
     }
   } catch (cause) {
     // An older bb without the wait, or a wait cut short: the turn goes without.

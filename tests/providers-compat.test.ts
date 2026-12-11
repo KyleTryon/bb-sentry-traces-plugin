@@ -968,7 +968,7 @@ describe("model and vendor names", () => {
       [1_000, "turn/completed", { status: "completed" }, "t1"],
     ]);
     const turn = only(fold(rows), "turn");
-    expect([turn.model, turn.modelSource, turn.reportedModel]).toEqual(["opus", "request", "claude-opus-5-5[1m]"]);
+    expect([turn.model, turn.modelSource, turn.reports.map((report) => report.model)]).toEqual(["opus", "request", ["claude-opus-5-5[1m]"]]);
     const chat = named(otlp(turn, "claude-code", new Map([["t1", { usage: null, turns: 1, costUsd: 0.01 }]])), "chat opus");
     expect(attr(chat, "gen_ai.request.model")).toBe("opus");
     expect(attr(chat, "gen_ai.response.model")).toBe("claude-opus-5-5");

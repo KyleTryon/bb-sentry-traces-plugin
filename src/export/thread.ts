@@ -4,7 +4,7 @@
  */
 
 import type { OtlpSpan, ResourceInfo } from "../core/otlp.js";
-import { checkModel, type ModelPolicy } from "../core/model.js";
+import { type CatalogEntry, checkModel, type ModelPolicy } from "../core/model.js";
 import { errorMessage } from "../core/text.js";
 import type { Turn } from "../core/trace/types.js";
 import { costDelta, isEmptyUsage, type RawUsage, toSentryUsage, usageDelta, usageReported, type UsageReported } from "../core/usage.js";
@@ -28,7 +28,7 @@ import { noteTrace, prepareWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
 import { type TurnLinks, type TurnPlace, type TurnUsage, turnSpans } from "./spans.js";
 import { fromBeforeGap, kv, readThreadState, recordFailure, recordSuccess, saveThreadProgress, threadSendingSince } from "./store.js";
-import type { ExportContext, ExportOutcome, Folded, ThreadState } from "./types.js";
+import type { ExportContext, ExportOutcome, Folded, PartialTurn, ThreadState } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import type { TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
@@ -44,7 +44,7 @@ function hasRunningAgent(turn: Turn): boolean {
 
 /** The model strings of `turns`, as recorded, and of the provider trace they belong to. */
 function modelStrings(turns: readonly Turn[], trace: TraceContext | null): Array<string | null> {
-  return [...turns.flatMap((turn) => [turn.model, turn.reportedModel, turn.fallback?.model ?? null]), trace?.model ?? null];
+  return [...turns.flatMap((turn) => [turn.model, ...turn.reports.map((report) => report.model), turn.fallback?.model ?? null]), trace?.model ?? null];
 }
 
 /** What vouches for the models of the thread's turns: bb's catalog for its provider, and the setting. */
@@ -350,7 +350,7 @@ interface Plan {
   trace: TraceContext | null;
   usage: ReadonlyMap<string, TurnUsage>;
   usageReported: UsageReported;
-  partial: { turnId: string; spanIds: string[] } | null;
+  partial: PartialTurn | null;
   links: ReadonlyMap<string, TurnLinks>;
   places: ReadonlyMap<string, TurnPlace>;
   models: ModelPolicy;
@@ -362,7 +362,7 @@ interface Plan {
 interface Sending {
   done: Set<number>;
   lastDone: number;
-  cut: { turnId: string; spanIds: string[] } | null;
+  cut: PartialTurn | null;
   failure: SendResult | null;
   refused: SendResult | null;
   /** Sending was turned off, moved to another DSN or the plugin unloaded part way. */
@@ -391,7 +391,7 @@ async function sendTurns(
   const { thread, due, waits, workflow, trace, usage, partial, baseline, now } = plan;
   let lastDone = baseline;
   const done = new Set<number>();
-  let cut: { turnId: string; spanIds: string[] } | null = null;
+  let cut: PartialTurn | null = null;
   let failure: SendResult | null = null;
   let refused: SendResult | null = null;
   let stopped = false;
@@ -410,6 +410,19 @@ async function sendTurns(
       stopped = true;
       break;
     }
+    // The models bb's catalog vouches for in this turn. A retry of a turn
+    // sent part way falls back on those it vouched for then.
+    const earlier = partial?.turnId === turn.id ? partial.catalog : undefined;
+    const vouched: Record<string, CatalogEntry> = {};
+    const lookup = plan.models.catalog;
+    const models: ModelPolicy = {
+      ...plan.models,
+      catalog: (id) => {
+        const entry = lookup?.(id) ?? earlier?.[id] ?? null;
+        if (entry) vouched[id] = entry;
+        return entry;
+      },
+    };
     let all: OtlpSpan[];
     try {
       all = turnSpans(turn, {
@@ -422,7 +435,7 @@ async function sendTurns(
         usageReported: plan.usageReported,
         links: plan.links,
         places: plan.places,
-        models: plan.models,
+        models,
       });
     } catch (cause) {
       // The same turn would fail the same way every time: give it up so the turns after it still go.
@@ -477,6 +490,7 @@ async function sendTurns(
     cut = {
       turnId: turn.id,
       spanIds: [...(already ?? []), ...accepted.map((span) => span.spanId)],
+      ...(Object.keys(vouched).length > 0 ? { catalog: vouched } : {}),
     };
     break;
   }

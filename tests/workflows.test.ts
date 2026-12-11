@@ -462,6 +462,37 @@ describe("workflow runs", () => {
     expect(attr(callSpan, "gen_ai.request.model")).toBe("claude-opus-4-6");
   });
 
+  it("vouches for a call's model with the launching thread's catalog list", async () => {
+    const listed = ["myproxy/coder-2"];
+    const lookups: Array<Record<string, unknown>> = [];
+    const { histories, emit, tick, sent } = await setup({
+      threads: { ...threads, [THREAD]: { environmentId: "env_1", environmentHostId: "host_1" } },
+      models: (args) => {
+        lookups.push(args);
+        return {
+          modelLoadError: null,
+          models: listed.map((id) => ({ id, model: id, displayName: id })),
+          providers: [{ id: "claude-code", capabilities: { modelCatalogScope: "workspace" } }],
+        };
+      },
+      workflows: {
+        metadata,
+        view: () => view("succeeded", { phases: [], unphasedCalls: [call(0, { model: "myproxy/coder-2" })] }),
+      },
+    });
+    histories['thr_w1'] = new History();
+    must(histories['thr_w1'], "thr_w1").turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    const callSpan = must(
+      sent.at(-1)?.spans.find((one) => one.name.startsWith("workflow.call")),
+      "workflow call span",
+    );
+    expect(attr(callSpan, "gen_ai.request.model")).toBe("myproxy/coder-2");
+    // The call's lookup reads the list the launching thread's export keeps, not the worker's.
+    expect(lookups.at(-1)).toMatchObject({ providerId: "claude-code", environmentId: "env_1" });
+  });
+
   it("exports a worker on its own when Workflows cannot place it", async () => {
     const { histories, emit, spans } = await setup({
       threads,

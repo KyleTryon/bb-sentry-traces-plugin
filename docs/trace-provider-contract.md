@@ -421,7 +421,7 @@ something vouches for them, as for bb's own turns (see
 [model names](privacy.md#model-names)):
 
 - They pass the basic checks: up to 128 characters, no whitespace, no path,
-  file extension, IP address, host name or known secret shape.
+  file extension, IP address, `host:port`, host name or known secret shape.
 - And bb's model catalog lists them (a thread context's `model` only, for
   the thread's provider), the user's `modelIds` setting names them, or they
   read as a model id: a bare name such as `gpt-5` or `llama3.1:8b`, a name

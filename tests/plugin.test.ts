@@ -1244,6 +1244,28 @@ describe("bb details", () => {
     ]);
   });
 
+  it("prices each model request by the model behind an alias when it ran", async () => {
+    const { history, emit, spans } = await setup();
+    const snapshot = (model: string) =>
+      history.push("thread/contextWindowUsage/updated", { contextWindowUsage: { usedTokens: 1, snapshot: { model } } }, "turn-1");
+    history.request("req-1", SECRETS.prompt, "opus").start("turn-1", "req-1");
+    snapshot("claude-opus-5-5[1m]");
+    history.item("turn-1", { type: "reasoning", id: "r1" }, 1_000);
+    history.item("turn-1", { type: "commandExecution", id: "c1", command: "ls" }, 500);
+    history.push(
+      "provider/modelFallback",
+      { originalModel: "opus", fallbackModel: "claude-sonnet-5-5", reason: "provider", message: "x" },
+      "turn-1",
+    );
+    snapshot("claude-sonnet-5-5");
+    history.item("turn-1", { type: "agentMessage", id: "m1", text: "done" }, 1_000);
+    history.complete("turn-1");
+    await emit("thread.idle");
+    const chats = spans().filter((span) => span.name.startsWith("chat"));
+    expect(chats.map((span) => attr(span, "gen_ai.response.model"))).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect(chats.map((span) => attr(span, "gen_ai.request.model"))).toEqual(["opus", "opus"]);
+  });
+
   it("reports the rate limit status and context window of a turn as Sentry keeps them", async () => {
     // Sentry's default data scrubbing drops a key with `token` in it, as it did `bb.context.used_tokens`.
     const { history, emit, stored: spans } = await setup();
@@ -2458,6 +2480,52 @@ describe("bb's model catalog", () => {
     history.turn({ model: "myproxy/coder-2" });
     await emit("thread.idle");
     expect(harness.inspection.sdk.callsTo("providers.models")).toHaveLength(2);
+  });
+
+  it("names a model as the sent part of a turn did when a retry after a restart cannot read bb's list", async () => {
+    let requests = 0;
+    const longTurn = (history: History) => {
+      history.request("req-1", SECRETS.prompt, "myproxy/coder-2").start("t1", "req-1");
+      for (let index = 0; index < 450; index++) {
+        history.item("t1", { type: "reasoning", id: `r${index}` }, 10);
+        history.item("t1", { type: "commandExecution", id: `c${index}`, command: "ls" }, 10);
+      }
+      history.complete("t1");
+    };
+    const first = await setup({
+      respond: () => (++requests === 2 ? 503 : 200),
+      models: () => catalog(["myproxy/coder-2"]),
+    });
+    await first.emit("thread.active");
+    longTurn(first.history);
+    await first.emit("thread.idle");
+    const sentFirst = first.spans();
+    const kept = await Promise.all(
+      [...(await first.bb.storage.kv.list("")).values()].map(async (key) => [key, await first.bb.storage.kv.get(key)] as const),
+    );
+    expect(Object.fromEntries(kept)[`thread:${THREAD}`]).toMatchObject({
+      partial: { turnId: "t1", catalog: { "myproxy/coder-2": { route: null, alias: false } } },
+    });
+    await first.harness.lifecycle.dispose();
+
+    // bb restarted, and no longer lists the model or answers at all.
+    const second = await setup({
+      models: () => {
+        throw new Error("bb is busy");
+      },
+    });
+    for (const [key, value] of kept) await second.bb.storage.kv.set(key, value);
+    longTurn(second.history);
+    second.clock.now = first.clock.now + 2 * 60_000;
+    await second.tick();
+    const all = [...sentFirst, ...second.spans()];
+    // The chats still owed went out in the retry.
+    expect(chats(second.spans()).length).toBeGreaterThan(0);
+    expect(new Set(all.map((span) => span.spanId)).size).toBe(all.length);
+    const sent = chats(all);
+    expect(sent.length).toBeGreaterThan(400);
+    expect(sent.filter((span) => attr(span, "gen_ai.request.model") !== "myproxy/coder-2")).toEqual([]);
+    expect(sent.filter((span) => attr(span, "bb.model.withheld") !== undefined)).toEqual([]);
   });
 
   it("asks bb once for a fresh list when it lacks a model, then waits ten minutes to ask again", async () => {

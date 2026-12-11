@@ -29,12 +29,30 @@ const MAX_RECORDED = 256;
 const CONTEXT_SUFFIX = /\[\d+[km]\]$/i;
 const FILE_EXTENSION =
   /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile|ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|json|ya?ml|toml|txt|md|pdf|docx?|xlsx?|pptx?|csv|log|sh|env|pem|key|html?|png|jpe?g|zip|tar|gz|sql)(?=[/:@[]|$)/i;
-// A part ending in a top-level domain is a host, not a model: `db.acme.internal:5432`.
-const HOST =
-  /(?:^|[/@])(?:[\w-]+\.)+(?:com|net|org|io|dev|app|ai|co|cloud|local|localdomain|lan|internal|intranet|corp|home|example|test)(?=[/:@[]|$)/i;
 // Dotted namespaces that are not hosts to the reader, only to DNS.
-const DOTTED_NAMESPACES = /^(?:hf\.co|inference\.net)\//i;
+const DOTTED_NAMESPACES = new Set(["hf.co", "inference.net"]);
 const IP_ADDRESS = /(?:^|[^\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/;
+// Groups of hex digits joined by three or more colons: an IPv6 address.
+const IPV6 = /^\[?[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){3,}\]?$/i;
+
+/**
+ * Whether any part reads as a host name: dotted labels whose last label is
+ * letters only, as every top-level domain is (`gitlab.acme.de`,
+ * `nas.fritz.box`), not a list of known ones. A model's dots carry a version
+ * (`gpt-4.1`, `MiniMax-M3.1-Flash`, `anthropic.claude-…-v1`), so its last
+ * label has a digit or a hyphen.
+ */
+function hostLike(id: string): boolean {
+  for (const part of id.split("/")) {
+    if (DOTTED_NAMESPACES.has(part.toLowerCase())) continue;
+    if (IPV6.test(part.replace(/\]:\d+$/, "]"))) return true;
+    for (const piece of part.split(/[:@]/)) {
+      const labels = piece.replace(/^~/, "").split(".");
+      if (labels.length >= 2 && /^[A-Za-z]{2,24}$/.test(labels.at(-1) ?? "")) return true;
+    }
+  }
+  return false;
+}
 const LOCAL_ROOT =
   /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc|srv|usr|Library|Applications|Desktop|Documents|Downloads|src|notes|drafts|projects|workspace|repos|code)\//i;
 
@@ -50,7 +68,8 @@ export function safeModel(value: string): boolean {
   if (/^(?:[./]|~\/|[A-Za-z]:)/.test(id) || id.includes("//") || id.includes("..")) return false;
   if (id.indexOf("@") !== id.lastIndexOf("@")) return false;
   if (FILE_EXTENSION.test(id) || IP_ADDRESS.test(id) || /(?:^|[/@])localhost(?=[/:@[]|$)/i.test(id)) return false;
-  if (HOST.test(id.replace(DOTTED_NAMESPACES, ""))) return false;
+  // A host, or a port before a path (`myserver:11434/llama3`).
+  if (hostLike(id) || /:\d{1,5}\//.test(id)) return false;
   if (LOCAL_ROOT.test(id)) return false;
   return scrubSecrets(id) === id;
 }
@@ -111,7 +130,8 @@ function validPattern(entry: string): boolean {
   const [pattern = "", price, ...rest] = entry.split("=");
   if (rest.length > 0) return false;
   if (price !== undefined) return !pattern.endsWith("/*") && safeModel(pattern) && safeModel(price) && namedModel(price);
-  return safeModel(pattern.replace(/\/\*$/, ""));
+  // A prefix must let some id under it pass: `notes/*` never could.
+  return pattern.endsWith("/*") ? safeModel(`${pattern.slice(0, -2)}/x`) : safeModel(pattern);
 }
 
 /** Entries of the `modelIds` setting that could never match, for the settings page to name. */
@@ -164,7 +184,9 @@ export type ModelVerdict = Model | "withheld" | null;
 /** A model string as recorded, before it is checked: one line, capped, or null when empty. */
 export function modelText(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const text = value.trim();
+  // Control characters, line breaks and terminal escapes become a space; the check then refuses it.
+  // oxlint-disable-next-line no-control-regex -- control characters are what this replaces.
+  const text = value.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
   return text ? text.slice(0, MAX_RECORDED) : null;
 }
 
@@ -195,8 +217,8 @@ export function modelName(value: string | null | undefined, policy: ModelPolicy 
 }
 
 // OpenRouter routing choices that are not separately priced. `:free`,
-// `:batch` and `:tee` are priced on their own, so they stay.
-const ROUTING_SUFFIX = /:(?:nitro|floor|online|exacto|extended|thinking)$/i;
+// `:batch`, `:tee` and `:extended` are priced on their own, so they stay.
+const ROUTING_SUFFIX = /:(?:nitro|floor|online|exacto|thinking)$/i;
 
 /**
  * The name Sentry prices a model by (`gen_ai.response.model`): its pricing

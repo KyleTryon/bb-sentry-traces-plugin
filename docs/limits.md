@@ -175,10 +175,13 @@ from what an agent ran up.
   environment (or host), with one fresh read when a model is missing. A
   model added since, a trace provider's span, or a bb whose catalog cannot be
   read is checked by name only, which withholds a model under a namespace no
-  public registry lists (a user's own proxy). Add it to `customModels` or
-  the `modelIds` setting. `bb sentry-traces status` shows whether the
+  public registry lists (a user's own proxy), or a vendor whose name is an
+  English word (`liquid/`, `modal/`) and that bb does not list. Add it to
+  `customModels` or the `modelIds` setting. `bb sentry-traces status` shows whether the
   catalog could be read. A workflow call's model is looked up in the
-  catalog of this machine.
+  catalog of the thread that launched it. A turn sent part way keeps the
+  models the catalog vouched for, so its retry names them the same way
+  even when bb cannot be read.
 - **Sentry may price an unknown model by the end of its name.** Sentry
   prices `gen_ai.response.model` by an exact match in its table (from
   OpenRouter and models.dev), then by the first entry the name ends with.

@@ -1757,7 +1757,7 @@ describe("turn dimensions and rollups", () => {
     sender: null,
     model: "claude-fable-5-2",
     modelSource: "request",
-    reportedModel: null,
+    reports: [],
     reasoningLevel: "high",
     serviceTier: "default",
     permissionMode: "auto",
@@ -2031,6 +2031,13 @@ describe("model names", () => {
     "mistralai/devstral-small-2505",
     "azure/gpt-4o",
     "gemini-2.5-flash@eu",
+    "gpt-4.1",
+    "qwen3.5-coder",
+    "glm-5.3",
+    "MiniMax-M3.1-Flash",
+    "minimax/MiniMax-M3.1-Flash",
+    "deepseek-r1:8b",
+    "openrouter/openai/gpt-4o:extended",
   ];
   // Paths, files, hosts, addresses, secrets and free words that must never pass as a model.
   const ADVERSARIAL = [
@@ -2072,6 +2079,18 @@ describe("model names", () => {
     "gateway/accounts/team/models/x.gguf",
     "line\nbreak",
     "x".repeat(129),
+    // Hosts under any top-level domain, host and port, and IPv6.
+    "gitlab.acme.de",
+    "build-01.acme.de:11434",
+    "build-01.acme.de:11434/llama3",
+    "nas.fritz.box",
+    "intranet.acme.co.uk",
+    "acme.xyz",
+    "openai/gitlab.acme.de",
+    "myserver:11434/llama3",
+    "fd00:1:2:3",
+    "fd00::1",
+    "[fd00::1]:11434/llama3",
   ];
 
   it.each(REAL)("sends the public model id %s", (id) => {
@@ -2098,6 +2117,8 @@ describe("model names", () => {
     ["openrouter/~anthropic/claude-opus-latest", "claude-opus-latest"],
     ["openrouter/deepseek/deepseek-r1:nitro", "deepseek-r1"],
     ["openrouter/openai/gpt-5:online:nitro", "gpt-5"],
+    // Priced on its own, as :free, :batch and :tee are.
+    ["openrouter/openai/gpt-4o:extended", "gpt-4o:extended"],
     ["deepseek/deepseek-r1:thinking", "deepseek-r1"],
     // Priced on their own, so kept.
     ["meta-llama/llama-3.3-70b-instruct:free", "llama-3.3-70b-instruct:free"],
@@ -2156,11 +2177,20 @@ describe("model names", () => {
     for (const name of names) expect(name, name).toMatch(/^[a-z][a-z0-9_-]{1,39}$/);
     const common = `public private auto pro prime acme notes note src models model data default free latest
       desktop documents downloads drafts draft home users user tmp temp test tests docs lib bin app api chat
-      secret secrets team work project projects config scripts code dev local internal`.split(/\s+/);
+      secret secrets team work project projects config scripts code dev local internal recursive concentrate
+      inference infer ambient nova meta cognition liquid reflection modal prism stepping-stone inference-net`.split(/\s+/);
     for (const word of common) expect(MODEL_NAMESPACES.has(word), word).toBe(false);
-    for (const vendor of ["openai", "anthropic", "openrouter", "zai-coding-plan", "groq", "vercel"]) {
+    const vendors = ["openai", "anthropic", "openrouter", "zai-coding-plan", "groq", "vercel", "mistral", "meta-llama"];
+    for (const vendor of [...vendors, "together-ai", "cohere", "perplexity", "amazon-bedrock"]) {
       expect(MODEL_NAMESPACES.has(vendor), vendor).toBe(true);
     }
+  });
+
+  it("withholds an id that starts with an everyday word", () => {
+    for (const id of ["recursive/merger-plan", "concentrate/q3-layoffs", "inference/ambient/acme-deal", "meta/review-notes"]) {
+      expect(checkModel(id), id).toBe("withheld");
+    }
+    expect(checkModel("meta-llama/llama-4-maverick")).toMatchObject({ id: "meta-llama/llama-4-maverick" });
   });
 
   it("reads the modelIds setting: ids, prefixes and pricing names that read as model ids", () => {
@@ -2175,6 +2205,13 @@ describe("model names", () => {
       "a=notes/plan",
       "b=gpt-5=x",
       "c/*=gpt-5",
+    ]);
+    // A prefix no id under it could ever pass.
+    expect(invalidModelPatterns("notes/*, src/*, Desktop/*, projects/*, myproxy/*")).toEqual([
+      "notes/*",
+      "src/*",
+      "Desktop/*",
+      "projects/*",
     ]);
     // Invalid entries never match.
     expect(modelPatterns("../x a=notes/plan")).toEqual([]);
@@ -2208,6 +2245,18 @@ describe("bb's model catalog", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shares one read, and at most one fresh read, among lookups that overlap", async () => {
+    const models = vi.fn(async ({ preferCached }: { preferCached: boolean }) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return answer(preferCached ? ["gpt-5"] : ["gpt-5", "myproxy/new"]);
+    });
+    const catalog = new ModelCatalog({ sdk: { providers: { models } }, log: { debug: () => undefined } } as never, () => 0);
+    const scope = { providerId: "codex", hostId: "host_1" };
+    const lookups = await Promise.all(Array.from({ length: 5 }, () => catalog.lookup(scope, ["myproxy/new"])));
+    for (const lookup of lookups) expect(lookup("myproxy/new")).toEqual({ route: null, alias: false });
+    expect(models.mock.calls.map(([options]) => options.preferCached)).toEqual([true, false]);
   });
 
   it("keeps lists by host for host-wide catalogs, and asks again after a failure only a minute later", async () => {

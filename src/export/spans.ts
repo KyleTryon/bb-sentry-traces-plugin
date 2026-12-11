@@ -386,15 +386,19 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   };
   // The model the provider switched to mid-turn is the one that answered from
   // then on. Until then it is the one requested, or for an alias such as
-  // `opus` the model the provider reported running. Sentry prices the
-  // response model, by its bare name.
-  const reported = turn.reportedModel ? checkModel(turn.reportedModel, policy) : null;
-  const concrete: Model | null =
-    model?.alias && reported && reported !== "withheld" && !reported.alias ? reported : model;
+  // `opus` the model the provider reported running when that request ended.
+  // Sentry prices the response model, by its bare name.
   const fallback = turn.fallback ? checkModel(turn.fallback.model, policy) : null;
   const fellBack = (end: number) => turn.fallback !== null && end >= turn.fallback.at;
+  const before = turn.reports.filter((report) => turn.fallback === null || report.at < turn.fallback.at);
+  const concrete = (end: number): Model | null => {
+    if (!model?.alias) return model;
+    const report = before.filter((each) => each.at <= end).at(-1) ?? before[0];
+    const reported = report ? checkModel(report.model, policy) : null;
+    return reported && reported !== "withheld" && !reported.alias ? reported : model;
+  };
   const answeredBy = (end: number) =>
-    fellBack(end) ? (fallback === "withheld" ? null : (fallback?.price ?? null)) : (concrete?.price ?? null);
+    fellBack(end) ? (fallback === "withheld" ? null : (fallback?.price ?? null)) : (concrete(end)?.price ?? null);
   // A model was named but nothing vouched for it. Only this flag is sent, never the name.
   const withheld = (end: number) =>
     requested === "withheld" || (fellBack(end) && fallback === "withheld") ? true : undefined;

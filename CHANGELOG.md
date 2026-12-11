@@ -20,9 +20,9 @@ All notable changes to this plugin are listed here. Versions follow
 - **Breaking:** `gen_ai.response.model` is now the bare name Sentry prices,
   without a gateway or vendor prefix, a leading `~`, `[1m]` or a
   routing-only suffix such as `:nitro` (`openrouter/z-ai/glm-5.3` answers
-  as `glm-5.3`). `:free`, `:batch` and `:tee` stay. `gen_ai.request.model`
-  keeps the full id. An alias such as `opus` answers as the model the
-  provider reported running.
+  as `glm-5.3`). `:free`, `:batch`, `:tee` and `:extended` stay.
+  `gen_ai.request.model` keeps the full id. An alias such as `opus` answers
+  as the model the provider reported running for each model request.
 - **Breaking:** `gen_ai.provider.name` names the gateway or provider a model
   went through first (`openrouter/anthropic/x` is `openrouter`), then the
   model's family, and uses OpenTelemetry's current names (`mistral`, not

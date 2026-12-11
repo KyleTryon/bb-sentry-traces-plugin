@@ -12,7 +12,7 @@
  * OpenRouter's and Vercel's model lists are not used: their terms do not
  * clearly allow reuse, and models.dev lists their vendors anyway.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const MODELS_DEV = "https://models.dev/api.json";
 const LITELLM =
@@ -35,6 +35,34 @@ const COMMON = new Set(
   user users var work workspace above echo frequency high low max-x-max medium nan phase stealth standard
   synthetic transcribe`.split(/\s+/),
 );
+
+/**
+ * English words (the system word list, when it exists) are left out too:
+ * `recursive/merger-plan` or `inference/q3-notes` reads as a folder or a
+ * note, not a model. So is a name made only of words (`stepping-stone`),
+ * unless one part is `ai` or a vendor below. These vendors are well-known
+ * enough to keep although their names are words. Anything left out still gets
+ * through bb's catalog or the modelIds setting.
+ */
+const WORDS_FILE = "/usr/share/dict/words";
+const VENDORS = new Set(
+  `amazon anthropic azure bedrock cohere gemini hyperbolic meta-llama meta_llama mistral perplexity
+  poolside replicate snowflake stability upstage venice voyage writer`.split(/\s+/),
+);
+if (!existsSync(WORDS_FILE)) throw new Error(`${WORDS_FILE} is needed to leave out English words`);
+const WORDS = new Set(
+  readFileSync(WORDS_FILE, "utf8")
+    .split("\n")
+    .map((word) => word.trim().toLowerCase())
+    .filter((word) => word.length > 1),
+);
+/** @param {string} name */
+const everyday = (name) => {
+  if (VENDORS.has(name)) return false;
+  const parts = name.split(/[-_]/);
+  if (parts.some((part) => part === "ai" || VENDORS.has(part))) return false;
+  return parts.every((part) => WORDS.has(part));
+};
 
 /**
  * @param {unknown} value
@@ -69,7 +97,7 @@ const add = (value) => {
   const name = value.replace(/^[~@]/, "").toLowerCase();
   // Plain slugs only: a region (`us-east-1`), a size or a dotted host is not a namespace.
   if (!/^[a-z][a-z0-9_-]{1,39}$/.test(name)) return;
-  if (/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(name) || COMMON.has(name)) return;
+  if (/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(name) || COMMON.has(name) || everyday(name)) return;
   names.add(name);
 };
 

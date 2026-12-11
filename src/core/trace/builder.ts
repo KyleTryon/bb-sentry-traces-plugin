@@ -448,7 +448,7 @@ export class TraceBuilder {
         turn.context = mergeContext(turn.context, readContextWindow(data));
         // Claude Code names the model it ran in its context snapshot.
         const model = readContextModel(data);
-        if (reportModel(turn, model)) this.lastModel = model;
+        if (reportModel(turn, model, event.createdAt)) this.lastModel = model;
         return;
       }
     }
@@ -498,7 +498,7 @@ export class TraceBuilder {
       permissionMode: null,
       initiator: null,
       source: null,
-      reportedModel: null,
+      reports: [],
       fallback: null,
       rateLimit: null,
       context: null,

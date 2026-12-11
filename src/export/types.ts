@@ -3,6 +3,7 @@
  * stats, the outcome of an export, and the context the export functions share.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { type CatalogEntry } from "../core/model.js";
 import { type AttributeValue } from "../core/otlp.js";
 import { TraceBuilder } from "../core/trace/builder.js";
 import { type Turn } from "../core/trace/types.js";
@@ -51,9 +52,11 @@ export interface ThreadState {
   usageTurns?: number;
   /**
    * A turn whose spans went out in several requests and stopped part way:
-   * the ids of the spans Sentry already has, so they are not sent twice.
+   * the ids of the spans Sentry already has, so they are not sent twice, and
+   * the models bb's catalog vouched for then, so a retry that cannot read the
+   * catalog names them as the spans already sent did.
    */
-  partial?: { turnId: string; spanIds: string[] } | null;
+  partial?: PartialTurn | null;
   /**
    * Set while the thread's project is not sent. Once it is again, the turns
    * that finished in between are not owed, as after export was turned off.
@@ -183,4 +186,11 @@ export interface ExportContext {
   migrated: boolean;
   /** Set when the plugin unloads: work still running stops at its next turn or entry. */
   disposed: boolean;
+}
+
+/** What is kept of a turn that was sent part way. */
+export interface PartialTurn {
+  turnId: string;
+  spanIds: string[];
+  catalog?: Record<string, CatalogEntry>;
 }

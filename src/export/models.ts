@@ -49,6 +49,8 @@ export class ModelCatalog {
   private readonly scopes = new Map<string, "host" | "workspace">();
   /** Each provider's latest read: whether it worked. */
   private readonly outcomes = new Map<string, boolean>();
+  /** Reads under way, shared by lookups that overlap: one read per list at a time. */
+  private readonly pending = new Map<string, Promise<Listing | null>>();
 
   constructor(
     private readonly bb: Pick<BbPluginApi, "sdk" | "log">,
@@ -75,8 +77,12 @@ export class ModelCatalog {
     let listing = await this.listing(providerId, scope, false);
     if (listing?.entries && ids.some((id) => !listing!.entries!.has(id))) {
       const now = this.now();
-      if (listing.refreshedAt === null || now - listing.refreshedAt >= LIST_KEEP_MS) {
-        listing = (await this.listing(providerId, scope, true)) ?? listing;
+      const due = listing.refreshedAt === null || now - listing.refreshedAt >= LIST_KEEP_MS;
+      const refreshing = this.pending.get(`${this.key(providerId, scope)}|fresh`);
+      if (due || refreshing) {
+        // Marked before the read, so a lookup that overlaps it waits for it instead of asking again.
+        if (due) listing.refreshedAt = now;
+        listing = (await (refreshing ?? this.listing(providerId, scope, true))) ?? listing;
       }
     }
     const entries = listing?.entries;
@@ -91,7 +97,16 @@ export class ModelCatalog {
     return `${where}/${providerId}`;
   }
 
-  private async listing(providerId: string, scope: CatalogScope, fresh: boolean): Promise<Listing | null> {
+  private listing(providerId: string, scope: CatalogScope, fresh: boolean): Promise<Listing | null> {
+    const key = `${this.key(providerId, scope)}|${fresh ? "fresh" : "kept"}`;
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const read = this.load(providerId, scope, fresh).finally(() => this.pending.delete(key));
+    this.pending.set(key, read);
+    return read;
+  }
+
+  private async load(providerId: string, scope: CatalogScope, fresh: boolean): Promise<Listing | null> {
     const now = this.now();
     const kept = this.listings.get(this.key(providerId, scope));
     if (!fresh) {

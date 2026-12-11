@@ -80,8 +80,10 @@ sent, with content capture on or off, only when something vouches for it:
 1. **Basic checks, always.** At most 128 characters, no whitespace or `\`,
    no absolute or relative path (`/`, `.`, `~/`, a drive letter, `//`,
    `..`, a root such as `Users/`, `Desktop/` or `src/`), no file extension,
-   no IP address, `localhost` or host name (`.com`, `.internal`, `.local`
-   and similar; `hf.co` and `inference.net` are namespaces), at most one
+   no IP address (IPv4 or IPv6), `localhost`, `host:port` or host name
+   (a dotted name ending in any letters-only label, such as `.com`, `.de`,
+   `.internal` or `.box`; `hf.co` and `inference.net` are namespaces, and a
+   dotted version such as `llama3.1` is not a host), at most one
    `@`, and no known secret shape. These apply to every source below,
    bb's catalog included.
 2. **bb's model catalog.** A model bb lists for the thread's provider (what
@@ -97,8 +99,9 @@ sent, with content capture on or off, only when something vouches for it:
    under a provider or vendor (`zai-coding-plan/glm-5.4`), or under a gateway
    and a vendor (`openrouter/anthropic/claude-opus-5-5`), where each prefix
    is on a bundled list of provider and vendor names taken from models.dev
-   and LiteLLM, without common words and folder names such as `public`,
-   `notes` or `src`. Hugging Face's `hf.co/<org>/<model>` and Fireworks'
+   and LiteLLM, without folder names such as `public`, `notes` or `src`
+   and without English words (`recursive`, `inference`, `meta`) unless they
+   name a well-known vendor (`anthropic`, `mistral`). Hugging Face's `hf.co/<org>/<model>` and Fireworks'
    `accounts/<account>/models/<model>` shapes also pass.
 
 Anything else is withheld: neither model attribute is sent, the model span
