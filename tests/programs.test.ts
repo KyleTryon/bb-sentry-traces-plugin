@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { commandProgram, commandSubcommand, exitOneIsAnswer, readCommand, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
-import { programOf, simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
+import { simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
 import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "../src/core/trace/subcommands.js";
 
 const DEFAULTS = programTable(null);
@@ -564,12 +564,6 @@ describe("shell code", () => {
     expect(cased.subcommand).toBe("make test");
     expect(cased.chain).toBe("make test");
     expect(read("case $x in\n  push) git push ;;\nesac").program).toEqual({ name: "other", category: "other" });
-  });
-
-  it("names a span with content capture after the program inside shell code", () => {
-    expect(programOf("if [ -f x ]; then git pull; fi")).toBe("git");
-    expect(programOf("for f in *; do eslint $f; done")).toBe("eslint");
-    expect(programOf("if git pull")).toBe("shell");
   });
 
   it("takes a keyword as an argument for an argument", () => {

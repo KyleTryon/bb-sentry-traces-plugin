@@ -10,7 +10,7 @@
  * `builder.ts`.
  */
 import { readCommand, type CommandProgram, type ProgramTable } from "./programs.js";
-import { basename, programOf, unwrapCommand } from "./shell.js";
+import { basename, unwrapCommand } from "./shell.js";
 import { MAX_ARGS, MAX_ERROR, type Span, type SpanKind } from "./types.js";
 import { scrub, scrubLine } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
@@ -53,7 +53,6 @@ function clip(value: string, max = MAX_TEXT): string {
 interface Description {
   kind: SpanKind;
   toolName: string;
-  name: string;
   detail: string;
   background: boolean;
   args: string | null;
@@ -130,7 +129,6 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
   const plain = (kind: SpanKind, toolName: string): Description => ({
     kind,
     toolName,
-    name: toolName,
     detail: "",
     background: false,
     args: null,
@@ -148,7 +146,6 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
       const display = typeof command === "string" ? command : command.join(" ");
       return {
         ...base,
-        name: typeof command === "string" ? programOf(command) : basename(command[0] || "shell"),
         detail: clip(display),
         args: scrub(display.trim(), MAX_ARGS),
       };
@@ -193,7 +190,7 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
     case "delegation": {
       const background = item['background'] === true;
       const agent = delegationKind(item) ?? SUBAGENT;
-      const base = { ...plain("subagent", HANDOFF_TOOL), name: agent, agent, background };
+      const base = { ...plain("subagent", HANDOFF_TOOL), agent, background };
       return content ? { ...base, detail: clip(text(item['label']) || title) } : base;
     }
     case "backgroundTask": {
@@ -207,7 +204,7 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
       if (isSubagentTool(tool, args)) {
         const background = args['run_in_background'] === true;
         const agent = agentKindIn(args) ?? SUBAGENT;
-        const base = { ...plain("subagent", tool), name: agent, agent, background };
+        const base = { ...plain("subagent", tool), agent, background };
         if (!content) return base;
         return {
           ...base,
@@ -237,13 +234,12 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
 export function describeInteraction(
   payload: Json,
   content: boolean,
-): Pick<Span, "toolName" | "name" | "detail"> {
+): Pick<Span, "toolName" | "detail"> {
   const kind = text(payload['kind']);
   if (kind === "user_question") {
     const [first] = Array.isArray(payload['questions']) ? payload['questions'].map(record) : [];
     return {
       toolName: "Question",
-      name: "Question",
       detail: content ? clip(text(first?.['prompt']) || text(first?.['shortLabel'])) : "",
     };
   }
@@ -251,7 +247,6 @@ export function describeInteraction(
     kind.includes("permission") || kind.includes("approval") ? "Approval" : "Waiting for user";
   return {
     toolName,
-    name: content ? clip(text(payload['title'])) || toolName : toolName,
     detail: content ? clip(kind.replace(/_/g, " ")) : "",
   };
 }

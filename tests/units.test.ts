@@ -16,7 +16,7 @@ import { readRateLimit } from "../src/core/rate-limit.js";
 import { isEmptyUsage, parseRawUsage, readTotal, toSentryUsage, usageDelta } from "../src/core/usage.js";
 import { toThreadInfo } from "../src/thread.js";
 import { VERSION } from "../src/version.js";
-import type { Span, Turn } from "../src/core/trace/types.js";
+import { MAX_INPUT, type Span, type Turn } from "../src/core/trace/types.js";
 import { turnSpans } from "../src/export/spans.js";
 import { callAt } from "../src/core/trace/links.js";
 import type { ThreadInfo } from "../src/thread.js";
@@ -943,6 +943,18 @@ describe("sendSpans", () => {
     expect(sent.map((request) => request.spans.length)).toEqual([MAX_SPANS_PER_REQUEST, 5]);
   });
 
+  it("stops a multi-request send when its shared deadline expires", async () => {
+    const controller = new AbortController();
+    const { fetchImpl, sent } = fakeFetch(() => {
+      controller.abort();
+      return 200;
+    });
+    const many = Array.from({ length: MAX_SPANS_PER_REQUEST + 1 }, () => itemAt(spans, 0));
+    const result = await sendSpans(target, many, { pluginVersion: "1" }, fetchImpl, controller.signal);
+    expect(result).toMatchObject({ ok: false, retryable: true, spans: MAX_SPANS_PER_REQUEST });
+    expect(sent).toHaveLength(1);
+  });
+
   it("marks a rejected key as not worth retrying, and an outage as retryable", async () => {
     const rejected = await sendSpans(target, spans, { pluginVersion: "1" }, fakeFetch(() => 401).fetchImpl);
     expect(rejected).toMatchObject({ ok: false, status: 401, retryable: false });
@@ -980,6 +992,63 @@ describe("sendSpans", () => {
 });
 
 describe("TraceBuilder", () => {
+  it("scrubs steered prompts and caps their combined input", () => {
+    const history = new History();
+    const secret = "sk-proj-abc123XYZ".repeat(4);
+    history.request("first", "initial input").start("t1", "first");
+    history.request("steer", `OPENAI_API_KEY=${secret}\n${"😀".repeat(MAX_INPUT)}`);
+    history.push("turn/input/accepted", { clientRequestId: "steer" }, "t1");
+    const withContent = new TraceBuilder({ content: true });
+    withContent.apply(history.events);
+    const input = itemAt(withContent.snapshot(), 0).input!;
+    expect(input).toContain("initial input\n\nOPENAI_API_KEY=[redacted]");
+    expect(input).not.toContain(secret);
+    expect(input).toMatch(/more characters cut\]$/);
+    expect(input.length).toBeLessThan(MAX_INPUT + 64);
+    expect(input).not.toMatch(/[\uD800-\uDFFF]/u);
+
+    const withoutContent = new TraceBuilder({ content: false });
+    withoutContent.apply(history.events);
+    expect(itemAt(withoutContent.snapshot(), 0).input).toBeNull();
+    expect(withoutContent.earliestRequestToResume(0)).toBeNull();
+  });
+
+  it("keeps repeated item IDs separate across turns without changing their span IDs", () => {
+    const history = new History();
+    history.start("t1");
+    history.item("t1", { type: "commandExecution", id: "call_0", command: "ls" });
+    history.complete("t1").start("t2");
+    history.item("t2", { type: "commandExecution", id: "call_0", command: "git status" });
+    history.complete("t2");
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    expect(builder.snapshot().map((turn) => turn.spans.map((span) => [span.id, span.program?.name])))
+      .toEqual([[["call_0", "ls"]], [["call_0", "git"]]]);
+  });
+
+  it("closes an item whose completion still says pending", () => {
+    const history = new History();
+    history.start("t1");
+    history.item("t1", { type: "commandExecution", id: "call_0", command: "ls" }, 20, { status: "pending" });
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    expect(itemAt(itemAt(builder.snapshot(), 0).spans, 0)).toMatchObject({
+      end: history.events.at(-1)!.createdAt,
+      status: "completed",
+    });
+  });
+
+  it("treats inherited object keys in item types as tools", () => {
+    const history = new History();
+    history.start("t1").item("t1", { type: "constructor", id: "call_0" }).complete("t1");
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    expect(itemAt(builder.snapshot(), 0)).toMatchObject({
+      activity: [],
+      spans: [{ kind: "tool", id: "call_0" }],
+    });
+  });
+
   it("keeps a subagent turn's context window, model and fallback off the turn that started it", () => {
     const history = new History();
     const snapshot = (usedTokens: number, model: string) => ({
@@ -1055,7 +1124,7 @@ describe("TraceBuilder", () => {
     expect(turn.replies).toEqual([{ at: expect.any(Number) as number, text: SECRETS.reply }]);
     expect(turn.thoughts).toEqual([{ at: expect.any(Number) as number, text: SECRETS.thought }]);
     expect(itemAt(turn.spans, 0)).toMatchObject({
-      name: "deploy-acme-prod.sh",
+      toolName: "shell",
       args: SECRETS.command,
       result: SECRETS.output,
     });
@@ -1108,7 +1177,6 @@ describe("TraceBuilder", () => {
       kind: "subagent",
       toolName: "Agent",
       agent: "Explore",
-      name: "Explore",
       detail: "",
     });
     expect(agent.callEnd).toBeGreaterThan(agent.start);
@@ -1149,8 +1217,8 @@ describe("TraceBuilder", () => {
     builder.apply(history.events);
     expect(itemAt(builder.snapshot(history.now), 0).index).toBe(5);
     const queued = history.events.at(-1)!;
-    expect(builder.earliestUnmatchedRequest(0)).toBe(queued.seq);
-    expect(builder.earliestUnmatchedRequest(queued.createdAt + 1)).toBeNull();
+    expect(builder.earliestRequestToResume(0)).toBe(queued.seq);
+    expect(builder.earliestRequestToResume(queued.createdAt + 1)).toBeNull();
   });
 
   it("does not let detached subagent turns become active, absorb thread events, or skew startup", () => {
@@ -1159,7 +1227,7 @@ describe("TraceBuilder", () => {
     const builder = new TraceBuilder({ content: false });
     builder.apply(history.events);
     expect(builder.runningTurn).toBeNull();
-    expect(builder.isRunning("sub-1")).toBe(true);
+    expect(builder.isRunning("sub-1")).toBe(false);
 
     history.push("provider/error", { message: "overloaded_error" });
     history.push("thread/contextWindowUsage/updated", {
@@ -1189,27 +1257,21 @@ describe("TraceBuilder", () => {
     expect(builder.runningTurn).toBeNull();
 
     const turns = builder.snapshot(history.now);
-    expect(turns.map((turn) => [turn.id, turn.index])).toEqual([
-      ["sub-1", 1],
-      ["sub-2", 2],
-      ["turn-1", 3],
-    ]);
-    const [sub1, sub2, turn1] = turns;
-    expect(sub1).toMatchObject({
-      spans: [],
+    expect(turns.map((turn) => [turn.id, turn.index])).toEqual([["turn-1", 1]]);
+    const turn1 = itemAt(turns, 0);
+    expect(turn1).toMatchObject({
       context: null,
       rateLimit: null,
       fallback: null,
     });
-    expect(sub2?.spans).toHaveLength(1);
-    expect(itemAt(sub2!.spans, 0).parentId).toBeNull();
-    expect(itemAt(turn1!.spans, 0)).toMatchObject({
+    expect(turn1.spans).toHaveLength(1);
+    expect(itemAt(turn1.spans, 0)).toMatchObject({
       id: "startup:turn-1",
       kind: "startup",
       start: requestedAt,
       end: startedAt,
     });
-    expect(turn1?.start).toBe(requestedAt);
+    expect(turn1.start).toBe(requestedAt);
   });
 
   it("ignores a detached subagent's completion when bounding a queued turn's startup after an earlier turn", () => {
@@ -1231,7 +1293,7 @@ describe("TraceBuilder", () => {
     const builder = new TraceBuilder({ content: false });
     builder.apply(history.events);
     const turns = builder.snapshot(history.now);
-    const turn1 = itemAt(turns, 2);
+    const turn1 = itemAt(turns, 1);
     expect(turn1.id).toBe("turn-1");
     expect(itemAt(turn1.spans, 0)).toMatchObject({
       id: "startup:turn-1",
@@ -1416,7 +1478,6 @@ describe("turn dimensions and rollups", () => {
     parentId: null,
     kind,
     toolName: kind === "subagent" ? "Agent" : kind,
-    name: kind,
     detail: "",
     start: T + from,
     end: T + to,
@@ -1613,7 +1674,6 @@ describe("callAt", () => {
     parentId: null,
     kind: "command",
     toolName: "shell",
-    name: "shell",
     detail: "",
     start: T + from,
     end: to === null ? null : T + to,

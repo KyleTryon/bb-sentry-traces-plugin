@@ -128,9 +128,9 @@ export function resumePoint(
     if (turn.end !== null && sentTurn !== null && turn.index <= sentTurn && !waiting.has(turn.index)) {
       continue;
     }
-    candidates.push(Math.min(turn.firstSeq, turn.requestSeq ?? turn.firstSeq) - 1);
+    candidates.push(Math.min(turn.firstSeq, folded.builder.inputStart(turn.id) ?? turn.firstSeq) - 1);
   }
-  const unanswered = folded.builder.earliestUnmatchedRequest(ctx.now() - REQUEST_WINDOW_MS);
+  const unanswered = folded.builder.earliestRequestToResume(ctx.now() - REQUEST_WINDOW_MS);
   if (unanswered !== null) candidates.push(unanswered - 1);
   const resumeSeq = Math.max(previous, Math.min(...candidates));
   const before = folded.turns.filter((turn) => turn.firstSeq <= resumeSeq);

@@ -2,9 +2,8 @@
  * The export loop: when a thread goes idle or fails, send the turns that
  * finished since the last export, once each.
  *
- * What was sent lives in plugin storage, so a restart cannot send a turn twice
- * or fork a trace. Nothing is cached between exports: each one folds the
- * thread's events from where the last stopped and then lets the result go.
+ * Each accepted turn is checkpointed in plugin storage. An export folds
+ * history from the last saved cursor and skips turns already sent.
  * Exports of one thread run one at a time, and nothing here throws into bb.
  *
  * Exports of different threads and the periodic sweep run side by side, so
@@ -37,9 +36,12 @@ import { sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./ru
 import { excludes, resourceOf, targetOf } from "./settings.js";
 import {
   emptyStats,
+  flushThreadProgress,
+  forgetThreadProgress,
   fromBeforeGap,
   kv,
   migrate,
+  readThreadState,
   recordFailure,
   recordSuccess,
   threadSendingSince,
@@ -109,7 +111,8 @@ export class Exporter {
   async dispose(): Promise<void> {
     this.ctx.disposed = true;
     const running = [...this.chains.values(), this.ticking, this.noting];
-    await atMost(DISPOSE_WAIT_MS, Promise.allSettled(running));
+    const settled = Promise.allSettled(running).then(() => flushThreadProgress(this.ctx));
+    await atMost(DISPOSE_WAIT_MS, settled);
   }
 
   /**
@@ -177,7 +180,7 @@ export class Exporter {
         const settings = await this.ctx.settings();
         if (!settings.enabled || "reason" in targetOf(settings)) return;
         if (excludes(settings, thread.projectId)) return;
-        const state = await kv(this.ctx).get<ThreadState>(THREAD_KEY + threadId);
+        const state = await readThreadState(this.ctx, THREAD_KEY + threadId);
         if (state && !fromBeforeGap(state, await threadSendingSince(this.ctx, state))) return;
         // Where the read got to still holds: only what was sent is from before.
         await kv(this.ctx).set(THREAD_KEY + threadId, {
@@ -203,6 +206,7 @@ export class Exporter {
   forget(threadId: string): Promise<void> {
     return this.serialize(threadId, async () => {
       try {
+        forgetThreadProgress(this.ctx, THREAD_KEY + threadId);
         await kv(this.ctx).delete(THREAD_KEY + threadId);
         await kv(this.ctx).delete(RETRY_PREFIX + threadId);
         await this.providers.deleteClaim(threadId);

@@ -126,5 +126,9 @@ from what an agent ran up.
   without token usage: the usage waits until no turn of the thread is waiting,
   then goes on the last turn sent, with the number of turns it covers in
   `bb.usage.turns`.
+- **A send and its checkpoint are separate operations.** A thread turn has
+  a 10-second send deadline across all its requests. A retry uses the
+  accepted span IDs that were saved. If bb exits before it can save the
+  checkpoint, the next instance may retry the send with the same IDs.
 - Sentry's direct OTLP endpoint drops span events; this plugin sends none.
 - Spans take a few minutes to show in Sentry after they are sent.

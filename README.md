@@ -105,10 +105,11 @@ replies, the model's thinking, command lines, file paths, tool arguments or
 outputs, error text or thread titles. Without the first prompt, Sentry lists
 each conversation as untitled.
 
-With `captureContent` on, spans also carry the prompt and replies, each
-call's arguments and result, error text and the thread title. All of it is
-scrubbed of common secret shapes first, as a best effort, so only turn it on
-for a Sentry project you would trust with the transcript.
+With `captureContent` on, spans also carry the prompt and any steering
+accepted during the turn, replies, each call's arguments and result, error
+text and the thread title. All of it is scrubbed of common secret shapes
+first, as a best effort, so only turn it on for a Sentry project you would
+trust with the transcript.
 
 [What is sent](docs/privacy.md) has the details.
 

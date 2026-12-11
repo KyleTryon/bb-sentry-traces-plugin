@@ -304,24 +304,6 @@ export function isSetup(words: readonly string[], shell = true): boolean {
   return !program || program.startsWith("-") || SETUP_COMMANDS.has(program) || (shell && writesFile(words));
 }
 
-/**
- * The words of the part of a command line that matters, past `cd x &&`,
- * `VAR=value`, and file setup. Empty for a shell loop or conditional.
- */
-function commandWords(command: string): string[] {
-  for (const words of runCommands(command)) {
-    if (isSetup(words)) continue;
-    return isShellCode(words[0] ?? "") ? [] : words;
-  }
-  return [];
-}
-
-/** The program a command line is about. */
-export function programOf(command: string): string {
-  const [program] = commandWords(command);
-  return (program && basename(program)) || "shell";
-}
-
 /** A POSIX shell asked to run a script: `/bin/bash -lc`, `sh -c`, `zsh -c`. */
 const POSIX_SHELL = /^(?:\S*\/)?(?:ba|z|da|k)?sh(?:\.exe)?$/i;
 const POSIX_SCRIPT_FLAG = /^-l?c$/;

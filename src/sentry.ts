@@ -86,7 +86,7 @@ export interface SendResult {
   spans: number;
 }
 
-const SEND_TIMEOUT_MS = 10_000;
+export const SEND_TIMEOUT_MS = 10_000;
 /** Spans per request, so one long turn cannot build an oversized body. */
 export const MAX_SPANS_PER_REQUEST = 400;
 /** Bytes of spans per request, since captured content can make a few spans large. */
@@ -96,13 +96,14 @@ const PAYLOAD_REJECTED = new Set([400, 413, 422]);
 
 export type Fetch = typeof fetch;
 
-async function post(target: SentryTarget, payload: OtlpTraces, fetchImpl: Fetch) {
+async function post(target: SentryTarget, payload: OtlpTraces, fetchImpl: Fetch, signal: AbortSignal) {
   try {
+    signal.throwIfAborted();
     const response = await fetchImpl(target.endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", "x-sentry-auth": target.authHeader },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      signal,
       // A redirect is not followed: it could carry the auth header and the
       // traces to another host. Sentry's ingest endpoint does not redirect.
       redirect: "manual",
@@ -160,16 +161,18 @@ export function batches(spans: OtlpSpan[]): OtlpSpan[][] {
   return out;
 }
 
-/** Sends spans in batches, stopping at the first batch Sentry does not accept. */
+/** Sends batches until one fails. A supplied deadline covers the whole send. */
 export async function sendSpans(
   target: SentryTarget,
   spans: OtlpSpan[],
   resource: ResourceInfo,
   fetchImpl: Fetch = fetch,
+  deadline?: AbortSignal,
 ): Promise<SendResult> {
   let sent = 0;
   for (const batch of batches(spans)) {
-    const result = await post(target, envelope(batch, resource), fetchImpl);
+    const signal = deadline ?? AbortSignal.timeout(SEND_TIMEOUT_MS);
+    const result = await post(target, envelope(batch, resource), fetchImpl, signal);
     if (!result.ok) return { ...result, spans: sent };
     sent += batch.length;
   }
