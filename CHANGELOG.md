@@ -4,7 +4,7 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
-## Unreleased
+## 0.5.0
 
 - Fixed retries of provider traces and workflow runs resending spans from
   batches Sentry already accepted.
