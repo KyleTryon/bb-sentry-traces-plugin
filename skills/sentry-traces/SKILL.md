@@ -34,10 +34,10 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `dsn` | none | Sentry DSN. Secret. A DSN that cannot send is refused. |
+| `dsn` | none | Sentry DSN. Secret. Its decoded public key can contain only ASCII letters and digits. A DSN that cannot send is refused. |
 | `enabled` | `false` | Send traces. |
 | `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles, branch names and free-text agent labels. |
-| `environment` | none | Sentry environment identifier of up to 64 letters, digits, underscores, dots and hyphens. Sentry reserves `None`. |
+| `environment` | none | Sentry environment identifier of up to 64 ASCII letters, digits, underscores, dots or hyphens, starting with a letter, digit or `_`. Sentry reserves `None`, and the plugin refuses known secret shapes. |
 | `excludedProjects` | none | bb project ids (from `bb project list`) whose turns are never sent. Related threads may be read with content capture off to place other turns. |
 | `organization` | none | Sentry organization slug (`acme`), hostname (`acme.sentry.io`), or the URL of one of its pages. Used by `link`, `status` and **View in Sentry**. The setting stays local. |
 | `commandPrograms` | none | More program names to report on command spans. |

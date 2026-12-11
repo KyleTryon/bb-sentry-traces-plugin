@@ -722,6 +722,36 @@ describe("scrubSecrets", () => {
 });
 
 describe("truncation", () => {
+  it("scrubs only near the retained ends of large output", () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const middle = "ordinary command output\n".repeat(500_000);
+    const value = `start ${token}\n${middle}\n${token} end`;
+    const start = performance.now();
+    const first = scrub(value, 4_000);
+    const last = scrubTail(value, 4_000);
+    const label = scrubLine(value, 160);
+    expect(performance.now() - start).toBeLessThan(300);
+    expect(first.startsWith("start [redacted]\n")).toBe(true);
+    expect(first).toMatch(/more characters cut\]$/);
+    expect(last).toMatch(/^\[… \d+ earlier characters cut\]/);
+    expect(last.endsWith("[redacted] end")).toBe(true);
+    expect(label).toMatch(/^start \[redacted\] .*…$/);
+  });
+
+  it("redacts secrets whose labels or key markers are outside the scrub window", () => {
+    const body = "MIIEow".repeat(8_000);
+    const pem = `${BEGIN}\n${body}\n-----END PRIVATE KEY-----`;
+    expect(scrub(pem, 100)).toBe("[redacted]");
+    expect(scrubTail(pem, 100)).toBe("[redacted]");
+    expect(scrubTail(`password="${"secret ".repeat(8_000)}"`, 100)).not.toContain("secret");
+    expect(scrubTail(`ghp_${"a".repeat(50_000)}`, 100)).toBe("[redacted]");
+  });
+
+  it("does not bring a partial multiline password into a label when whitespace collapses", () => {
+    const value = `${" ".repeat(32_800)}PASSWORD="begin\nhidden\nend"${" filler".repeat(1_000)}`;
+    expect(scrubLine(value, 100)).not.toContain("hidden");
+  });
+
   it("never exposes a fragment when earlier redactions shrink a cut window", () => {
     const pem = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64).concat("\n").repeat(252)}-----END PRIVATE KEY-----`;
     const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -749,6 +779,22 @@ describe("truncation", () => {
     expect(rescrub(text, 4_000)).toBe(scrub(text, 4_000));
     expect(rescrub(text, 4_000, "end")).toBe(scrubTail(text, 4_000));
     expect(rescrub("short", 4_000)).toBe("short");
+  });
+});
+
+describe("credential shapes in tool content", () => {
+  it.each([
+    [["--token", "abc123secret"], '["--token","[redacted]"]'],
+    [["curl", "-u", "bob:pw"], '["curl","-u","[redacted]"]'],
+    [{ key: "X-Api-Key", value: "abc123secret" }, '{"key":"X-Api-Key","value":"[redacted]"}'],
+    [{ key: "Content-Type", value: "application/json" }, '{"key":"Content-Type","value":"application/json"}'],
+  ])("scrubs structured credentials in %j", (value, expected) => {
+    expect(scrubValue(value, 4_000)).toBe(expected);
+  });
+
+  it("scrubs an unquoted credential field in an inline object literal", () => {
+    expect(scrubSecrets('config = { password: "a password", retries: 3 }'))
+      .toBe('config = { password: "[redacted]", retries: 3 }');
   });
 });
 

@@ -55,10 +55,10 @@ unencrypted.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `dsn` | none | The Sentry project to send to. A DSN that cannot send is refused when it is saved. Until one is set the plugin reports needs-configuration; a new DSN takes effect at once, and `bb plugin reload sentry-traces` clears the notice. |
+| `dsn` | none | The Sentry project to send to. Its decoded public key can contain only ASCII letters and digits. A DSN that cannot send is refused when it is saved. Until one is set the plugin reports needs-configuration; a new DSN takes effect at once, and `bb plugin reload sentry-traces` clears the notice. |
 | `enabled` | `false` | Send traces. |
 | `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles, branch names and free-text agent labels. See [What is sent](#what-is-sent). |
-| `environment` | none | A name for Sentry's environment filter, such as `laptop`: up to 64 letters, digits, underscores, dots and hyphens. Sentry reserves `None`. |
+| `environment` | none | A name for Sentry's environment filter, such as `laptop`. Use up to 64 ASCII letters, digits, underscores, dots or hyphens, starting with a letter, digit or `_`. Sentry reserves `None`, and the plugin refuses known secret shapes. |
 | `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose turns are never sent. Related threads may be read with content capture off to place other turns. |
 | `organization` | none | Your Sentry organization's slug (`acme`), hostname (`acme.sentry.io`), or the address of one of its pages. A self-hosted Sentry needs its `/organizations/<slug>/` address. Used for the **View in Sentry** thread menu action, `link`, and `status`. It is never sent. |
 | `commandPrograms` | none | More program names to report on command spans, such as `deploy-tool, ship:deploy`. `:category` sets a category; otherwise it is `custom`. See [Command programs](docs/attributes.md#command-programs). |

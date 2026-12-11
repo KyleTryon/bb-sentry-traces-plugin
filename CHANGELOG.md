@@ -24,13 +24,8 @@ All notable changes to this plugin are listed here. Versions follow
   subcommands, including when added through `commandPrograms`.
 - Changed: delegation display text supplies only built-in agent kinds.
   Sentry filters for custom agent names inferred from display text now
-  need to include `subagent`. Custom names from structured kind fields
+  need to include `subagent`. Valid custom names from structured kind fields
   still appear as recorded.
-- Reserved the plugin's span attribute keys against provider input. Providers
-  using formerly accepted reserved keys will see those attributes dropped.
-- Limited provider attribute strings to identifiers with content capture off.
-  Attribute text with capture on and provider agent labels are scrubbed before
-  cutting.
 - Prevented provider span content from overriding attributes or setting model
   call keys.
 - Kept a receipt for finished provider traces so later turns cannot resend
@@ -50,8 +45,9 @@ All notable changes to this plugin are listed here. Versions follow
 - Keep subagent turns out of the thread's turn count when an export resumes
   past their handoff. Later turns keep their indexes.
 - Keep accepted prompts with their turn, including early accepts and steering.
-  The first prompt sets the cause and requested model. With content capture
-  on, steering is appended to the turn's scrubbed input.
+  The first prompt sets the cause and requested model and determines trace
+  ancestry and message links, even when bb accepted it before the turn started.
+  With content capture on, steering is appended to the turn's scrubbed input.
 - Keep calls with reused item IDs on their own turns.
 - Preserve a failed subagent handoff and ignore late progress after the
   background agent finishes.
@@ -80,19 +76,47 @@ All notable changes to this plugin are listed here. Versions follow
   reads for threads with many children.
 - Fixed: spawn links target the child's first top-level turn even when
   its recent history only contains later turns.
-- Fixed: trace ancestry and message links use the first accepted prompt
-  even when bb accepted it before the turn started.
 - Fixed secret fragments appearing in cut text after redactions shortened it.
 - Scrubbed structured keys and redacted entire credential fields and
   credential name/value records.
 - Redacted credential pairs in escaped JSON and incomplete logs.
 - Expanded redaction to more API tokens, code assignments, flags and headers.
 - Redacted URL userinfo with raw slashes and at signs in database passwords.
-- Tightened what can be sent as a span name, error code, model, reasoning
-  level, workflow id or environment. **Breaking change:** external span
-  names containing spaces or slashes now use their operation and invalid
-  environment names are dropped. Update any filters that use these labels.
-- Validated DSN keys before sending and kept them out of send-failure messages.
+- **Breaking change:** update filters and settings that depend on these labels.
+  - Provider span names must be identifiers. Names with spaces or slashes
+    use their operation. Span names, operations, pipelines, trace keys and
+    workflow IDs no longer qualify as identifiers when they contain `@`,
+    have a namespace starting with a digit (such as `host:8080`), or begin
+    with `.` or `-`. Affected labels use a fallback or are omitted.
+  - Unrecognized error codes such as `timeout`, `AbortError` and `http_500`
+    become `error` on provider spans. Unrecognized turn error messages
+    and model fallback reasons are omitted with content capture off.
+  - Three-part model IDs require a recognized namespace, such as
+    `groq/openai/`, `vercel/anthropic/` or `lmstudio/qwen/`. Hugging Face,
+    OpenRouter and Fireworks IDs are supported. Unrecognized three- or
+    four-part IDs, invalid tag or revision syntax, arbitrary bracket suffixes,
+    known path roots and file extensions, IP addresses, and known secret
+    shapes are dropped. A `[1m]`-style context suffix is stripped on export.
+  - Reasoning levels must be plain IDs, so values such as `max:16k` are
+    dropped. Invalid saved environments such as `prod@eu` are omitted from
+    export even though `status` still shows the saved value.
+  - Provider attribute strings must be identifiers with content capture off,
+    except for model and reasoning fields, which have their own validators.
+    All `bb.*` keys, `error.type`, `process.exit.code` and the newly
+    reserved `gen_ai.*` keys are dropped from both provider maps. See
+    [provider attribute rules](docs/trace-provider-contract.md#attributes).
+    Attribute text with capture on and provider agent labels are scrubbed
+    before cutting.
+  - The decoded DSN public key must contain only ASCII letters and digits.
+    DSN keys are scrubbed from send-failure messages.
+- Counted HTTP 2xx responses with bodies over 64 KiB as rejected batches.
+- Fixed: long numeric command names fall back to `other` without stalling bb.
+- Sped up scrubbing of large plain-text output by examining the kept end plus
+  surrounding context before cutting.
+- Redacted credential arguments in arrays, credential `key`/value records,
+  and unquoted credential fields in inline object literals.
+- Changed: subagent kinds that resemble hostnames, IP addresses, filenames
+  or hex IDs now use `subagent`. Update filters that used those labels.
 - Honored `Retry-After`, retried HTTP 408 and 425, counted OTLP partial
   success and kept HTTP error messages valid Unicode.
 - Fixed usage overcounts when cache splits appear or breakdown counters

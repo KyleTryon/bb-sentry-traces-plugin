@@ -13,7 +13,9 @@ With `captureContent` off (the default), a span carries only:
   after a colon starts with a letter or underscore. Free-text names use
   `tool` or `subagent`.
 - for a delegation without a structured kind, only a built-in kind from
-  its display text or the fixed name `subagent`.
+  its display text or the fixed name `subagent`. Structured kinds also use
+  `subagent` when they contain dots, are `localhost`, or look like an IP
+  address, a hex ID or a UUID.
 - agent names and ids from a trace provider's thread claim, when they read
   as identifiers and do not look like secrets. Without a usable name or id,
   the turn uses its bb provider name or `bb-agent`.
@@ -30,10 +32,10 @@ With `captureContent` off (the default), a span carries only:
 - error messages only when they are a short machine code, such as
   `overloaded_error`, a known system code such as `ENOENT`, or a fixed
   provider reason. Free-text error messages are content.
-- the model and reasoning level when they read as model names and
-  identifiers, token counts or cost, and the thread, turn and project ids.
-  Model names can include a version such as `claude-opus-4@20250514`
-  or a Fireworks resource name such as `accounts/acme/models/coder`.
+- the [model ID](trace-provider-contract.md#attributes), reasoning level,
+  token counts or cost, and the thread, turn and project IDs. A reasoning
+  level must be a plain ID of up to 80 ASCII letters, digits, underscores
+  or hyphens, starting with a letter or digit.
 - provider span names when they are single identifiers. Other names use
   the span's operation or a fixed fallback.
 - the parent thread's id, and where the turn sits among the threads that
@@ -94,11 +96,15 @@ With capture off, `content` fields are dropped at ingestion and on export.
 
 ## Secret scrubbing
 
-Text is scrubbed in full before it is cut. In structured content, keys
-and values are scrubbed before the value is serialized and cut. A
-credential-named field's entire value is redacted, including arrays and
-objects. In records such as `{"name":"DB_PASSWORD","value":"…"}`, the
-credential name also protects the associated value.
+Text is scrubbed before the final cut. For long plain text, the scrubber
+looks at the end it will keep plus extra context. It scans the whole text
+when a secret could extend across that window or redactions bring the
+window's edge too close to the retained text. In structured content, keys
+and values are scrubbed before serialization and cutting. A credential-named
+field's entire value is redacted, including arrays and objects. In records
+such as `{"name":"DB_PASSWORD","value":"…"}` and
+`{"key":"X-Api-Key","value":"…"}`, the credential name also protects the
+associated value.
 
 The scrubber covers, among others:
 
@@ -113,8 +119,11 @@ The scrubber covers, among others:
   `PRIVATE-TOKEN` and `X-API-Key`.
 - Credential values passed in command flags such as `--token`, `curl -u`,
   `sshpass -p`, `docker login -p`, `mysql -p` and `redis-cli -a`.
+  Long credential flags and `curl -u` or `curl --user` also protect the
+  next argument in an argument array.
 - Credential-named dotenv and YAML fields, quoted JSON fields (including
-  escaped JSON in logs), and common code assignments such as
+  escaped JSON in logs), inline object literals such as `{ password: "…" }`,
+  and common code assignments such as
   `os.environ['API_KEY'] = '…'`.
 
 Where it cannot tell whether text is a secret, it redacts: a command that only

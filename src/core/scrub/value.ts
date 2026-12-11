@@ -3,21 +3,34 @@
  * message content that may be JSON. Strings are scrubbed one by one, so a
  * credential-named field is redacted even when its value is not a known shape.
  */
-import { record } from "../text.js";
+import { record, text } from "../text.js";
 import { recap, rescrub, scrub } from "./cut.js";
-import { CREDENTIAL_KEY, REDACTED, scrubSecrets } from "./secrets.js";
+import { CREDENTIAL_KEY, REDACTED, credentialArg, scrubSecrets } from "./secrets.js";
 
 const MAX_DEPTH = 64;
+
+/** Redacts whole credential arguments before a command is joined or serialized. */
+export function redactArgs<T>(args: readonly T[]): Array<T | string> {
+  const command = text(args[0]);
+  let credential = false;
+  return args.map((arg) => {
+    if (credential) {
+      credential = false;
+      return REDACTED;
+    }
+    credential = credentialArg(text(arg), command);
+    return arg;
+  });
+}
 
 /** Scrubs keys as text and replaces the entire value of a credential field. */
 function scrubStrings(value: unknown, depth = 0): unknown {
   if (typeof value === "string") return scrubSecrets(value);
   if (value === null || typeof value !== "object") return value;
   if (depth >= MAX_DEPTH) return REDACTED;
-  if (Array.isArray(value)) return value.map((item) => scrubStrings(item, depth + 1));
+  if (Array.isArray(value)) return redactArgs(value).map((item) => scrubStrings(item, depth + 1));
   const fields = record(value);
-  const name = fields["name"];
-  const credentialEntry = typeof name === "string" && CREDENTIAL_KEY.test(name.trim());
+  const credentialEntry = ["name", "key"].some((key) => CREDENTIAL_KEY.test(text(fields[key]).trim()));
   return Object.fromEntries(
     Object.entries(fields).map(([key, item]) => [
       scrubSecrets(key),

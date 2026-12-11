@@ -10,6 +10,22 @@
 export const REDACTED = "[redacted]";
 
 /**
+ * These formats can cross a line boundary with more context than fits in a
+ * scrub window. In a single line, punctuation can mark the start of a token
+ * or a labeled value, and a JWT may start with a long segment before its dot.
+ */
+const LONG_MULTILINE_SECRET = /PRIVATE KEY|\b(?:Basic|Bearer)\s|\bAuthorization\s{0,8}:/i;
+const SECRET_LINE_START = /[_.:/@=+"'-]|eyJ/;
+
+/** Whether trimming at this point could obscure a secret reaching the kept text. */
+export function needsFullScrub(value: string, edge: number): boolean {
+  if (LONG_MULTILINE_SECRET.test(value)) return true;
+  if (value[edge - 1] === "\n" || value[edge] === "\n") return false;
+  const lineStart = value.lastIndexOf("\n", edge - 1) + 1;
+  return SECRET_LINE_START.test(value.slice(lineStart, edge));
+}
+
+/**
  * Names ending in `_KEY` that are not credentials: database, cache and map
  * keys and the like. `PRIMARY_KEY=id` is code, `STRIPE_KEY=…` is not.
  */
@@ -148,9 +164,11 @@ function scrubInlineAssignments(text: string): string {
   return done === 0 ? text : out + text.slice(done);
 }
 
-/** Quoted field names, including escaped JSON and code using a string key. */
+/** Credential fields in JSON and code, including bare keys in object literals. */
 const QUOTED_PAIR = new RegExp(
-  String.raw`(?:(\\{0,8}["'])${FIELD_NAME}\1(?:\][ \t]{0,8})?[ \t]{0,8}(?:=>|[:=](?!=))|\bdefine\([ \t]{0,8}(\\{0,8}["'])${FIELD_NAME}\2[ \t]{0,8},)[ \t]{0,8}`,
+  String.raw`(?:(\\{0,8}["'])${FIELD_NAME}\1(?:\][ \t]{0,8})?[ \t]{0,8}(?:=>|[:=](?!=))` +
+    String.raw`|\bdefine\([ \t]{0,8}(\\{0,8}["'])${FIELD_NAME}\2[ \t]{0,8},` +
+    String.raw`|[{,][ \t]{0,8}${FIELD_NAME}[ \t]{0,8}:(?=[ \t]{0,8}\\{0,8}["']))[ \t]{0,8}`,
   "gi",
 );
 const VALUE_QUOTE = /\\{0,8}["']/y;
@@ -405,8 +423,18 @@ const CURL_USER = /(\bcurl\b[^\n|;&]{0,256}?\s(?:-u|--user)(?:\s{1,8}|=)?["']?)[
 const MYSQL_PASSWORD = /(\bmysql(?:dump|admin|sh|import)?\b[^\n|;&]{0,256}?\s-p)(["']?)[^\s"']{1,4096}/g;
 
 /** Short password flags only match on commands that use them for credentials. */
-const PASSWORD_FLAG =
-  /(?:(?<![\w-])--(?:password|token|auth-token|api-key|secret)|\b(?:sshpass|docker[ \t]{1,16}login)\b[^\r\n;|&]{0,256}?[ \t]-p|\bredis-cli\b[^\r\n;|&]{0,256}?[ \t]-a)[ \t]{1,32}/gi;
+const LONG_PASSWORD_FLAG = "--(?:password|token|auth-token|api-key|secret)";
+const PASSWORD_FLAG = new RegExp(
+  String.raw`(?:(?<![\w-])${LONG_PASSWORD_FLAG}|\b(?:sshpass|docker[ \t]{1,16}login)\b[^\r\n;|&]{0,256}?[ \t]-p|\bredis-cli\b[^\r\n;|&]{0,256}?[ \t]-a)[ \t]{1,32}`,
+  "gi",
+);
+const PASSWORD_ARG = new RegExp(`^${LONG_PASSWORD_FLAG}$`, "i");
+
+/** Whether an argument flag takes a credential in the next argument. */
+export function credentialArg(flag: string, command: string): boolean {
+  return PASSWORD_ARG.test(flag) ||
+    ((flag === "-u" || flag === "--user") && /(?:^|[\\/])curl(?:\.exe)?$/i.test(command));
+}
 
 /**
  * An AWS secret access key next to its name, as `aws configure` or a
