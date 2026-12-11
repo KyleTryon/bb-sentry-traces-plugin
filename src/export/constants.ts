@@ -47,7 +47,7 @@ export const MAX_CATCH_UP_READS = 4;
  * this many reads; past that it says its newest turns may be missing.
  */
 export const MAX_PREVIEW_READS = 25;
-/** Ids kept for a turn cut short; past this, a few of its spans may be sent twice. */
+/** IDs kept for a partial send. Past this, the unsent spans are dropped and counted. */
 export const MAX_PARTIAL_IDS = 4_000;
 /** After a long gap, only the newest turns are sent. */
 export const MAX_TURNS_PER_EXPORT = 25;

@@ -1096,6 +1096,22 @@ describe("sendSpans", () => {
 });
 
 describe("TraceBuilder", () => {
+  it("keeps a queued thread-scoped accept across an unseen subagent completion", () => {
+    const history = new History();
+    history.request("req", "prompt", "gpt-5");
+    const request = itemAt(history.events, 0);
+    history.push("turn/input/accepted", { clientRequestId: "req" });
+    history.complete("subagent").start("t1").complete("t1");
+
+    const builder = new TraceBuilder({ content: false });
+    builder.apply(history.events);
+    expect(itemAt(builder.snapshot(), 0)).toMatchObject({
+      requestSeq: request.seq,
+      requestedAt: request.createdAt,
+      model: "gpt-5",
+    });
+  });
+
   it("scrubs steered prompts and caps their combined input", () => {
     const history = new History();
     const secret = "sk-proj-abc123XYZ".repeat(4);

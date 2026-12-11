@@ -403,15 +403,19 @@ async function sendTurns(
     // Every span of the turn shares its trace id. A partial success gives a count only.
     const first = spans[0];
     if (result.spans > 0 && first) traceIds.add(first.traceId);
-    if (result.ok || result.payloadRejected) {
+    const checkpointFull = !result.ok && !result.payloadRejected && (already?.size ?? 0) + result.spans > MAX_PARTIAL_IDS;
+    if (result.ok || result.payloadRejected || checkpointFull) {
       if (result.ok) {
         turnsSent++;
         if (usage.has(turn.id)) usageSent = true;
       } else {
-        // Sentry would refuse these spans again, so give up the rest of this turn.
-        ctx.bb.log.warn(`Sentry refused turn ${turn.index} of ${thread.id}, which is skipped: ${result.message}`);
-        await recordFailure(ctx, result.message).catch(() => undefined);
-        refused = result;
+        // Give up the rest of this turn if it cannot be retried safely.
+        const dropped = spans.length - result.spans;
+        const reason = checkpointFull ? "The span checkpoint is full. " : "";
+        const message = `${reason}${dropped} spans dropped. ${result.message}`;
+        ctx.bb.log.warn(`Could not finish sending turn ${turn.index} of ${thread.id}: ${message}`);
+        await recordFailure(ctx, message, dropped).catch(() => undefined);
+        refused = { ...result, message };
       }
       done.add(turn.index);
       lastDone = Math.max(lastDone, turn.index);
@@ -431,7 +435,7 @@ async function sendTurns(
     const accepted = spans.slice(0, result.spans);
     cut = {
       turnId: turn.id,
-      spanIds: [...(already ?? []), ...accepted.map((span) => span.spanId)].slice(0, MAX_PARTIAL_IDS),
+      spanIds: [...(already ?? []), ...accepted.map((span) => span.spanId)],
     };
     break;
   }

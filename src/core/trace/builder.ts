@@ -369,11 +369,8 @@ export class TraceBuilder {
         this.pendingInput.delete(turnId);
         const turn = this.turns.get(turnId);
         this.lastTurnEnd = Math.max(this.lastTurnEnd ?? event.createdAt, event.createdAt);
-        if (!turn) {
-          // A thread-scoped accept in the tail of a turn that started before this read.
-          if (this.activeTurn === null) this.pendingInput.delete(null);
-          return;
-        }
+        // An unseen turn can be a subagent that started before this read.
+        if (!turn) return;
         this.touch(turn, event.seq, event.createdAt);
         turn.end = event.createdAt;
         turn.status = completedStatus(data);

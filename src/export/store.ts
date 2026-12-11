@@ -126,6 +126,7 @@ export function emptyStats(): Stats {
   return {
     turnsSent: 0,
     spansSent: 0,
+    spansDropped: 0,
     tracesSent: 0,
     workflowsSent: 0,
     failures: 0,
@@ -148,9 +149,10 @@ export async function recordSuccess(
   });
 }
 
-export async function recordFailure(ctx: ExportContext, message: string): Promise<void> {
+export async function recordFailure(ctx: ExportContext, message: string, dropped = 0): Promise<void> {
   await mutate<Stats>(ctx, STATS_KEY, emptyStats, (stats) => {
     stats.failures = (stats.failures ?? 0) + 1;
+    stats.spansDropped = (stats.spansDropped ?? 0) + dropped;
     stats.lastFailureAt = ctx.now();
     stats.lastError = message.slice(0, 300);
   });

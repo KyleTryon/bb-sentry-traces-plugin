@@ -25,7 +25,7 @@ export interface ExportSettings {
 
 /** What is remembered about a thread between exports. */
 export interface ThreadState {
-  /** The index of the last turn sent, or null when none has been. */
+  /** The latest turn reached by export, or null when none has been. */
   sentTurn: number | null;
   /** Events at or below this sequence never need reading again. */
   resumeSeq: number;
@@ -64,6 +64,7 @@ export interface ThreadState {
 export interface Stats {
   turnsSent: number;
   spansSent: number;
+  spansDropped: number;
   /** Provider traces whose own spans were sent. */
   tracesSent: number;
   workflowsSent: number;
@@ -87,21 +88,28 @@ export interface TraceRef {
   traceAttributes: Record<string, AttributeValue>;
 }
 
-/** A provider trace whose own spans still have to be sent when it ends. */
 /** Failed sends of a trace or workflow run: how many, and when to try again. */
 interface RunFailures {
   attempts: number;
   nextAt: number;
 }
 
-export interface TraceEntry extends TraceRef {
+export interface RunEntry {
   firstSeenAt: number;
   /** Set while sending its spans fails, so the sweep backs off. */
   failures?: RunFailures | null;
-  /** When the rest of its spans were sent, at its end. */
+  /** When all of the run's spans had been sent. */
   sentAt: number | null;
-  /** The keys of the spans already sent before the trace ended, because its provider said they were final. */
+  /** When the exporter stopped with spans still unsent. */
+  abandonedAt?: number;
+}
+
+/** A provider trace whose own spans still have to be sent when it ends. */
+export interface TraceEntry extends TraceRef, RunEntry {
+  /** Span keys already accepted by Sentry. */
   sentKeys?: string[] | null;
+  /** Ending traces checkpoint span keys as fixed-size span IDs. */
+  sentKeysAreIds?: true | null;
   /**
    * The snapshot version last looked at. Nothing about the trace changes
    * until its provider reports again, so the same version is not read twice.
@@ -110,12 +118,10 @@ export interface TraceEntry extends TraceRef {
 }
 
 /** A workflow run whose own spans still have to be sent when it ends. */
-export interface WorkflowEntry {
+export interface WorkflowEntry extends RunEntry {
   originThreadId: string;
-  firstSeenAt: number;
-  /** Set while sending its spans fails, so the sweep backs off. */
-  failures?: RunFailures | null;
-  sentAt: number | null;
+  /** Span IDs accepted before a later batch failed. */
+  sentSpanIds?: string[] | null;
   /**
    * The provider trace the workflow belongs to, when it belongs to one, and
    * the span it hangs under when no span of that trace names it.
