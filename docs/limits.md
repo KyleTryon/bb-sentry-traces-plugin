@@ -141,16 +141,27 @@ from what an agent ran up.
   than 4,000 IDs in its checkpoint, the exporter abandons the remaining
   spans from that turn, provider trace, or workflow run. Status counts
   those spans as dropped, and the exporter records the reason in the log.
+  After a retryable response, later turns wait for backoff even when the
+  current turn's remaining spans were dropped.
 - **Provider traces and workflow runs have a retry limit.** After eight
   failed attempts on an open provider trace, it keeps the accepted keys
   and waits for a new snapshot or the open trace's expiry. An ended or
   expired provider trace or an ended workflow run that reaches the limit
   drops its remaining spans. Status counts them as dropped and does not
-  count the run as sent. A payload Sentry rejects also leaves the
-  remaining spans counted as dropped.
+  count the run as sent. When a payload is rejected, including on OTLP
+  partial success, status counts the unaccepted spans due in that send as
+  dropped. An ended or expired trace or workflow run is retired. An open
+  trace skips the attempted keys and can still send later spans and its
+  root.
 - **Provider trace receipts stay in local storage.** The plugin keeps one
   small receipt per retired trace so that a late turn or report cannot resend
   its spans. The receipts have no expiry or count limit.
+- **Two-part model IDs are checked by shape.** Any valid
+  `<namespace>/<model>` can be exported, including with content capture off.
+  Path, file extension, drive letter, IP address and known secret checks
+  still apply. A path-like string such as `draft/review` passes because it
+  also has the shape of a model ID. Trace providers should put only model
+  identifiers in model fields.
 - **Custom error codes are checked by shape.** With content capture off,
   lowercase text separated by hyphens or underscores can pass as a code
   even when it reads as a phrase. Trace providers should send a fixed code

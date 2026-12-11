@@ -16,8 +16,12 @@ contract other plugins use to report traces to it.
   fixed fallback. Every new attribute needs a test in `tests/privacy.test.ts`
   that shows what it sends with content off, and a row in
   `docs/attributes.md`.
-- **Content is scrubbed, then cut.** Use the helpers in `src/core/scrub/`; never
-  cut text before scrubbing it, and never split a surrogate pair.
+- **Content is scrubbed before the final cut.** Use the helpers in
+  `src/core/scrub/`. Keep a guard around the retained text when scrubbing a
+  bounded window. Check for secrets crossing its edge and make sure
+  redaction or whitespace collapse cannot bring that edge into view. Use
+  the wider bounded window or withhold text when the guard cannot establish
+  a safe cut. Never split a surrogate pair.
 - **No third-party integrations.** bb's bundled Workflows is this plugin's
   only outbound plugin integration. `tests/architecture.test.ts` checks that
   `callRpc` is used only by the Workflows client and targets Workflows. Other

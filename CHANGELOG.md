@@ -4,12 +4,32 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
+## Unreleased
+
+- Kept open provider traces eligible to send new spans and their root after
+  Sentry rejects a payload. Status counts only the unaccepted spans due
+  in that send as dropped.
+- Accepted three-part model IDs under any gateway slug when the vendor is
+  `openai`, `anthropic`, `google`, `meta-llama`, `qwen`, `moonshotai`,
+  `deepseek-ai`, `xai`, `mistralai` or `cohere`. Hugging Face and
+  OpenRouter namespaces continue to accept any vendor. OpenRouter aliases
+  such as `openrouter/~anthropic/claude-opus-latest` also work, including
+  with tags. Fireworks-style `accounts/<account>/models/<model>` IDs now
+  allow a gateway prefix.
+- Bounded the work to scrub and cut large captured text, including minified
+  JSON and logs with authorization headers. When the end cannot be cut
+  safely, the scrubber tries the start. If neither cut is safe, the span
+  carries a fixed withholding marker.
+- Honored backoff, including a longer `Retry-After`, for later turns when
+  a retryable response fills the current turn's span checkpoint.
+
 ## 0.5.0
 
 - Fixed retries of provider traces and workflow runs resending spans from
   batches Sentry already accepted.
-- Reported spans dropped when a send is rejected, a retry checkpoint
-  fills, or an ended run reaches its retry limit.
+- Reported unaccepted spans due in a rejected send, spans left when a retry
+  checkpoint fills, and spans left when an ended run reaches its retry
+  limit as dropped.
 - Kept a retried turn in the same trace when a background subagent
   completed between prompt acceptance and turn start.
 
@@ -91,9 +111,9 @@ All notable changes to this plugin are listed here. Versions follow
   - Unrecognized error codes such as `timeout`, `AbortError` and `http_500`
     become `error` on provider spans. Unrecognized turn error messages
     and model fallback reasons are omitted with content capture off.
-  - Three-part model IDs require a recognized namespace, such as
-    `groq/openai/`, `vercel/anthropic/` or `lmstudio/qwen/`. Hugging Face,
-    OpenRouter and Fireworks IDs are supported. Unrecognized three- or
+  - Three-part model IDs require one of `hf.co/<vendor>/`,
+    `openrouter/<vendor>/`, `groq/openai/`, `vercel/anthropic/` and
+    `lmstudio/qwen/`. Fireworks account IDs are also supported. Unrecognized three- or
     four-part IDs, invalid tag or revision syntax, arbitrary bracket suffixes,
     known path roots and file extensions, IP addresses, and known secret
     shapes are dropped. A `[1m]`-style context suffix is stripped on export.

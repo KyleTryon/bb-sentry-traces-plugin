@@ -815,6 +815,36 @@ describe("content capture", () => {
     expect(String(attr(tool, "gen_ai.tool.call.result"))).toMatch(/\[… 2000 more characters cut\]$/);
   });
 
+  it.each([
+    {
+      name: "the tail of a large minified reply",
+      reply: JSON.stringify({ output: "ordinary".repeat(310_000), end: "tail-sentinel", password: "synthetic-value" }),
+      expected: "earlier characters cut",
+      retained: "tail-sentinel",
+      secret: "synthetic-value",
+    },
+    {
+      name: "a fixed marker for a large reply that cannot be cut safely",
+      reply: `-----BEGIN PRIVATE KEY-----\n${"MIIEow".repeat(190_000)}\n-----END PRIVATE KEY-----`,
+      expected: "[… content withheld: unsafe to cut]",
+      retained: "[… content withheld: unsafe to cut]",
+      secret: "MIIEow",
+    },
+  ])("sends $name", async ({ reply, expected, retained, secret }) => {
+    const { history, emit, spans } = await setup({ settings: { captureContent: true } });
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { type: "agentMessage", id: "reply", text: reply }, 100);
+    history.complete("turn-1");
+    await emit("thread.idle");
+    const outputs = spans().map((span) => attr(span, "gen_ai.output.messages")).filter(Boolean);
+    expect(outputs.length).toBeGreaterThan(0);
+    for (const output of outputs) {
+      expect(output).toContain(expected);
+      expect(output).toContain(retained);
+      expect(output).not.toContain(secret);
+    }
+  });
+
   it("sends tool arguments scrubbed string by string, with their JSON whole", async () => {
     const { history, emit, spans } = await setup({ settings: { captureContent: true } });
     history.request("req-1").start("turn-1", "req-1");

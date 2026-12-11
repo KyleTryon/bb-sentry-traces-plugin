@@ -9,20 +9,17 @@
  */
 export const REDACTED = "[redacted]";
 
-/**
- * These formats can cross a line boundary with more context than fits in a
- * scrub window. In a single line, punctuation can mark the start of a token
- * or a labeled value, and a JWT may start with a long segment before its dot.
- */
 const LONG_MULTILINE_SECRET = /PRIVATE KEY|\b(?:Basic|Bearer)\s|\bAuthorization\s{0,8}:/i;
 const SECRET_LINE_START = /[_.:/@=+"'-]|eyJ/;
+const EDGE_LOOK = 8_192;
 
-/** Whether trimming at this point could obscure a secret reaching the kept text. */
-export function needsFullScrub(value: string, edge: number): boolean {
-  if (LONG_MULTILINE_SECRET.test(value)) return true;
-  if (value[edge - 1] === "\n" || value[edge] === "\n") return false;
-  const lineStart = value.lastIndexOf("\n", edge - 1) + 1;
-  return SECRET_LINE_START.test(value.slice(lineStart, edge));
+/** Whether the narrow window needs more context at its cut. */
+export function needsWiderScrub(value: string, edge: number, window: string): boolean {
+  const before = value.slice(Math.max(0, edge - EDGE_LOOK), edge);
+  const after = value.slice(edge, edge + EDGE_LOOK);
+  if (LONG_MULTILINE_SECRET.test(before + after) || LONG_MULTILINE_SECRET.test(window)) return true;
+  if (before.endsWith("\n") || after.startsWith("\n")) return false;
+  return SECRET_LINE_START.test(before.slice(before.lastIndexOf("\n") + 1));
 }
 
 /**
@@ -43,6 +40,28 @@ const CREDENTIAL_NAME =
   "|AUTH(?!OR(?!IZ))|SESSION|COOKIE|PRIVATE[_-]?KEY|DSN" +
   "|(?<![A-Za-z0-9])(?:PASS|PWD)(?![A-Za-z0-9])" +
   `|(?<=[A-Za-z0-9])(?<!${PLAIN_KEY_NAME})[_-]KEY(?![A-Za-z0-9]))`;
+// A label before a same-line window can affect the rest of the line.
+const LINE_CREDENTIAL = new RegExp(String.raw`${CREDENTIAL_NAME}|PRIVATE KEY|\b(?:Basic|Bearer|sshpass|docker|redis-cli)\b`, "i");
+const TOKEN_BREAK = /[\s"',;!<>]/;
+const TAIL_CONTEXT_LIMIT = 4_194_304;
+// Include a label that starts just before the window.
+const LABEL_LOOKAHEAD = 512;
+
+/** A single-line tail can keep its end once any token crossing the window has ended. */
+export function safeSingleLineTail(value: string, edge: number, guard: string): boolean {
+  // Beyond this much skipped text, let the caller try keeping the start instead.
+  const labelLimit = edge + LABEL_LOOKAHEAD;
+  if (labelLimit > TAIL_CONTEXT_LIMIT || LINE_CREDENTIAL.test(value.slice(0, labelLimit))) return false;
+  if (TOKEN_BREAK.test(guard)) return true;
+  // Without a delimiter in the guard, rule out a token prefix in the same run.
+  for (let at = edge - 1; at >= 0; at--) {
+    const char = value.charAt(at);
+    if (TOKEN_BREAK.test(char)) return true;
+    if (SECRET_LINE_START.test(char) || value.startsWith("eyJ", at)) return false;
+  }
+  return true;
+}
+
 /**
  * The rest of a name around a credential word. Bounded, so a long run of
  * name characters cannot make a match try every split of it.
@@ -120,13 +139,15 @@ class LineQuotes {
  * - none: the value runs to its closing quote on a later line, or else to the
  *   end of its line.
  */
-function inlineValueEnd(text: string, at: number, line: LineQuotes): number {
+function inlineValueEnd(text: string, at: number, line: LineQuotes, clippedEnd: boolean): number {
   const escaped = text[at] === "\\" && (text[at + 1] === '"' || text[at + 1] === "'");
   const quote = text[escaped ? at + 1 : at];
   if (quote !== '"' && quote !== "'") {
     UNQUOTED_VALUE.lastIndex = at;
     return UNQUOTED_VALUE.test(text) ? UNQUOTED_VALUE.lastIndex : at;
   }
+  // Quote pairing elsewhere on a clipped line is unknown.
+  if (clippedEnd && line.end === text.length) return line.end;
   const open = at + (escaped ? 2 : 1);
   const { first, count } = line.after(open, quote, escaped);
   if (first === undefined) {
@@ -140,7 +161,7 @@ function inlineValueEnd(text: string, at: number, line: LineQuotes): number {
   return text.slice(open, first).search(INLINE_NAME) === -1 ? first + 1 : line.end;
 }
 
-function scrubInlineAssignments(text: string): string {
+function scrubInlineAssignments(text: string, clippedEnd: boolean): string {
   let out = "";
   let done = 0;
   let line = new LineQuotes(text, 0, -1);
@@ -154,7 +175,7 @@ function scrubInlineAssignments(text: string): string {
       const end = text.indexOf("\n", at);
       line = new LineQuotes(text, text.lastIndexOf("\n", at - 1) + 1, end === -1 ? text.length : end);
     }
-    const end = inlineValueEnd(text, at, line);
+    const end = inlineValueEnd(text, at, line, clippedEnd);
     if (end > at) {
       out += text.slice(done, at) + REDACTED;
       done = end;
@@ -274,11 +295,10 @@ function startsLine(text: string, at: number): boolean {
 }
 
 /** Where the key body that follows a BEGIN marker ends, or -1 when none follows. */
-function keyBodyEnd(text: string, from: number): number {
+function keyBodyEnd(text: string, from: number, afterLong = false): number {
   let at = from;
   let end = -1;
-  let long = false;
-  let afterLong = false;
+  let long = afterLong;
   for (;;) {
     const start = skipGap(text, at);
     if (start === at) break;
@@ -301,6 +321,13 @@ function keyBodyEnd(text: string, from: number): number {
     end = at = stop;
   }
   return long ? end : -1;
+}
+
+/** A complete prefix that interrupts a key or authorization value begun before the window. */
+export function hasTailFence(prefix: string): boolean {
+  const sentinel = "\n0123456789abcdef";
+  const probe = "\n" + prefix + sentinel;
+  return /\S+\s+\S+\s/.test(prefix) && keyBodyEnd(probe, 0, true) < probe.length;
 }
 
 /** Where the key body that leads up to an END marker starts, or -1 when none does. */
@@ -362,17 +389,32 @@ function scrubCutOffKeys(text: string): string {
  * lazy pattern: that would walk to the end of the text from every BEGIN that
  * has no END after it.
  */
-function scrubWholeKeys(text: string): string {
+function scrubWholeKeys(text: string, clipped?: "start" | "end"): string {
   let out = "";
   let at = 0;
+  if (clipped === "start") {
+    // An opening marker from before the window could pair with the first END.
+    END_MARKER.lastIndex = 0;
+    const end = END_MARKER.exec(text);
+    if (end) {
+      out = REDACTED;
+      at = end.index + end[0].length;
+    }
+  }
   for (;;) {
     BEGIN_MARKER.lastIndex = at;
     const begin = BEGIN_MARKER.exec(text);
     if (!begin) break;
     END_MARKER.lastIndex = begin.index + begin[0].length;
     const end = END_MARKER.exec(text);
-    // No END after this BEGIN means none after any later BEGIN either.
-    if (!end) break;
+    if (!end) {
+      // The matching END could be past the window, even after non-key text.
+      if (clipped === "end") {
+        out += text.slice(at, begin.index) + REDACTED;
+        at = text.length;
+      }
+      break;
+    }
     out += text.slice(at, begin.index) + REDACTED;
     at = end.index + end[0].length;
   }
@@ -499,15 +541,15 @@ const TOKEN_PATTERNS: RegExp[] = [
  * Replaces secrets in free text: PEM blocks, dotenv lines, inline assignments,
  * quoted pairs and known token shapes, including keys that arrive incomplete.
  */
-export function scrubSecrets(value: string): string {
+export function scrubSecrets(value: string, clipped?: "start" | "end"): string {
   let out = value;
   if (out.includes(KEY_MARKER)) {
-    out = scrubWholeKeys(out);
+    out = scrubWholeKeys(out, clipped);
     out = scrubCutOffKeys(out);
   }
   // Check quoted fields and assignments before scanning individual lines.
   // An assignment can contain a quoted value that spans several lines.
-  out = scrubInlineAssignments(scrubLabeledValues(out, QUOTED_PAIR, JSON_NUMBER));
+  out = scrubInlineAssignments(scrubLabeledValues(out, QUOTED_PAIR, JSON_NUMBER), clipped === "end");
   out = out
     .split("\n")
     .map((line) => line.replace(ENV_LINE, `$1${REDACTED}`))

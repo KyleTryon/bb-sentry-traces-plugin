@@ -96,7 +96,7 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
   entry: T,
   spans: OtlpSpan[],
   checkpoint: (accepted: Set<string>) => T | null,
-  pause?: (saved: T) => T,
+  open?: { skipRejected: T; pause: (saved: T) => T },
 ): Promise<Swept> {
   const attempts = (entry.failures?.attempts ?? 0) + 1;
   const exhausted = result.retryable && attempts >= MAX_RETRY_ATTEMPTS;
@@ -111,13 +111,14 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
   let dropped = 0;
   let message = result.message;
   if (reason) {
-    if (saved && exhausted && pause) {
+    if (saved && exhausted && open) {
       message = `${reason}. ${unsent} spans still unsent. Waiting for a new snapshot. ${message}`;
-      await settle(ctx, key, pause(saved));
+      await settle(ctx, key, open.pause(saved));
     } else {
       dropped = unsent;
       message = `${reason}. ${dropped} spans dropped. ${message}`;
-      await settle(ctx, key, { ...entry, abandonedAt: ctx.now(), failures: null });
+      const skipped = result.payloadRejected ? open?.skipRejected : undefined;
+      await settle(ctx, key, skipped ?? { ...entry, abandonedAt: ctx.now(), failures: null });
     }
   } else if (saved && result.retryable) {
     const delay = retryDelay(attempts, result.retryAfterMs);
@@ -262,7 +263,10 @@ async function sweepTrace(
       const previous = entry.sentKeysAreIds ? sent : [...sent].map(spanId);
       const sentKeys = [...previous, ...accepted];
       return sentKeys.length <= MAX_PARTIAL_IDS ? { ...entry, sentKeys, sentKeysAreIds: true } : null;
-    }, ended ? undefined : (saved) => ({ ...saved, seenVersion, failures: null }));
+    }, ended ? undefined : {
+      skipRejected: done,
+      pause: (saved) => ({ ...saved, seenVersion, failures: null }),
+    });
   }
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0 });
