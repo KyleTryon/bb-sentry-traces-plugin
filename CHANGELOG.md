@@ -4,7 +4,7 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
-## Unreleased
+## 0.4.0
 
 - Changed: **one trace per request**, not one per turn. A turn a person
   starts is the root of a trace, and everything it causes joins that trace
