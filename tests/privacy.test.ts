@@ -803,6 +803,11 @@ describe("model names", () => {
     "c:/vendor/PATH-TEXT",
     "vendor/other/PATH-TEXT",
     "foo/bar/baz",
+    "hello/world",
+    "summarize/secret",
+    "draft/review",
+    "unlisted_gateway/unlisted_vendor/gpt-5",
+    "random/accounts/acme/models/llama",
     "groq/cache/PATH-TEXT",
     "gateway/accounts/team/files/PATH-TEXT",
     "gateway/accounts/team/models/PATH-TEXT.gguf",
@@ -832,6 +837,7 @@ describe("model names", () => {
     for (const id of [
       "claude-fable-5-2",
       "zai-coding-plan/glm-5.4",
+      "openai/gpt-5",
       "hf.co/acme/coder:q4",
       "llama3:8b",
       "openrouter/anthropic/claude-opus-5-5",
@@ -870,6 +876,28 @@ describe("model names", () => {
       expect(attr(chat, "gen_ai.response.model")).toBe(model);
     },
   );
+
+  it("drops unrecognized model namespaces from provider spans with content off", () => {
+    const trace = traceSchema.parse({
+      key: "run_42",
+      ended: true,
+      spans: [{
+        key: "step",
+        name: "example.step",
+        start: 2,
+        end: 3,
+        attributes: {
+          "gen_ai.request.model": "summarize/secret",
+          "gen_ai.response.model": "random/accounts/acme/models/llama",
+        },
+      }],
+    });
+    const output = wire(providerSpans(context({ traceKey: "run_42" }), trace, false));
+    expect(output).not.toContain("gen_ai.request.model");
+    expect(output).not.toContain("gen_ai.response.model");
+    expect(output).not.toContain("summarize/secret");
+    expect(output).not.toContain("random/accounts/acme/models/llama");
+  });
 
   it.each([false, true])("sends no requested model that is not a model id (content %s)", (content) => {
     for (const model of NOT_MODELS) {

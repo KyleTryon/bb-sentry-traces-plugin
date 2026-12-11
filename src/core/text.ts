@@ -83,7 +83,9 @@ const MODEL_SLUG = "[A-Za-z0-9][\\w-]*";
 const MODEL_PART = String.raw`${MODEL_SLUG}(?:\.${MODEL_SLUG})*`;
 // Recognize model vendors under gateway slugs without admitting arbitrary three-part paths.
 const MODEL_VENDOR = "(?:openai|anthropic|google|meta-llama|qwen|moonshotai|deepseek-ai|xai|mistralai|cohere)";
-const MODEL_PREFIX = String.raw`(?:${MODEL_SLUG}/|(?:hf\.co|openrouter)/${MODEL_SLUG}/|${MODEL_SLUG}/${MODEL_VENDOR}/|(?:${MODEL_SLUG}/)?accounts/${MODEL_SLUG}/models/)`;
+const FIREWORKS_NAMESPACE = "fireworks(?:[-_]ai)?";
+const MODEL_NAMESPACE = String.raw`(?:${MODEL_VENDOR}|${FIREWORKS_NAMESPACE}|groq|lmstudio|ollama|opencode|openrouter|together[-_]ai|vercel|zai-coding-plan)`;
+const MODEL_PREFIX = String.raw`(?:${MODEL_NAMESPACE}/|(?:hf\.co|openrouter)/${MODEL_SLUG}/|${MODEL_SLUG}/${MODEL_VENDOR}/|(?:${FIREWORKS_NAMESPACE}/)?accounts/${MODEL_SLUG}/models/)`;
 // A numeric revision lets Vertex-style names through without accepting user@host.
 const MODEL_ID = new RegExp(
   String.raw`^${MODEL_PREFIX}?${MODEL_PART}(?::${MODEL_PART})?(?:@(?:\d+|v\d+(?:\.\d+){0,2}))?(?:\[\d+[km]\])?$`,

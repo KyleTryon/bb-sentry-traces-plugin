@@ -99,9 +99,13 @@ With capture off, `content` fields are dropped at ingestion and on export.
 Text is scrubbed before the final cut. For long plain text, the scrubber
 looks at the end it will keep plus extra context. When a secret may cross
 the window's edge or too little context remains after redaction, it tries a
-wider window with up to 1 MiB of extra context. It withholds text when that
-window cannot establish a safe cut. In structured content, keys and values
-are scrubbed before serialization and cutting. A credential-named
+wider window with up to 1 MiB of extra context. To keep the end of a very
+long line, it checks up to 4 MiB of skipped text for credential context
+without running the scrubber over that prefix. If it cannot safely keep the
+end, it tries keeping the start with the usual cut marker. If neither cut is
+safe, the span carries `[… content withheld: unsafe to cut]` in place of
+the text. In structured content, keys and values are scrubbed before
+serialization and cutting. A credential-named
 field's entire value is redacted, including arrays and objects. In records
 such as `{"name":"DB_PASSWORD","value":"…"}` and
 `{"key":"X-Api-Key","value":"…"}`, the credential name also protects the

@@ -40,6 +40,28 @@ const CREDENTIAL_NAME =
   "|AUTH(?!OR(?!IZ))|SESSION|COOKIE|PRIVATE[_-]?KEY|DSN" +
   "|(?<![A-Za-z0-9])(?:PASS|PWD)(?![A-Za-z0-9])" +
   `|(?<=[A-Za-z0-9])(?<!${PLAIN_KEY_NAME})[_-]KEY(?![A-Za-z0-9]))`;
+// A label before a same-line window can affect the rest of the line.
+const LINE_CREDENTIAL = new RegExp(String.raw`${CREDENTIAL_NAME}|PRIVATE KEY|\b(?:Basic|Bearer|sshpass|docker|redis-cli)\b`, "i");
+const TOKEN_BREAK = /[\s"',;!<>]/;
+const TAIL_CONTEXT_LIMIT = 4_194_304;
+// Include a label that starts just before the window.
+const LABEL_LOOKAHEAD = 512;
+
+/** A single-line tail can keep its end once any token crossing the window has ended. */
+export function safeSingleLineTail(value: string, edge: number, guard: string): boolean {
+  // Beyond this much skipped text, let the caller try keeping the start instead.
+  const labelLimit = edge + LABEL_LOOKAHEAD;
+  if (labelLimit > TAIL_CONTEXT_LIMIT || LINE_CREDENTIAL.test(value.slice(0, labelLimit))) return false;
+  if (TOKEN_BREAK.test(guard)) return true;
+  // Without a delimiter in the guard, rule out a token prefix in the same run.
+  for (let at = edge - 1; at >= 0; at--) {
+    const char = value.charAt(at);
+    if (TOKEN_BREAK.test(char)) return true;
+    if (SECRET_LINE_START.test(char) || value.startsWith("eyJ", at)) return false;
+  }
+  return true;
+}
+
 /**
  * The rest of a name around a credential word. Bounded, so a long run of
  * name characters cannot make a match try every split of it.

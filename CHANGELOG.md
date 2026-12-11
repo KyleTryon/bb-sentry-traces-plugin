@@ -13,10 +13,13 @@ All notable changes to this plugin are listed here. Versions follow
   `openai`, `anthropic`, `google`, `meta-llama`, `qwen`, `moonshotai`,
   `deepseek-ai`, `xai`, `mistralai` or `cohere`. Hugging Face and
   OpenRouter namespaces continue to accept any vendor. Fireworks-style
-  `accounts/<account>/models/<model>` IDs now allow a gateway prefix.
-- Bounded the work to scrub large captured text, including long single lines
-  and logs with authorization headers. Text is withheld when the bounded
-  context cannot establish a safe cut.
+  `accounts/<account>/models/<model>` IDs now allow a Fireworks gateway
+  prefix. Two-part IDs with unrecognized namespaces are now omitted,
+  including previously accepted custom `vendor/model` values.
+- Bounded the work to scrub and cut large captured text, including minified
+  JSON and logs with authorization headers. When the end cannot be cut
+  safely, the scrubber tries the start. If neither cut is safe, the span
+  carries a fixed withholding marker.
 - Honored backoff, including a longer `Retry-After`, for later turns when
   a retryable response fills the current turn's span checkpoint.
 

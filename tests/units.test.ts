@@ -756,7 +756,7 @@ describe("truncation", () => {
     try {
       expect(scrub(value, max)).toMatch(/more characters cut/);
       expect(scrubLine(value, max)).toMatch(/…$/);
-      expect(scrubTail(value, max)).toMatch(/earlier characters cut|^\[redacted\]$/);
+      expect(scrubTail(value, max)).toMatch(/earlier characters cut/);
       expect(scrubbed).toHaveBeenCalled();
       for (const [input] of scrubbed.mock.calls) {
         expect(input.length).toBeLessThanOrEqual(max + extra);
@@ -764,6 +764,35 @@ describe("truncation", () => {
     } finally {
       scrubbed.mockRestore();
     }
+  });
+
+  it("keeps the end of a long single word with no credential prefix", () => {
+    const value = "a".repeat(1_100_000) + "END";
+    expect(scrubTail(value, 6)).toBe("[… 1099997 earlier characters cut]\naaaEND");
+  });
+
+  it("scrubs credentials near the end of minified JSON before keeping its tail", () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const value = JSON.stringify({ records: Array(250_000).fill("ordinary"), password: "synthetic-value", token });
+    const cut = scrubTail(value, 100);
+    expect(cut).toMatch(/^\[… \d+ earlier characters cut\]/);
+    expect(cut).toContain('"password":"[redacted]","token":"[redacted]"');
+    expect(cut).not.toMatch(/synthetic-value|ghp_/);
+  });
+
+  it("keeps a safe prefix when a long credential could cross the tail boundary", () => {
+    const value = `safe output ${"a".repeat(40_000)} PASSWORD="${"secret material ".repeat(90_000)}"`;
+    const cut = scrubTail(value, 100);
+    expect(cut).toMatch(/^safe output .*\n\[… \d+ more characters cut\]$/);
+    expect(rescrub(cut, 100, "end")).toBe(cut);
+    expect(cut).not.toContain("secret material");
+  });
+
+  it("keeps a safe prefix for JSON beyond the tail context limit", () => {
+    const value = JSON.stringify({ password: "synthetic-value", output: "ordinary".repeat(750_000) });
+    const cut = scrubTail(value, 100);
+    expect(cut).toMatch(/^\{"password":"\[redacted\]","output":"ordinary.*\n\[… \d+ more characters cut\]$/);
+    expect(cut).not.toContain("synthetic-value");
   });
 
   it.each([
@@ -785,9 +814,11 @@ describe("truncation", () => {
   it("withholds a secret when its required context lies beyond the wider window", () => {
     const body = "MIIEow".repeat(190_000);
     const pem = `${BEGIN}\n${body}\n-----END PRIVATE KEY-----`;
-    expect(scrub(pem, 100)).toBe("[redacted]");
-    expect(scrubTail(pem, 100)).toBe("[redacted]");
-    expect(scrubTail(`Bearer${" ".repeat(1_100_000)}synthetic-token-1234567890`, 100)).toBe("[redacted]");
+    const withheld = "[… content withheld: unsafe to cut]";
+    expect(scrub(pem, 100)).toBe(withheld);
+    expect(scrubTail(pem, 100)).toBe(withheld);
+    expect(scrubTail(`Bearer${" ".repeat(1_100_000)}synthetic-token-1234567890`, 100)).toBe(withheld);
+    expect(rescrub(withheld, 12, "end")).toBe(withheld);
   });
 
   it("redacts secrets whose labels or key markers are outside the scrub window", () => {

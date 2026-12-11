@@ -233,7 +233,7 @@ Input:
         "end": 1800000050420,
         "attributes": {
           "gen_ai.operation.name": "decide",
-          "gen_ai.request.model": "example/decider-1",
+          "gen_ai.request.model": "openai/gpt-5",
           "gen_ai.usage.input_tokens": 400,
           "gen_ai.usage.output_tokens": 20
         }
@@ -370,7 +370,7 @@ A span that is a model call of your own, such as a decision, can use
 OpenTelemetry's `gen_ai` attributes, and Sentry will count its tokens and cost:
 
 - `gen_ai.operation.name`, such as `decide` or `chat`;
-- `gen_ai.request.model`, a model identifier such as `example/decider-1`;
+- `gen_ai.request.model`, a model identifier such as `openai/gpt-5`;
 - `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`, where input
   includes cached tokens and output includes reasoning tokens.
 
@@ -415,13 +415,16 @@ off, ordinary attribute strings must be identifiers.
 
 Model IDs are up to 100 characters after trimming. A segment starts with an
 ASCII letter or digit and can also contain underscores and hyphens. A model
-can have one such vendor segment before a slash. Three-part IDs can start
-with `hf.co/<vendor>/` or `openrouter/<vendor>/`. With any other gateway
-slug, the vendor must be `openai`, `anthropic`, `google`, `meta-llama`,
-`qwen`, `moonshotai`, `deepseek-ai`, `xai`, `mistralai` or `cohere`.
-Other three-part values such as `foo/bar/baz` are refused. Fireworks-style
-IDs can use `accounts/<account>/models/<model>` with an optional gateway
-slug before `accounts`. The final model has optional
+can use a recognized namespace before a slash. The model vendor namespaces
+are `openai`, `anthropic`, `google`, `meta-llama`, `qwen`, `moonshotai`,
+`deepseek-ai`, `xai`, `mistralai` and `cohere`. Two-part IDs can also use
+`fireworks`, `fireworks-ai`, `fireworks_ai`, `groq`, `lmstudio`, `ollama`, `opencode`,
+`openrouter`, `together-ai`, `together_ai`, `vercel` and `zai-coding-plan`.
+Three-part IDs can start with `hf.co/<vendor>/`, `openrouter/<vendor>/`, or
+any gateway slug followed by one of the model vendor namespaces. Values
+such as `draft/review` and `foo/bar/baz` are refused. Fireworks-style
+`accounts/<account>/models/<model>` IDs can have a `fireworks`,
+`fireworks-ai` or `fireworks_ai` prefix. The final model has optional
 dot-separated segments and can end with
 a tag like `:q4` or `:3.5`, a revision like `@20250514` or `@v1.2.3`, or both
 in that order. A context suffix like `[1m]` is accepted and stripped on
