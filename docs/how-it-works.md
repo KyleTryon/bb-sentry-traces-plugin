@@ -53,7 +53,8 @@ span of the turn in `bb.turn.cause`:
    with `bb thread spawn` or `bb thread tell`, goes in the trace of the turn
    that sent it. Its `invoke_agent` span hangs under the `execute_tool` span
    of that call, or under the sending turn's `invoke_agent` span when no call
-   was running then. A message accepted as steering does not start a turn.
+   was running then. The first accepted prompt determines placement, even
+   when bb accepts it before the turn starts. Steering leaves it in place.
 2. **`system`**: a turn bb itself started (`bb.turn.initiator: system`), as
    when a child finishes and bb wakes its parent, goes in the trace of the
    thread's latest earlier turn that bb did not start, under that turn's

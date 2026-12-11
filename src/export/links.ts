@@ -98,6 +98,7 @@ class Lookup {
   private readonly heads = new Map<string, Promise<TurnHead>>();
   private readonly origins = new Map<string, Promise<Origin | null>>();
   private readonly around = new Map<string, Promise<Turn | undefined>>();
+  private readonly headPages = new Map<string, Promise<TraceEvent[]>>();
   private readonly startPages = new Map<string, Promise<TraceEvent[]>>();
   private readonly savedRoots = new Map<string, Promise<Set<string>>>();
 
@@ -265,40 +266,53 @@ class Lookup {
     return head;
   }
 
-  private async request(threadId: string, requestId: string, beforeSeq: number) {
-    const { events } = this.ctx.bb.sdk.threads;
-    for (let page = 0; page < MAX_HEAD_PAGES; page++) {
-      const rows = await events.list({ threadId, order: "desc", beforeSeq: String(beforeSeq), limit: String(PAGE_SIZE), types: ["client/turn/requested"] });
-      const found = rows.find((row) => text(record(row.data)["requestId"]) === requestId);
-      if (found) return found;
-      const last = rows.at(-1);
-      if (!last || rows.length < PAGE_SIZE) break;
-      beforeSeq = last.seq;
-    }
-    return null;
-  }
-
-  /** Read the first accepted prompt, even when a later prompt steered the turn. */
+  /** Use the same fold as export, including accepts before the turn starts. */
   private async readHead(threadId: string, turn: TurnStart): Promise<TurnHead> {
+    const recent = await this.recent(threadId);
+    if (recent.length < PAGE_SIZE) {
+      return foldHeads([...recent].reverse()).find((head) => head.id === turn.id) ?? promptless(turn);
+    }
     const { events } = this.ctx.bb.sdk.threads;
+    const preceding = await this.recent(threadId, turn.firstSeq + 1);
+    const rows = [...preceding].reverse();
+    const earliest = rows[0]?.seq ?? turn.firstSeq;
     let afterSeq = turn.firstSeq;
     for (let page = 0; page < MAX_HEAD_PAGES; page++) {
-      const rows = await events.list({
-        threadId, order: "asc", afterSeq: String(afterSeq), limit: String(PAGE_SIZE),
-        types: ["turn/input/accepted", "turn/started", "turn/completed"],
+      const next = await events.list({
+        threadId, order: "asc", afterSeq: String(afterSeq), limit: String(PAGE_SIZE), types: HEAD_EVENTS,
       });
-      for (const row of rows) {
-        if (startOf(row) || (row.type === "turn/completed" && turnOf(row) === turn.id)) return promptless(turn);
-        if (row.type !== "turn/input/accepted" || turnOf(row) !== turn.id) continue;
-        const requestId = text(record(row.data)["clientRequestId"]);
-        const request = requestId ? await this.request(threadId, requestId, row.seq) : null;
-        if (request) return { ...turn, ...promptOrigin(request.data), requestedAt: request.createdAt, requestSeq: request.seq };
-      }
-      const last = rows.at(-1);
-      if (!last || rows.length < PAGE_SIZE) break;
+      const finished = next.findIndex((row) => startOf(row) || (row.type === "turn/completed" && turnOf(row) === turn.id));
+      rows.push(...(finished === -1 ? next : next.slice(0, finished)));
+      const last = next.at(-1);
+      if (finished !== -1 || !last || next.length < PAGE_SIZE) break;
       afterSeq = last.seq;
     }
-    return promptless(turn);
+    if (preceding.length === PAGE_SIZE && !preceding.some((row) => row.seq < turn.firstSeq && startOf(row))) {
+      // A thread-scoped accept can belong to a turn that began before this read.
+      const prior = await this.findStart(threadId, () => true, earliest);
+      if (prior) rows.push({ type: "turn/started", seq: prior.firstSeq, createdAt: prior.startedAt, scope: { kind: "turn", turnId: prior.id }, data: {} });
+    }
+    await this.queuedRequests(threadId, rows, earliest, turn.id);
+    return foldHeads(rows.sort((a, b) => a.seq - b.seq)).find((head) => head.id === turn.id) ?? promptless(turn);
+  }
+
+  /** Restore requests queued before the window when it contains their accepts. */
+  private async queuedRequests(threadId: string, rows: TraceEvent[], beforeSeq: number, turnId: string): Promise<void> {
+    const requests = new Set(rows.flatMap((row) => row.type === "client/turn/requested" ? [text(record(row.data)["requestId"])] : []));
+    const missing = new Set(rows.flatMap((row) => {
+      if (row.type !== "turn/input/accepted" || (turnOf(row) !== null && turnOf(row) !== turnId)) return [];
+      const id = text(record(row.data)["clientRequestId"]);
+      return id && !requests.has(id) ? [id] : [];
+    }));
+    for (let page = 0; page < MAX_HEAD_PAGES && missing.size > 0; page++) {
+      const older = await this.ctx.bb.sdk.threads.events.list({
+        threadId, order: "desc", beforeSeq: String(beforeSeq), limit: String(PAGE_SIZE), types: ["client/turn/requested"],
+      });
+      rows.push(...older.filter((row) => missing.delete(text(record(row.data)["requestId"]))));
+      const last = older.at(-1);
+      if (!last || older.length < PAGE_SIZE) break;
+      beforeSeq = last.seq;
+    }
   }
 
   /** The latest earlier top-level turn that had a prompt bb did not send. */
@@ -307,7 +321,7 @@ class Lookup {
     for (let page = 0; page < MAX_HEAD_PAGES; page++) {
       const rows = await this.recent(threadId, beforeSeq);
       if (rows.length < PAGE_SIZE && page === 0) {
-        return foldHeads(rows.reverse()).filter((head) => head.id !== turn.id && head.requestSeq !== null && !startedByBb(head)).at(-1) ?? null;
+        return foldHeads([...rows].reverse()).filter((head) => head.id !== turn.id && head.requestSeq !== null && !startedByBb(head)).at(-1) ?? null;
       }
       for (const row of rows) {
         const start = startOf(row);
@@ -323,11 +337,17 @@ class Lookup {
     return null;
   }
 
-  recent(threadId: string, beforeSeq?: number) {
-    return this.ctx.bb.sdk.threads.events.list({
-      threadId, order: "desc", types: HEAD_EVENTS, limit: String(PAGE_SIZE),
-      ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),
-    });
+  recent(threadId: string, beforeSeq?: number): Promise<TraceEvent[]> {
+    const key = `${threadId}/${beforeSeq ?? ""}`;
+    let rows = this.headPages.get(key);
+    if (!rows) {
+      rows = this.ctx.bb.sdk.threads.events.list({
+        threadId, order: "desc", types: HEAD_EVENTS, limit: String(PAGE_SIZE),
+        ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),
+      });
+      this.headPages.set(key, rows);
+    }
+    return rows;
   }
 
   private startRows(threadId: string, beforeSeq?: number): Promise<TraceEvent[]> {
@@ -413,22 +433,34 @@ class Lookup {
       return by?.cause === "message" && by.from === from;
     };
     if (rows.length < PAGE_SIZE) return heads.filter(sent);
-    const requests = new Set(rows.flatMap((row) => row.type === "client/turn/requested" && promptOrigin(row.data).sender === from
-      ? [text(record(row.data)["requestId"])] : []));
-    const starts = new Map(rows.flatMap((row) => {
+    const requests = new Map(rows.flatMap((row) => row.type === "client/turn/requested" && promptOrigin(row.data).sender === from
+      ? [[text(record(row.data)["requestId"]), row.seq] as const] : []));
+    if (requests.size === 0) return [];
+    const starts = rows.flatMap((row) => {
       const start = startOf(row);
-      return start ? [[start.id, start] as const] : [];
-    }));
-    const seen = new Set<string>();
-    const found: TurnHead[] = [];
+      return start ? [start] : [];
+    });
+    const candidates = new Map<string, TurnStart>();
     for (const row of rows) {
+      if (row.type !== "turn/input/accepted" || !requests.has(text(record(row.data)["clientRequestId"]))) continue;
       const id = turnOf(row);
-      if (!id || seen.has(id) || row.type !== "turn/input/accepted" || !requests.has(text(record(row.data)["clientRequestId"]))) continue;
-      seen.add(id);
-      const start = starts.get(id) ?? await this.findStart(target.id, (turn) => turn.id === id, row.seq);
-      if (!start) continue;
+      if (id) {
+        if (candidates.has(id)) continue;
+        const start = starts.find((turn) => turn.id === id) ?? await this.findStart(target.id, (turn) => turn.id === id, row.seq);
+        if (start) candidates.set(id, start);
+        continue;
+      }
+      // An unscoped accept can belong to the active turn or the next one.
+      const earlier = starts.find((turn) => turn.firstSeq < row.seq) ?? await this.findStart(target.id, () => true, rows.at(-1)?.seq);
+      const later = starts.filter((turn) => turn.firstSeq > row.seq).at(-1);
+      if (earlier) candidates.set(earlier.id, earlier);
+      if (later) candidates.set(later.id, later);
+    }
+    const requestedSeqs = new Set(requests.values());
+    const found: TurnHead[] = [];
+    for (const start of candidates.values()) {
       const head = await this.head(target.id, promptless(start));
-      if (sent(head)) found.push(head);
+      if (head.requestSeq !== null && requestedSeqs.has(head.requestSeq) && sent(head)) found.push(head);
     }
     return found;
   }

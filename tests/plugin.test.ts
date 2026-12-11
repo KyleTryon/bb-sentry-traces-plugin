@@ -1675,6 +1675,11 @@ describe("links between threads", () => {
   const message = (history: History, requestId: string, senderThreadId: string) =>
     history.push("client/turn/requested", { requestId, senderThreadId, initiator: "agent", source: "tell" });
 
+  const workflowView = () => ({
+    id: "wf_one", name: "review", status: "running", createdAt: 1_800_000_000_000,
+    unphasedCalls: [{ id: "call_0", index: 0, status: "running", childThreadId: THREAD, createdAt: 1_800_000_000_000 }],
+  });
+
   it.each(["as they end", "receiver thread first"])("keeps a 16-turn message chain whole (%s)", async (order) => {
     const host = await setup({ threads: { [CHILD]: { parentThreadId: THREAD } } });
     const child = new History();
@@ -1783,7 +1788,7 @@ describe("links between threads", () => {
         metadata: { [THREAD]: { runId: "wf_one", callId: "call_0", originThreadId: "thr_owner" } },
         view: () => {
           if (broken) throw new Error("Workflows is busy");
-          return null;
+          return workflowView();
         },
       },
     });
@@ -1816,6 +1821,59 @@ describe("links between threads", () => {
     await host.emit("thread.idle", CHILD);
     expect(turnSpan(host.spans(), CHILD, "child").traceId).toBe(traceOf(CHILD, "child"));
     expect(host.spans().filter((span) => span.links)).toEqual([]);
+  });
+
+  it.each(["turn", "thread"])("uses a %s-scoped early accept when resolving a sender's ancestry", async (scope) => {
+    const descendant = "thr_descendant";
+    const host = await setup({ threads: { [CHILD]: { parentThreadId: THREAD }, [descendant]: { parentThreadId: CHILD } } });
+    host.history.request("parent").start("parent", "parent");
+    const child = new History(host.history.now + 50);
+    host.histories[CHILD] = child;
+    child.request("first");
+    child.push("turn/input/accepted", { clientRequestId: "first" }, scope === "turn" ? "child" : undefined);
+    child.start("child").wait(1_000);
+    const receiver = new History(child.now - 100);
+    host.histories[descendant] = receiver;
+    message(receiver, "descendant", CHILD);
+    receiver.start("descendant", "descendant").complete("descendant");
+    host.history.wait(2_000).complete("parent");
+    child.complete("child");
+    await host.emit("thread.idle", THREAD);
+    await host.emit("thread.idle", CHILD);
+    if (scope === "thread") {
+      // Put the sender outside the newest page to exercise the targeted read.
+      for (let index = 0; index < 30; index++) {
+        const id = `later-${index}`;
+        child.request(id).start(id, id).complete(id);
+      }
+    }
+    await host.emit("thread.idle", descendant);
+    expect(turnSpan(host.spans(), CHILD, "child").traceId).toBe(traceOf(THREAD, "parent"));
+    expect(turnSpan(host.spans(), descendant, "descendant").traceId).toBe(traceOf(THREAD, "parent"));
+    expectWhole(host.spans());
+  });
+
+  it("links a thread-scoped early accept in a full page of message history", async () => {
+    const records = { [CHILD]: { parentThreadId: THREAD, createdAt: 1, updatedAt: 1 } };
+    const host = await setup({ threads: records });
+    const child = new History();
+    host.histories[CHILD] = child;
+    for (let index = 0; index < 30; index++) {
+      const id = `earlier-${index}`;
+      child.request(id).start(id, id).complete(id);
+    }
+    host.history.wait(child.now - host.history.now).request("parent").start("parent", "parent");
+    child.wait(host.history.now - child.now);
+    message(child, "message", THREAD);
+    child.push("turn/input/accepted", { clientRequestId: "message" });
+    child.start("messaged").complete("messaged");
+    records[CHILD].updatedAt = child.now;
+    host.history.wait(1_000).complete("parent");
+    await host.claim({ [THREAD]: { trace: { key: KEY } } });
+    await host.emit("thread.idle", THREAD);
+    expect(linkOf(turnSpan(host.spans(), THREAD, "parent"))).toEqual([
+      { traceId: traceOf(CHILD, "messaged"), spanId: spanOf(CHILD, "messaged", "turn"), type: { stringValue: "messaged_thread" }, flags: 0x101 },
+    ]);
   });
 
   it("keeps a wake-up turn in its request's trace when export is toggled mid-request", async () => {
@@ -2203,7 +2261,7 @@ describe("links between threads", () => {
   it("uses the worker's workflow placement once for both links and spans", async () => {
     const host = await setup({ threads: { [THREAD]: { originPluginId: "workflows" } }, workflows: {
       metadata: { [THREAD]: { runId: "wf_one", callId: "call_0", originThreadId: "thr_owner" } },
-      view: () => null,
+      view: workflowView,
     } });
     host.history.turn();
     await host.emit("thread.idle", THREAD);

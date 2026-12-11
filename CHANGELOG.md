@@ -73,6 +73,8 @@ All notable changes to this plugin are listed here. Versions follow
   reads for threads with many children.
 - Fixed: spawn links target the child's first top-level turn even when
   its recent history only contains later turns.
+- Fixed: trace ancestry and message links use the first accepted prompt
+  even when bb accepted it before the turn started.
 
 ## 0.4.0
 
