@@ -150,6 +150,14 @@ export interface WorkflowEntry extends RunEntry {
   trace: (TraceRef & { fallbackParentKey: string }) | null;
 }
 
+/** What is kept of a finished workflow run once its entry is dropped: where its workers go. */
+export interface WorkflowReceipt {
+  request: WorkflowRequest | null;
+  trace: WorkflowEntry["trace"];
+  /** When the run was sent, or given up on. */
+  sentAt: number;
+}
+
 export type ExportOutcome =
   | { kind: "disabled" | "not-configured" | "excluded" | "nothing" }
   | { kind: "sent"; turns: number; spans: number; traceIds: string[] }

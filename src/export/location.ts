@@ -1,6 +1,6 @@
 /** Where a thread's turns and a workflow run's spans go: a provider trace, a workflow, or their own trace. */
-import { WORKFLOW_LINK_WAIT_MS, WORKFLOW_PREFIX } from "./constants.js";
-import { type ExportContext, type WorkflowEntry, type WorkflowRequest } from "./types.js";
+import { WORKFLOW_LINK_WAIT_MS, WORKFLOW_PREFIX, WORKFLOW_RECEIPT_KEEP_MS, WORKFLOW_SENT_PREFIX } from "./constants.js";
+import { type ExportContext, type WorkflowEntry, type WorkflowReceipt, type WorkflowRequest } from "./types.js";
 import { kv } from "./store.js";
 import { threadId as safeThreadId } from "../core/trace/cause.js";
 import { workflowSpan } from "../integrations/providers/placement.js";
@@ -50,12 +50,21 @@ export async function placeThread(ctx: ExportContext, thread: ThreadInfo): Promi
   const trace = await claimedTrace(ctx, thread.id, workflow);
   const placed = { workflow, trace };
   if (!workflow) return placed;
-  const saved = await kv(ctx).get<WorkflowEntry>(WORKFLOW_PREFIX + workflow.runId);
-  return saved && saved.request !== "pending" ? savedWorkflow(placed, saved) : placed;
+  const saved = await kv(ctx).get<WorkflowEntry>(WORKFLOW_PREFIX + workflow.runId) ?? await workflowReceipt(ctx, workflow.runId);
+  if (saved) return saved.request !== "pending" ? savedWorkflow(placed, saved) : placed;
+  // Its receipt is gone, so placing it again could send the run a second time.
+  if (ctx.now() - workflow.createdAt > WORKFLOW_RECEIPT_KEEP_MS) {
+    return { workflow: null, trace: await claimedTrace(ctx, thread.id, null) };
+  }
+  return placed;
+}
+
+export function workflowReceipt(ctx: ExportContext, runId: string): Promise<WorkflowReceipt | undefined> {
+  return kv(ctx).get<WorkflowReceipt>(WORKFLOW_SENT_PREFIX + runId);
 }
 
 /** Uses the saved trace even if a claim changes before another worker is exported. */
-export function savedWorkflow(placed: ThreadPlacement, entry: WorkflowEntry): ThreadPlacement {
+export function savedWorkflow(placed: ThreadPlacement, entry: Pick<WorkflowEntry, "request" | "trace">): ThreadPlacement {
   const { workflow, trace } = placed;
   if (!workflow) return placed;
   const ref = entry.trace;

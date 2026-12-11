@@ -233,6 +233,56 @@ describe("workflow runs", () => {
     expect(new Set(spans().map((one) => one.traceId))).toEqual(new Set([workflowTraceId(WF)]));
   });
 
+  it("keeps a sent run's placement for a worker turn two days later, and does not send the run again", async () => {
+    let createdAt = 0;
+    const { bb, history, histories, emit, tick, spans, clock } = await setup({
+      threads,
+      workflows: { metadata, view: () => view("succeeded", { createdAt, finishedAt: createdAt + 70_000 }) },
+    });
+    createdAt = launchingRun(history);
+    await emit("thread.idle", THREAD);
+    histories['thr_w1'] = new History(createdAt + 10_000);
+    must(histories['thr_w1'], "thr_w1").turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    const traceId = turnTraceId(THREAD, "launch", null);
+    const roots = () => spans().filter((one) => one.spanId === workflowRootSpanId(WF));
+    expect(roots().map((one) => one.traceId)).toEqual([traceId]);
+
+    // Two days later, past when the sent run's entry is dropped, a person types into the worker.
+    clock.now += 2 * 24 * 60 * 60_000;
+    await tick();
+    must(histories['thr_w1'], "thr_w1").wait(2 * 24 * 60 * 60_000).turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    const turns = spans().filter((one) => one.name.startsWith("invoke_agent") && attr(one, "bb.thread.id") === "thr_w1");
+    expect(turns).toHaveLength(2);
+    expect(turns.map((one) => one.traceId)).toEqual([traceId, traceId]);
+    expect(roots()).toHaveLength(1);
+    expect(spans().filter((one) => one.spanId === workflowCallSpanId(WF, "call_0"))).toHaveLength(1);
+    expect(await bb.storage.kv.get(`workflow:${WF}`)).toBeUndefined();
+
+    // The receipt goes once no worker of a run that old is placed in it.
+    clock.now += 31 * 24 * 60 * 60_000;
+    await tick();
+    expect(await bb.storage.kv.get(`workflow-sent:${WF}`)).toBeUndefined();
+  });
+
+  it("exports a worker of a run older than its receipt as a thread of its own", async () => {
+    const DAY = 24 * 60 * 60_000;
+    const { histories, emit, tick, spans, clock } = await setup({
+      threads,
+      workflows: { metadata, view: () => view("succeeded", { createdAt: clock.now - 31 * DAY, finishedAt: clock.now - 31 * DAY + 70_000 }) },
+    });
+    histories['thr_w1'] = new History();
+    must(histories['thr_w1'], "thr_w1").turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    expect(spans()).not.toEqual([]);
+    expect(spans().filter((one) => one.spanId === workflowRootSpanId(WF))).toEqual([]);
+    for (const span of spans()) expect(attr(span, "bb.workflow.run_id")).toBeUndefined();
+  });
+
   it("retries a partially sent request workflow with the same IDs after a restart", async () => {
     let createdAt = 0;
     let status = "running";

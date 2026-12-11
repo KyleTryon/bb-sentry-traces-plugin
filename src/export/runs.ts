@@ -13,6 +13,7 @@ import {
   MAX_RETRY_ATTEMPTS,
   MAX_RUN_ENTRIES,
   MAX_SENT_KEYS_BYTES,
+  MAX_WORKFLOW_RECEIPTS,
   OPEN_RUN_KEEP_MS,
   PLACE_WAIT_MS,
   PROVIDER_SPAN_MAX_AGE_MS,
@@ -20,13 +21,15 @@ import {
   SENT_RUN_KEEP_MS,
   TRACE_PREFIX,
   WORKFLOW_PREFIX,
+  WORKFLOW_RECEIPT_KEEP_MS,
+  WORKFLOW_SENT_PREFIX,
 } from "./constants.js";
 import { workflowRequest } from "./links.js";
-import { placeWorkflow, savedWorkflow, type ThreadPlacement } from "./location.js";
+import { placeWorkflow, savedWorkflow, type ThreadPlacement, workflowReceipt } from "./location.js";
 import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
 import { acceptedSpans, entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
-import { type ExportContext, type ExportSettings, type RunEntry, type TraceEntry, type TraceRef, type WorkflowEntry, type WorkflowRequest } from "./types.js";
+import { type ExportContext, type ExportSettings, type RunEntry, type TraceEntry, type TraceRef, type WorkflowEntry, type WorkflowReceipt, type WorkflowRequest } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import { deletedTraceSpans, keysToSend, providerSpanId, providerSpans } from "../integrations/providers/spans.js";
 import { type ProviderSpan, type ProviderTrace } from "../integrations/providers/schema.js";
@@ -349,6 +352,9 @@ export async function prepareWorkflow(
   return queue(ctx.locks, key, async () => {
     const stored = await kv(ctx).get<WorkflowEntry>(key);
     if (stored && stored.request !== "pending") return savedWorkflow(placed, stored);
+    // A run already sent keeps its placement and is not sent again.
+    const receipt = stored ? undefined : await workflowReceipt(ctx, workflow.runId);
+    if (receipt) return savedWorkflow(placed, receipt);
 
     const trace = workflowTrace(placed.trace, workflow.createdAt);
     const entry: WorkflowEntry = {
@@ -395,6 +401,7 @@ async function sweepWorkflow(
   const now = ctx.now();
   const finishedAt = runFinishedAt(entry);
   if (finishedAt !== null || now - entry.firstSeenAt > OPEN_RUN_KEEP_MS) {
+    if (finishedAt !== null && now - finishedAt > SENT_RUN_KEEP_MS) await keepReceipt(ctx, runId, entry, finishedAt);
     if (finishedAt === null || now - finishedAt > SENT_RUN_KEEP_MS) await kv(ctx).delete(key);
     return "next";
   }
@@ -447,6 +454,23 @@ async function sweepWorkflow(
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1, textWithheld: withheldIn(spans) });
   return "next";
+}
+
+/**
+ * Keeps where a finished run went once its entry is dropped, so a worker turn
+ * that comes later joins the same trace and does not start the run anew.
+ */
+async function keepReceipt(ctx: ExportContext, runId: string, entry: WorkflowEntry, sentAt: number): Promise<void> {
+  const request = entry.request === "pending" ? null : entry.request ?? null;
+  await kv(ctx).set(WORKFLOW_SENT_PREFIX + runId, { request, trace: entry.trace, sentAt } satisfies WorkflowReceipt);
+  await trim<WorkflowReceipt>(ctx, WORKFLOW_SENT_PREFIX, MAX_WORKFLOW_RECEIPTS, (a, b) => a.sentAt - b.sentAt);
+}
+
+/** Drops receipts of runs that finished longer ago than any worker is still placed in them. */
+export async function pruneWorkflowReceipts(ctx: ExportContext, now: number): Promise<void> {
+  for (const [runId, receipt] of Object.entries(await entries<WorkflowReceipt>(ctx, WORKFLOW_SENT_PREFIX))) {
+    if (now - receipt.sentAt > WORKFLOW_RECEIPT_KEEP_MS) await kv(ctx).delete(WORKFLOW_SENT_PREFIX + runId);
+  }
 }
 
 /**

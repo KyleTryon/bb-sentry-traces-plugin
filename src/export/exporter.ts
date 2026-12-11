@@ -35,7 +35,7 @@ import { readCostTotal, readUsage } from "./read.js";
 import { forgetPlacementRoots } from "./links.js";
 import { clearRetry, retries, scheduleRetry } from "./retries.js";
 import { previewThread, exportThread } from "./thread.js";
-import { runFinishedAt, sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./runs.js";
+import { pruneWorkflowReceipts, runFinishedAt, sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./runs.js";
 import { excludes, resourceOf, targetOf } from "./settings.js";
 import {
   emptyStats,
@@ -278,6 +278,7 @@ export class Exporter {
     await this.pruneThreads(now);
     await this.pruneClaims(now);
     await this.pruneSnapshots(now);
+    await pruneWorkflowReceipts(this.ctx, now);
   }
 
   private async pruneThreads(now: number): Promise<void> {
