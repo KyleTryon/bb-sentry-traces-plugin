@@ -13,15 +13,16 @@ spans for its calls and inferred `chat` spans for model time. A subagent is an
 started, with the turns of the threads it spawned or messaged, and the later
 turns bb started in the same thread, as child spans.
 
-It sends nothing until a DSN is set and `enabled` is on.
+Automatic export starts when a DSN is set and `enabled` is on.
 
 ## Commands
 
 | Command | Effect |
 | --- | --- |
 | `bb sentry-traces status` | Shows whether export is on, the Sentry host and project, counts, the last failure, and the trace providers that reported in the last 30 days. Add `--json` for code. A plain HTTP DSN warning appears at `dsn.warning` when applicable. |
-| `bb sentry-traces test` | Sends one synthetic trace with fixed text and prints its trace id. Works while `enabled` is off. |
-| `bb sentry-traces export [thread-id]` | Prints the OTLP JSON the thread would send. Sends nothing. Defaults to the current thread and its newest finished turn. Token usage appears only with `--all`, as the thread's whole total on the last turn; what was sent has each turn's own. |
+| `bb sentry-traces test` | Sends a synthetic request trace and a small linked trace with fixed text. Prints the request's trace id. Works while `enabled` is off. |
+| `bb sentry-traces link [thread-id]` | Prints the Sentry conversation URL and says when the plugin has no record of sending the thread. Defaults to the current thread. Requires `organization`. Add `--json` for code. |
+| `bb sentry-traces export [thread-id]` | Prints the OTLP JSON the thread would send. Sends nothing. Defaults to the current thread and its newest finished turn. If the preview includes every turn, its last turn carries the thread's usage total when available. |
 
 Choose at most one of `--turns N` (1-50) and `--all` for `export`. Other
 options are `--running` (include the turn in progress), `--summary` (one
@@ -35,9 +36,10 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 | --- | --- | --- |
 | `dsn` | none | Sentry DSN. Secret. A DSN that cannot send is refused. |
 | `enabled` | `false` | Send traces. |
-| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. |
-| `environment` | none | Sentry environment identifier of up to 64 letters, digits, underscores, dots and hyphens. |
-| `excludedProjects` | none | bb project ids (from `bb project list`) whose threads are never sent. |
+| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles, branch names and free-text agent labels. |
+| `environment` | none | Sentry environment identifier of up to 64 letters, digits, underscores, dots and hyphens. Sentry reserves `None`. |
+| `excludedProjects` | none | bb project ids (from `bb project list`) whose turns are never sent. Related threads may be read with content capture off to place other turns. |
+| `organization` | none | Sentry organization slug (`acme`), hostname (`acme.sentry.io`), or the URL of one of its pages. Used by `link`, `status` and **View in Sentry**. The setting stays local. |
 | `commandPrograms` | none | More program names to report on command spans. |
 
 ## Rules
@@ -83,11 +85,12 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
 7. Error messages without content capture are sent only when they are a
    short code such as `overloaded_error`; other error text needs
    `captureContent`.
-8. A workflow run's workers share one trace, read from the Workflows plugin's
-   thread metadata and its `workflowRunView` RPC. If Workflows is disabled or
-   removed, or its metadata is unreadable, each worker exports on its own at
-   once. If Workflows fails for a moment, a worker's turns wait for it, for up
-   to 30 minutes. The run's own spans are sent when the run ends.
+8. A workflow run's workers share one trace. Workflows metadata names the
+   run and call, and its `workflowRunView` RPC must identify the worker as
+   that call's child. Workers export without workflow placement if the run
+   lookup is refused or invalid, the metadata does not match, or Workflows
+   is disabled or removed. A temporary failure delays export up to 30 minutes.
+   The run's own spans are sent when the run ends.
 9. Rate limit attributes (`bb.rate_limit.*`) are on a turn only when its
    provider reported rate limits to bb during the turn. The window ones
    (`bb.rate_limit.window`, `.window_status`, `.resets_in_ms`) are set only

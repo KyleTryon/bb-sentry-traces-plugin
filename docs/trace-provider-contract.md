@@ -133,12 +133,12 @@ batches across calls.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `trace.key` | yes | Your id for the trace. Threads with the same key share one trace. Sent as `bb.trace.key` only when it is a plain name (up to 80 letters, digits, `_`, `.`, `:`, `@`, `#` and `-`). |
+| `trace.key` | yes | Your id for the trace. Threads with the same key share one trace. Sent as `bb.trace.key` only when it meets the [identifier rules](#attributes). |
 | `trace.endedAt` | optional | When the trace ended. `null` while it can still grow. See [After a trace ends](#after-a-trace-ends). |
 | `trace.pipeline` | optional | The workflow or pipeline the trace belongs to. Sent as `gen_ai.pipeline.name` only when it is a plain name, as for `trace.key`. |
 | `trace.attributes` | optional | Attributes for every span of the trace, including spans the plugin builds itself. |
 | `parent` | optional | The `key` of the span this thread's turns hang under. A missing key, `null`, or a key absent from the latest snapshot at export time means the root. |
-| `agent.id`, `agent.name` | optional | The agent the thread runs as. Both labels are scrubbed for secrets and kept to one line of at most 80 characters. `name` becomes `gen_ai.agent.name`, the name Sentry lists agents by, and `id` is sent as `bb.agent.id`. Without either, the thread is named by its bb provider, such as `claude-code`. |
+| `agent.id`, `agent.name` | optional | The agent the thread runs as. Sentry groups runs by `gen_ai.agent.name`, which uses the first usable value from `name`, `id`, the bb provider id and `bb-agent`. `id` also becomes `bb.agent.id`, and `name` becomes `bb.agent.name` on the thread's workflow call. With capture off, `name` follows the same identifier rules as `trace.key`. `id` starts with a letter or digit and allows only letters, digits, `_` and `-`, up to 80 characters. Values shaped like secrets are dropped. With capture on, both are scrubbed and cut to one line of at most 80 characters. |
 | `model` | optional | The model to report when bb recorded none for a turn. Sent only when it reads as a model id. |
 | `attributes` | optional | Attributes for this thread's spans only. |
 
@@ -271,7 +271,7 @@ Output:
 | `pipeline`, `attributes` | optional | As in the thread context; they apply to every span. |
 | `spans[].key` | yes | Your id for the span, unique in the trace. Thread contexts and other spans refer to it. |
 | `spans[].parentKey` | optional | The parent span's key. Missing or unknown means the root. |
-| `spans[].name` | yes | The span's name, such as `example.step`. Use a single identifier of up to 80 characters using letters, digits, `_`, `.`, `#` and `-`. A colon can separate parts when the next part starts with a letter or underscore. Put ids in attributes. Other names use the span's `op`. |
+| `spans[].name` | yes | The span's name, such as `example.step`. Use one [identifier](#attributes) and put ids in attributes. Other names use the span's `op`. |
 | `spans[].op` | optional | The span's operation, such as `example.step` or `gen_ai.decide`. A plain name; anything else, or none, is sent as `<your plugin id>.span`. |
 | `spans[].start`, `.end` | yes | The span's times. |
 | `spans[].status` | optional | `ok` or `error`. |
@@ -360,10 +360,9 @@ it hangs.
 
 Workers join a run when the run has the named call and the call names their
 thread as its child. If Workflows refuses a run lookup or its answer fails
-validation, that worker exports on its own and other runs can still be
-looked up. When Workflows is disabled or removed, workers export on their
-own. When it fails for a moment, a worker's turns wait for it to answer again
-for up to 30 minutes and then go out on their own.
+validation, that worker exports without workflow placement and other runs
+can still be looked up. Workers also export without workflow placement if
+Workflows is disabled or removed, or a temporary failure lasts 30 minutes.
 
 ### Model calls
 
@@ -408,13 +407,14 @@ The plugin applies these key rules without regard to case:
   and `gen_ai.request.reasoning.level`. Trace and thread attributes are
   shared across spans, so these keys would misattribute usage and cost.
 
-With content capture off, strings must be identifiers of up to 80 ASCII
-letters, digits, `_`, `.`, `#` or `-` after trimming, with no recognized
-secret. A colon may separate identifier parts when the next part starts
-with a letter or underscore. Model attributes use model ids of up to 100
-characters, including namespaced and versioned forms. Reasoning levels
-use plain IDs. With content capture on, other attribute strings are
-scrubbed for secrets before they are cut.
+An identifier is up to 80 characters after trimming, with no recognized
+secret. It starts with an ASCII letter, digit or underscore. The remaining
+characters can also include `.`, `#` and `-`. A colon may separate parts
+when the next part starts with a letter or underscore. With content capture
+off, ordinary attribute strings must be identifiers. Model attributes use
+model ids of up to 100 characters, including namespaced and versioned forms.
+Reasoning levels use plain IDs. With content capture on, other attribute
+strings are scrubbed for secrets before they are cut.
 
 Prefix your attributes with your plugin's name, such as `example.run_id`.
 

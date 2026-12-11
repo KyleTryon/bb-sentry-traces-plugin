@@ -2,7 +2,6 @@
 import { WORKFLOW_LINK_WAIT_MS } from "./constants.js";
 import { type ExportContext, type WorkflowEntry } from "./types.js";
 import { workflowSpan } from "../integrations/providers/placement.js";
-import { agentLabel } from "../integrations/providers/schema.js";
 import { providerSpanId, providerTraceId, traceAttributes } from "../integrations/providers/spans.js";
 import { ROOT_KEY, type TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
@@ -60,7 +59,7 @@ async function workerAgents(ctx: ExportContext, provider: string, view: Workflow
     if (!call.childThreadId) continue;
     const claim = await ctx.providers.claim(call.childThreadId);
     if (claim?.provider === provider) {
-      agents.set(call.childThreadId, { agentId: agentLabel(claim.agentId), agentName: agentLabel(claim.agentName) });
+      agents.set(call.childThreadId, { agentId: claim.agentId, agentName: claim.agentName });
     }
   }
   return agents;

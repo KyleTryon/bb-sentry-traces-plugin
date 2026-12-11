@@ -126,10 +126,11 @@ are sent only with `captureContent`; without it, phases and calls are
 numbered.
 
 This reads each worker thread's Workflows metadata and the `workflowRunView`
-RPC of bb's bundled Workflows plugin. That RPC is internal to Workflows and
-may change. If it does, or Workflows is disabled or removed, workers export
-on their own, as any other thread. If Workflows fails for a moment, a worker's
-turns wait for it for up to 30 minutes, then go out on their own.
+RPC of bb's bundled Workflows plugin. The run must contain the worker's
+call, and the call must name the worker thread as its child. Workers with
+unmatched metadata, or a refused or invalid run lookup, export without
+workflow placement. The same applies if Workflows is disabled or removed.
+A temporary failure holds a worker's turns for up to 30 minutes.
 
 ## Trace providers
 
@@ -153,8 +154,9 @@ app, the CLI and agents cannot. The
 full.
 
 - **Agents get the provider's names.** A provider can name the agent a thread
-  runs as (`Senior Dev`); that becomes `gen_ai.agent.name`. A thread no
-  provider names is named by its bb provider (`claude-code`).
+  runs as (`senior-dev`), which becomes `gen_ai.agent.name`. Display names
+  such as `Senior Dev` need content capture. When the name cannot be sent,
+  the turn uses the agent's id or falls back to its bb provider name.
 - **A thread belongs to one provider**, the first to claim it, until it lets
   go or has not reported for 30 days, as when it was removed. Each thread
   keeps its own conversation. Claims are kept while export is off too, so a
@@ -169,6 +171,7 @@ full.
 - **Provider input is checked.** Attributes use the provider's own keys
   and can report usage on the provider's own model-call spans. With
   `captureContent` off, attribute strings must read as identifiers or model
-  ids. Agent labels can use spaces and are scrubbed before cutting. Provider
-  content fields are scrubbed and kept only with `captureContent`. See the
+  ids. With `captureContent` on, agent labels can use spaces and are scrubbed
+  before cutting. Provider content fields are scrubbed and kept only with
+  `captureContent`. See the
   [trace provider contract](trace-provider-contract.md#attributes).

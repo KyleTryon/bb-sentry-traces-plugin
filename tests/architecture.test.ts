@@ -119,4 +119,22 @@ describe("architecture", () => {
     expect(keys.length).toBeGreaterThan(50);
     expect(dropped).toEqual([]);
   });
+
+  it("documents every emitted attribute in the attribute tables", () => {
+    // List matching object keys that are not attributes here, with a reason. There are none today.
+    const nonAttributes = new Set<string>();
+    const documented = new Set(
+      readFileSync(join(ROOT, "../docs/attributes.md"), "utf8")
+        .split("\n")
+        .filter((line) => line.startsWith("|"))
+        .flatMap((line) => [...(line.split("|")[1] ?? "").matchAll(/`([^`]+)`/g)].map((match) => match[1])),
+    );
+    const keys = new Set([...graph.keys()].flatMap((file) =>
+      [...readFileSync(join(ROOT, file), "utf8").matchAll(
+        /["']((?:bb|gen_ai|sentry|service|deployment)\.[\w.]+|error\.type|process\.exit\.code)["']\s*:/g,
+      )].map((match) => match[1]!),
+    ));
+    expect(keys.size).toBeGreaterThan(50);
+    expect([...keys].filter((key) => !nonAttributes.has(key) && !documented.has(key)).sort()).toEqual([]);
+  });
 });

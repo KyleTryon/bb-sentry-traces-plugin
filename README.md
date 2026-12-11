@@ -15,12 +15,17 @@ This is a community plugin. It is not made or supported by Sentry.
 bb plugin install git:https://github.com/KyleTryon/bb-sentry-traces-plugin.git
 ```
 
-Requires bb 0.50.0 or later. To stay on a release line instead of the default
-branch, add a version range to the URL, such as `….git@^0.2.0`.
+Requires bb 0.50.0 or later. The command above tracks the default branch.
+To track tagged releases across version lines, append `@semver:*` to the
+quoted source URL. Use a narrower range to stay on a specific release line.
+
+```sh
+bb plugin install 'git:https://github.com/KyleTryon/bb-sentry-traces-plugin.git@semver:*'
+```
 
 ## Set up
 
-Nothing leaves your machine until you set a DSN and turn sending on:
+Automatic export starts when you set a DSN and turn sending on:
 
 ```sh
 bb plugin config sentry-traces set dsn 'https://<key>@o<org>.ingest.us.sentry.io/<project>'
@@ -32,7 +37,7 @@ stored as a secret setting and is never logged or printed. Then check the
 connection:
 
 ```sh
-bb sentry-traces test     # sends one small, made-up agent run
+bb sentry-traces test     # sends a synthetic request and a small linked trace
 bb sentry-traces status
 ```
 
@@ -46,13 +51,13 @@ unencrypted.
 
 ### Settings
 
-![The plugin's page in bb: its description and the settings Sentry DSN, Send traces to Sentry, Send conversation content, Environment, Projects not to send and Extra command programs, each with a line of help](docs/images/settings.png)
+![The plugin settings in bb, including the DSN and export controls. The table below also covers Sentry organization.](docs/images/settings.png)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `dsn` | none | The Sentry project to send to. A DSN that cannot send is refused when it is saved. Until one is set the plugin reports needs-configuration; a new DSN takes effect at once, and `bb plugin reload sentry-traces` clears the notice. |
 | `enabled` | `false` | Send traces. |
-| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles and branch names. See [What is sent](#what-is-sent). |
+| `captureContent` | `false` | Also send prompts, replies, the model's thinking, tool arguments and outputs, error text, thread titles, branch names and free-text agent labels. See [What is sent](#what-is-sent). |
 | `environment` | none | A name for Sentry's environment filter, such as `laptop`: up to 64 letters, digits, underscores, dots and hyphens. Sentry reserves `None`. |
 | `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose turns are never sent. Related threads may be read with content capture off to place other turns. |
 | `organization` | none | Your Sentry organization's slug (`acme`), hostname (`acme.sentry.io`), or the address of one of its pages. A self-hosted Sentry needs its `/organizations/<slug>/` address. Used for the **View in Sentry** thread menu action, `link`, and `status`. It is never sent. |
@@ -105,14 +110,14 @@ lists every attribute, with example queries.
 With `captureContent` off (the default), spans carry names, times, statuses,
 exit codes, the model, token counts and ids. They never carry prompts,
 replies, the model's thinking, command lines, file paths, tool arguments or
-outputs, error text or thread titles. Without the first prompt, Sentry lists
-each conversation as untitled.
+outputs, free-text errors, thread titles or free-text agent labels. Without
+the first prompt, Sentry lists each conversation as untitled.
 
 With `captureContent` on, spans also carry the prompt and any steering
 accepted during the turn, replies, each call's arguments and result, error
-text and the thread title. All of it is scrubbed of common secret shapes
-first, as a best effort, so only turn it on for a Sentry project you would
-trust with the transcript.
+text, the thread title and free-text agent labels. The plugin scrubs common
+secret shapes as a best effort, so only turn it on for a Sentry project you
+would trust with the transcript.
 
 [What is sent](docs/privacy.md) has the details.
 
@@ -129,7 +134,8 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
   key), what was sent, the last failure, and the trace providers that
   reported in the last 30 days. A plain HTTP DSN warning also appears at
   `dsn.warning` in JSON when applicable.
-- `test` sends one synthetic trace. It works while `enabled` is off.
+- `test` sends a synthetic request trace and a small linked trace. It works
+  while `enabled` is off.
 - `link` prints the address of a thread's conversation in Sentry, where
   every turn of it shows, whatever trace each went to. It needs the
   `organization` setting, asks Sentry nothing, and says so when the plugin
@@ -147,8 +153,8 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
 - **Usage is per turn at best**, and some agents report none: bb records no
   tokens for most ACP agents yet, and Claude Code's subagents are left out.
 - **Sentry prices the tokens** from the model id at list prices.
-- **A trace is a whole request.** It can run for hours, and Sentry's totals
-  for it cover every thread the request started.
+- **A trace can span a whole request.** It can run for hours. Sentry's totals
+  cover the turns sent in that trace.
 - **Spans take a few minutes** to show in Sentry.
 
 [Known limits](docs/limits.md) has the full list.
@@ -165,6 +171,8 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
   authors
 
 ## Development
+
+Use Node 22.12 or later on the Node 22 release line for local development.
 
 ```sh
 git clone https://github.com/KyleTryon/bb-sentry-traces-plugin.git

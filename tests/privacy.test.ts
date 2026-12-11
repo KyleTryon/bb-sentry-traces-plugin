@@ -145,16 +145,20 @@ describe("provider attributes", () => {
     expect(wire(withContent)).not.toMatch(/ghp_|hunter2|\\ud[89ab][0-9a-f]{2}/i);
   });
 
-  it("scrubs provider agent labels before cutting even with content off", () => {
+  it("scrubs provider agent labels before cutting with capture on and omits them with capture off", () => {
     const history = new History();
     history.turn();
     const trace = context({
       agentName: "Senior Dev ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
       agentId: `${"a".repeat(68)} ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`,
     });
-    const [root] = spansFor(oneTurn(history, false), false, trace);
+    const [root] = spansFor(oneTurn(history, true), true, trace);
     expect(attr(root!, "gen_ai.agent.name")).toBe("Senior Dev [redacted]");
     expect(attr(root!, "bb.agent.id")).toBe(`${"a".repeat(68)} [redacted]`);
+
+    const [redacted] = spansFor(oneTurn(history, false), false, trace);
+    expect(attr(redacted!, "gen_ai.agent.name")).toBe("claude-code");
+    expect(attr(redacted!, "bb.agent.id")).toBeUndefined();
   });
 
   it("keeps provider content from overriding attributes or spoofing protected keys", () => {
@@ -634,6 +638,8 @@ describe("the model's thinking", () => {
 });
 
 describe("free-text names", () => {
+  const token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
   const withCalls = (content: boolean) => {
     const history = new History();
     history.request("req-1").start("turn-1", "req-1");
@@ -703,26 +709,36 @@ describe("free-text names", () => {
     expect(spans.map((span) => span.name)).toContain("execute_tool Read /Users/x/secret/plan.md");
   });
 
-  it("caps a provider's agent name, spaces and all", () => {
+  it.each([
+    { agentName: `Senior Dev ${SECRETS.title}`, agentId: "developer", expectedName: "developer", expectedId: "developer" },
+    { agentName: "agent:review", agentId: SECRETS.path, expectedName: "agent:review", expectedId: undefined },
+    { agentName: `Senior Dev ${SECRETS.title}`, agentId: SECRETS.path, expectedName: "claude-code", expectedId: undefined },
+    { agentName: token, agentId: token, expectedName: "claude-code", expectedId: undefined },
+  ])("sends $expectedName for a provider's agent with content capture off", ({ agentName, agentId, expectedName, expectedId }) => {
     const history = new History();
     history.turn();
-    const spans = spansFor(oneTurn(history, false), false, context({ agentName: `Senior Dev ${"z".repeat(500)}` }));
-    expect(spans[0]!.name.startsWith("invoke_agent Senior Dev")).toBe(true);
-    expect(String(attr(spans[0]!, "gen_ai.agent.name")).length).toBeLessThanOrEqual(80);
+    const spans = spansFor(oneTurn(history, false), false, context({ agentName, agentId }));
+    expect(spans[0]!.name).toBe(`invoke_agent ${expectedName}`);
+    const names = spans.map((span) => attr(span, "gen_ai.agent.name")).filter((name) => name !== undefined);
+    expect(new Set(names)).toEqual(new Set([expectedName]));
+    expect(spans.every((span) => attr(span, "bb.agent.id") === expectedId)).toBe(true);
+    expect(wire(spans)).not.toContain(SECRETS.title);
+    expect(wire(spans)).not.toContain(SECRETS.path);
+    expect(wire(spans)).not.toContain(token);
   });
 
-  it("caps a provider's agent id on one line", () => {
+  it("scrubs a provider's agent name and id before cutting them with content capture on", () => {
     const history = new History();
     history.turn();
     const spans = spansFor(
-      oneTurn(history, false),
-      false,
-      context({ agentId: `agent\n${"x".repeat(200)}` }),
+      oneTurn(history, true),
+      true,
+      context({ agentName: `Senior\nDev ${token}`, agentId: `developer\t${token} ${"x".repeat(200)}` }),
     );
-    const id = String(attr(spans[0]!, "bb.agent.id"));
-    expect(id.length).toBeLessThanOrEqual(80);
-    expect(id).not.toMatch(/[\r\n]/);
-    expect(id.startsWith("agent ")).toBe(true);
+    expect(spans[0]!.name).toBe("invoke_agent Senior Dev [redacted]");
+    expect(attr(spans[0]!, "gen_ai.agent.name")).toBe("Senior Dev [redacted]");
+    expect(attr(spans[0]!, "bb.agent.id")).toBe(`developer [redacted] ${"x".repeat(58)}…`);
+    expect(wire(spans)).not.toContain(token);
   });
 });
 
@@ -962,7 +978,11 @@ describe("workflow runs without content capture", () => {
     expect(wire(spans)).not.toContain("TEXT");
   });
 
-  it("caps workflow call agent names and ids and strips model context tags", () => {
+  it.each([
+    { captureContent: false, agentId: "developer", agentName: "agent:review", id: "developer", name: "agent:review" },
+    { captureContent: false, agentId: SECRETS.path, agentName: `Senior Dev ${SECRETS.title}`, id: undefined, name: undefined },
+    { captureContent: true, agentId: "developer\nlead", agentName: "Senior\nDev", id: "developer lead", name: "Senior Dev" },
+  ])("sends workflow call agent fields $id and $name with capture set to $captureContent", ({ captureContent, agentId, agentName, id, name }) => {
     const spans = workflowSpans(
       run({
         id: "wf_7",
@@ -987,27 +1007,19 @@ describe("workflow runs without content capture", () => {
       "thr_one",
       {
         ...placement,
-        agents: new Map([
-          [
-            "thr_w1",
-            {
-              agentId: `id-line-1\n\tid-line-2-${"x".repeat(120)}`,
-              agentName: `Senior\nDev\t${"y".repeat(120)}`,
-            },
-          ],
-        ]),
+        agents: new Map([["thr_w1", { agentId, agentName }]]),
       },
-      false,
+      captureContent,
       1_800_000_040_000,
     );
     const sent = spans.find((span) => span.name.startsWith("workflow.call"))!;
     expect(attr(sent, "gen_ai.request.model")).toBe("claude-opus-4-6");
-    const agentId = String(attr(sent, "bb.agent.id"));
-    const agentName = String(attr(sent, "bb.agent.name"));
-    expect(agentId.length).toBeLessThanOrEqual(80);
-    expect(agentName.length).toBeLessThanOrEqual(80);
-    expect(agentId).not.toMatch(/[\r\n\t]/);
-    expect(agentName).not.toMatch(/[\r\n\t]/);
+    expect(attr(sent, "bb.agent.id")).toBe(id);
+    expect(attr(sent, "bb.agent.name")).toBe(name);
+    if (!captureContent) {
+      expect(wire(spans)).not.toContain(SECRETS.title);
+      expect(wire(spans)).not.toContain(SECRETS.path);
+    }
   });
 });
 

@@ -32,8 +32,8 @@ from what an agent ran up.
   thread counts the main agent's model calls only. The tokens of subagents it
   starts (Task or Agent) are left out, and for a background agent bb records
   only one token count with no input, output or cache split
-  (`bb.subagent.tokens`), which no cost can be worked out from. A thread that
-  delegates a lot shows less usage and cost in Sentry than it ran up.
+  (`bb.subagent.usage.total`), which no cost can be worked out from. A thread
+  that delegates a lot shows less usage and cost in Sentry than it ran up.
 - **Agents that report no tokens.** bb records no token usage for ACP agents
   yet, though most send it ([get-bb/bb#6968](https://github.com/get-bb/bb/issues/6968)).
   OpenCode reports its own running cost in USD, which is sent as
@@ -60,9 +60,9 @@ from what an agent ran up.
   the provider's own id does not reach bb's events.
 - **A workflow script's own code is not traced.** Its calls and the threads
   they spawn are; what the script does between calls is not.
-- **A workflow run links to the thread that started it by attribute only**
-  (`bb.workflow.origin_thread_id`). That thread's `bb_workflow_run` tool call
-  stays in its own trace.
+- **A standalone workflow run names its originating thread by attribute**
+  (`bb.workflow.origin_thread_id`). Inside a trace provider's trace, the
+  provider can also name a span to parent the workflow run.
 - **Threads are joined by time.** bb records no link from the call that
   spawned or messaged a thread to that thread, so the call a turn hangs
   under is the one running when the thread was created or the message sent.

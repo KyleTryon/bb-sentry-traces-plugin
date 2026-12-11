@@ -92,8 +92,8 @@ describe("trace providers", () => {
     }
 
     const agents = spans().filter((span) => span.name.startsWith("invoke_agent"));
-    // Agents carry the names their provider gives them, else its id.
-    expect(names(agents)).toEqual(["invoke_agent Lead", "invoke_agent Senior Dev", "invoke_agent docs"]);
+    // With capture off, a display name with spaces gives way to the agent id.
+    expect(names(agents)).toEqual(["invoke_agent Lead", "invoke_agent developer", "invoke_agent docs"]);
     expect(agents.map((span) => attr(span, "bb.agent.id"))).toEqual(["coordinator", "developer", "docs"]);
     expect(new Set(spans().map((span) => span.traceId))).toEqual(new Set([providerTraceId(P, KEY)]));
     expect(agents.map((span) => span.parentSpanId)).toEqual([

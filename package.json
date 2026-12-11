@@ -23,7 +23,8 @@
   ],
   "engines": {
     "bb": ">=0.50.0",
-    "bbPluginSdk": ">=0.6.157"
+    "bbPluginSdk": ">=0.6.157",
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },
   "bb": {
     "name": "Sentry Traces [Unofficial]",
@@ -54,7 +55,7 @@
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.157",
     "@types/better-sqlite3": "^7.6.12",
-    "@types/node": "^26.6.11",
+    "@types/node": "^22.20.8",
     "better-sqlite3": "^13.2.0",
     "cron-parser": "^5.10.7",
     "hono": "^4.13.23",

@@ -4,6 +4,10 @@ This page lists the attributes the plugin puts on its spans, for building
 Sentry dashboards, queries and alerts. For what leaves the machine with
 content capture off, see [What is sent](privacy.md).
 
+Each attribute below can be sent with content capture off when it applies,
+unless its row says it needs content capture. The `test` command sends its
+own fixed sample text regardless of the setting.
+
 Values that come from bb as words (a status, a mode, an id) are sent only
 when they read as a plain word; anything else is left out. The exceptions are
 listed with their attribute.
@@ -21,6 +25,16 @@ Sentry's own `gen_ai.usage.*` token counts are exempt.
 | `bb.install_kind` | How bb was installed: `desktop`, `npm` or `source`. Left out when bb does not say. |
 | `deployment.environment.name`, `deployment.environment`, `sentry.environment` | The `environment` setting when it is a valid environment identifier. |
 
+## Span names and status
+
+| Attribute | Meaning |
+| --- | --- |
+| `gen_ai.operation.name` | The operation Sentry uses for agent monitoring. This plugin sets `invoke_agent`, `chat`, `execute_tool` and `invoke_workflow`. |
+| `sentry.op` | Sentry's span operation. Agent, model, tool and workflow run spans prefix their operation with `gen_ai.`. Other operations include `bb.wait`, `bb.startup`, `bb.compaction`, `bb.error`, `bb.workflow.call` and `bb.workflow.phase`. Trace providers can name their own operations. |
+| `sentry.description` | The span's name where Sentry needs an explicit description, such as on waits and workflow phases. With content capture off it uses the same name as the span, such as `workflow.phase 1`. |
+| `error.type` | A short error code, such as `turn_failed`, `workflow_failed` or `workflow_call_failed`. Trace providers can supply a short code on their failed spans, with `error` as the fallback. |
+| `bb.inferred` | `true` when the plugin inferred model time or supplied a root span for a provider trace or deleted workflow run. |
+
 ## Every span of a turn
 
 Every span of a turn carries what kind of turn it was, the `chat` span with
@@ -30,6 +44,7 @@ calls by any of these without joining spans.
 | Attribute | Meaning |
 | --- | --- |
 | `gen_ai.conversation.id`, `bb.thread.id` | The thread. Sentry groups a thread's turns into one conversation. |
+| `bb.thread.title` | The scrubbed thread title. Only with content capture. |
 | `bb.thread.parent_id` | The thread that is this one's parent, when it has one, such as the thread that spawned it. Also sent when the parent's project is not sent. |
 | `bb.project.id`, `bb.provider.id` | The bb project, and the agent provider, such as `claude-code`. |
 | `bb.turn.id`, `bb.turn.index` | The turn and its position among the thread's top-level turns. Subagent turns share their parent turn's index. |
@@ -42,11 +57,6 @@ calls by any of these without joining spans.
 | `bb.thread.origin`, `bb.thread.hidden` | How the thread came to be, and whether it is hidden. |
 | `bb.environment.provider`, `bb.environment.workspace_kind` | The environment provider's id (a local checkout, a container, a cloud or custom provider; `custom` when the id is not a plain word), and the workspace kind: `managed-worktree`, `unmanaged-worktree` or `other`. |
 
-`gen_ai.request.reasoning.level`, the level the turn was requested with, is
-on the turn's `invoke_agent` span and its `chat` spans, where the cost is. It
-is not on tool calls or a subagent's run, which may reason at a level of its
-own.
-
 ## The turn's own span
 
 The turn's `invoke_agent` span also says where and how it ran.
@@ -54,7 +64,12 @@ The turn's `invoke_agent` span also says where and how it ran.
 | Attribute | Meaning |
 | --- | --- |
 | `bb.agent.role` | `turn` on the turn's own span, `subagent` on a subagent's run. Every `invoke_agent` span has one, so a widget can count turns with `bb.agent.role:turn`. |
+| `gen_ai.agent.name` | The agent on an agent run, chat or tool call. Uses the claimed agent's name, then its id, then the bb provider or `bb-agent`. Claim fields must be identifiers with content capture off. Subagents use their kind or `subagent`. |
 | `gen_ai.request.model`, `gen_ai.response.model` | The model the turn was requested with, and the one that answered, when each reads as a model identifier. |
+| `gen_ai.provider.name` | The model provider on the turn and its `chat` spans, inferred from the model name or bb provider when known. |
+| `gen_ai.request.reasoning.level` | The requested reasoning level when it reads as a plain id, on the turn's `invoke_agent` and `chat` spans and on workflow calls that report it. |
+| `gen_ai.input.messages` | The scrubbed prompt and accepted steering, in order, on the turn's own span and first `chat` span. Only with content capture on exported turns. |
+| `gen_ai.output.messages` | The scrubbed answer on the turn's own span, and replies and thinking on the `chat` spans that produced them. Only with content capture on exported turns. |
 | `bb.model_fallback.reason` | Why the provider fell back to another model mid-turn. A short code, or nothing, without content capture. |
 | `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. |
 | `bb.environment.branch` | The branch. Only with content capture, because bb names branches after the thread's title. |
@@ -120,10 +135,16 @@ Some queries over `bb.agent.role:turn` spans:
 ## Model time
 
 `chat <model>` spans are the model's time between calls, inferred from the
-gaps between events and marked `bb.inferred`. One `chat` span of each turn
-carries the turn's token usage (`gen_ai.usage.*`) or the agent's own cost
-(`gen_ai.cost.total_tokens`), so Sentry counts it once. `bb.phases` says what
-the model was doing in that time: `model`, `thinking`, `writing`.
+gaps between events. One `chat` span of each turn carries its reported usage
+or cost, so Sentry counts it once.
+
+| Attribute | Meaning |
+| --- | --- |
+| `bb.phases` | What the model was doing in that time: `model`, `thinking`, `writing`. |
+| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.total_tokens` | The turn's input, output and total token counts. |
+| `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens` | The input tokens read from or written to the cache. Omitted when zero. |
+| `gen_ai.usage.reasoning.output_tokens` | The turn's reasoning tokens, when reported and above zero. |
+| `gen_ai.cost.total_tokens` | The cost in USD reported by an agent that sends cost without token counts. |
 
 ## Tool calls
 
@@ -134,7 +155,10 @@ identifier is sent as `tool`.
 | Attribute | Meaning |
 | --- | --- |
 | `gen_ai.tool.name`, `gen_ai.tool.call.id` | The tool, and bb's id for the call. |
+| `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` | The scrubbed arguments and result of a tool call. Only with content capture. |
 | `bb.span.kind`, `bb.span.status` | What the call was (`command`, `tool`, `read`, `edit`, `search`, …) and how it ended. A failed subagent handoff keeps its failure even if its background task completes. |
+| `bb.span.detail` | A scrubbed detail from the event, such as a command line or file name. Only with content capture. |
+| `bb.span.background` | `true` on calls or subagent runs that ran in the background. |
 | `process.exit.code` | A command's exit code. |
 | `bb.command.program`, `bb.command.category` | For a command, the program it ran. See [Command programs](#command-programs). |
 | `bb.command.subcommand` | For a command, what it asked its program to do, such as `git commit`. See [Command subcommands](#command-subcommands). |
@@ -306,16 +330,18 @@ To find every line that pushed, filter on `bb.command.chain` containing
 ## Subagents
 
 A subagent shows as a handoff: the `execute_tool` span of the call that
-started it (`Agent`, or the tool itself, such as `Skill`) records the
-handoff in `gen_ai.transfer.target.name` and `gen_ai.transfer.mode`, with
-the subagent's own `invoke_agent <kind>` span and its tool calls nested
+started it (`Agent`, or the tool itself, such as `Skill`) records the handoff,
+with the subagent's own `invoke_agent <kind>` span and its tool calls nested
 under it.
 
 A subagent is named by its kind when bb records one in a structured field.
 A delegation that only has display text can supply a built-in kind such as
-`Explore` or `general-purpose`. Other display labels use `subagent`. Its
-`invoke_agent` span carries `bb.agent.role: subagent`, and
-`bb.subagent.usage.total`, the tokens it used, when its agent reports them.
+`Explore` or `general-purpose`. Other display labels use `subagent`.
+
+| Attribute | Meaning |
+| --- | --- |
+| `gen_ai.transfer.target.name`, `gen_ai.transfer.mode` | The subagent's name and the handoff mode, `return_to_caller`, on the call that started it. |
+| `bb.subagent.usage.total` | The tokens the subagent used, when its agent reports them. |
 
 ## Threads that start or message other threads
 
@@ -332,18 +358,20 @@ in the same trace, as a child span: one request is
 | `system` | A turn bb itself started (`bb.turn.initiator: system`), as when a child finishes and bb wakes its parent | The trace of the thread's latest earlier turn that bb did not start | That turn's `invoke_agent` span |
 
 The call is the one running in the other thread when the thread was created
-or the message sent: a `bb thread` command when there is one, else another
-`bb` command, else any call then running. When no call was running, the
-parent is the sending turn's `invoke_agent` span. A turn bb started with no
-prompt of its own, as when a background agent finishes, counts as `system`.
+or the message sent. A `bb thread` command ranks first, then another `bb`
+command, then any other call. Among equally ranked calls the one that
+started most recently wins. When no call was running, the parent is the
+sending turn's `invoke_agent` span. A turn bb started with no prompt of its
+own, as when a background agent finishes, counts as `system`.
 
 A turn that has no trace to join is the root of a trace of its own, and
 keeps its `bb.turn.cause`; its `bb.trace.root_thread_id` is then its own
 thread. That is a `system` turn whose earlier turn started more than 24
 hours before, or that has none, and a `spawn` or `message` turn whose
-sender is in a workflow run or a trace provider's trace. Turns beyond 12
-causal steps also start their own traces. Export settings and limits can
-leave the root or other spans missing without changing the trace ID.
+sender is in a workflow run or a trace provider's trace. A turn also starts
+its own trace beyond 12 causal steps or after a temporary placement failure
+outlasts the 15-minute wait. Export settings and limits can leave the root
+or other spans missing without changing the trace ID.
 
 `bb.trace.root_thread_id` is the same on every turn of a trace, however
 deep, so `bb.trace.root_thread_id:<thread id>` finds every span the
@@ -377,8 +405,10 @@ or provider trace, or when a deep chain splits. A call already sent when
 the child starts cannot gain a new link. Inside one trace the parent and
 child relation replaces the link.
 
-`sentry.link.type` is the only attribute a link carries: Sentry keeps no
-other attribute on a span link, and counts any other as dropped.
+| Attribute | Meaning |
+| --- | --- |
+| `sentry.link.type` | The relationship between the two spans, from the table above. The only attribute a span link carries. |
+
 `message_origin` is Sentry's own type for the span that sent the message
 this one handles; the others are this plugin's. Each link is marked sampled.
 The other thread's id is on the linked span itself, as `bb.thread.id`.
@@ -391,15 +421,31 @@ or group by links.
 
 ## Workflow runs and trace providers
 
-Every span of a [workflow run](how-it-works.md#workflow-runs) carries
-`bb.workflow.run_id`, `bb.workflow.name` and `bb.workflow.origin_thread_id`
-(the thread that started the workflow), and `gen_ai.pipeline.name` is the
-workflow's name. Calls carry `bb.workflow.call_id` and
-`bb.workflow.call.index`.
+These attributes describe [workflow runs](how-it-works.md#workflow-runs) and
+the traces that [trace providers](how-it-works.md#trace-providers) report.
+Providers can also supply their own keys under the
+[trace provider contract](trace-provider-contract.md).
 
-Every span of a [trace provider's](how-it-works.md#trace-providers) trace
-carries `bb.trace.provider`, `bb.trace.key` and the provider's own
-attributes, and `gen_ai.pipeline.name` when the provider names a pipeline.
-A thread a provider names an agent for carries `gen_ai.agent.name` and
-`bb.agent.id`. See the
-[trace provider contract](trace-provider-contract.md) for the rest.
+| Attribute | Meaning |
+| --- | --- |
+| `bb.workflow.run_id`, `bb.workflow.name`, `bb.workflow.origin_thread_id` | The run, the workflow, and the thread that started it. |
+| `gen_ai.pipeline.name` | The workflow name for a workflow in its own trace, or the pipeline name a trace provider supplies. |
+| `bb.workflow.status` | The run status, or `deleted` on a stand-in root for a run Workflows no longer has. |
+| `bb.workflow.call_id`, `bb.workflow.call.index` | The workflow call's id and index in the run. |
+| `bb.workflow.call.status` | The status of a workflow call. |
+| `bb.workflow.call.cached` | `true` when a call replayed an earlier result. |
+| `bb.workflow.call.thread_id` | The worker thread a call started, when it has one. |
+| `bb.workflow.call.provider_retries`, `bb.workflow.call.repairs` | The call's provider retry and repair attempt counts. Omitted when zero. |
+| `bb.workflow.phase` | The scrubbed phase name recorded on a workflow call. Only with content capture. |
+| `bb.workflow.phase.index` | The zero-based phase index, on the phase span and its calls. |
+| `bb.workflow.phase.calls` | The number of calls in a phase, on its phase span. |
+| `bb.agent.id` | The agent id supplied by a trace provider for a thread, also on its workflow call when available. Sent with capture off only when it is a plain id that does not look like a secret. With capture on, scrubbed and kept to one short line. |
+| `bb.agent.name` | The agent name supplied by a trace provider, on the workflow call for that agent's thread. Sent with capture off only when it is an identifier that does not look like a secret. With capture on, scrubbed and kept to one short line. |
+| `bb.trace.provider`, `bb.trace.key` | The provider and the trace key it reported. |
+| `bb.trace.state` | `open` when a provider trace aged out while still open, or `deleted` when its provider no longer has it. On the root span. |
+
+## Test traces
+
+| Attribute | Meaning |
+| --- | --- |
+| `bb.synthetic` | `true` on every span sent by `bb sentry-traces test`, regardless of the content capture setting. |

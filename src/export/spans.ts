@@ -27,10 +27,10 @@ import {
   providerTraceId,
   traceAttributes,
 } from "../integrations/providers/spans.js";
-import { agentLabel, sanitizeSharedAttributes } from "../integrations/providers/schema.js";
+import { providerAgent, sanitizeSharedAttributes } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { recap, rescrub, scrub, scrubLine } from "../core/scrub/cut.js";
-import { errorCode, modelName, plainId } from "../core/text.js";
+import { errorCode, identifier, modelName, plainId } from "../core/text.js";
 import { threadId, type TurnCause } from "../core/trace/cause.js";
 import { SUBAGENT } from "../core/trace/describe.js";
 import {
@@ -159,17 +159,6 @@ export function genAiProvider(providerId: string | null, model: string | null): 
   if (vendor) return VENDOR_NAMES[vendor] ?? vendor;
   if (!providerId) return null;
   return PROVIDER_NAMES[providerId] ?? providerId;
-}
-
-/** Agent names are what Sentry groups agents by; a long one is free text, not a name. */
-/**
- * The agent's name in Sentry: the one a trace provider gave, else bb's
- * provider. A provider's name may have spaces ("Senior Dev"), so it is only
- * kept to one short line.
- */
-function agentNameFor(thread: ThreadInfo, trace: TraceContext | null): string {
-  const given = agentLabel(trace?.agentName) ?? agentLabel(trace?.agentId);
-  return given || thread.providerId || "bb-agent";
 }
 
 /**
@@ -378,7 +367,8 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const links = options.links?.get(turn.id);
   const rootId = id("turn");
   const turnEnd = turn.end ?? Math.max(now, turn.start);
-  const agentName = agentNameFor(thread, trace);
+  const agent = providerAgent(trace, captureContent);
+  const agentName = agent.name ?? agent.id ?? identifier(thread.providerId) ?? "bb-agent";
   const model = modelName(turn.model ?? trace?.model);
   const provider = genAiProvider(thread.providerId, model);
 
@@ -389,7 +379,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
       ? {
           ...sanitizeSharedAttributes(trace.attributes, captureContent),
           ...traceAttributes(trace, captureContent),
-          "bb.agent.id": agentLabel(trace.agentId),
+          "bb.agent.id": agent.id,
         }
       : {}),
     ...(workflow ? workflowAttributes(workflow, !trace?.pipeline) : {}),
