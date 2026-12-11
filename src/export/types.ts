@@ -117,7 +117,7 @@ export interface TraceEntry extends TraceRef, RunEntry {
   seenVersion?: string | null;
 }
 
-/** The launching call and the root thread of the request it belongs to. */
+/** The workflow's parent span and the root thread of its request. */
 export interface WorkflowRequest {
   traceId: string;
   parentSpanId: string;

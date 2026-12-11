@@ -489,7 +489,7 @@ class Lookup {
   }
 }
 
-/** Finds a workflow's launching call using the same event history as thread placement. */
+/** Finds a workflow's origin turn and any identifiable launch using thread event history. */
 export async function workflowRequest(
   ctx: ExportContext,
   originThreadId: string,
@@ -502,13 +502,13 @@ export async function workflowRequest(
     if (!origin) return NOT_NOW;
     const turn = await lookup.turnAround(origin.id, at);
     const found = turn && callAt([turn], at, "workflow");
-    if (!found?.span) return null;
+    if (!found) return null;
     const where = await lookup.where(origin, found.turn);
     if (!where) return NOT_NOW;
     if (where.cause === null || at - where.rootStartedAt > MAX_TRACE_MS) return null;
     return {
       traceId: where.traceId,
-      parentSpanId: turnSpanId(origin.id, found.turn.id, found.span.id),
+      parentSpanId: turnSpanId(origin.id, found.turn.id, found.span?.id ?? "turn"),
       rootThreadId: where.rootThreadId,
     };
   } catch (cause) {

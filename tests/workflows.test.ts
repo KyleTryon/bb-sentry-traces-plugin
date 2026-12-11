@@ -130,21 +130,42 @@ describe("workflow runs", () => {
     expect(attr(root, "bb.trace.root_thread_id")).toBe(THREAD);
   });
 
-  it.each(["outside a turn", "without a call", "past the age limit"])("stays standalone when created %s", async (reason) => {
+  it.each([
+    { reason: "an unrelated shell call", commands: ["npm test"] },
+    { reason: "an unrelated bb call", commands: ["bb thread list"] },
+    { reason: "no active call", commands: [] },
+    { reason: "overlapping workflow launches", commands: ["bb workflows run first", "bb workflows run second"] },
+  ])("parents a workflow to its origin turn with $reason", async ({ commands }) => {
+    let createdAt = 0;
+    const { history, histories, emit, tick, spans } = await setup({
+      threads,
+      workflows: { metadata, view: () => view("succeeded", { createdAt }) },
+    });
+    history.request("launch").start("launch", "launch");
+    for (const [index, command] of commands.entries()) {
+      history.push("item/started", { item: { type: "commandExecution", id: `call-${index}`, command } }, "launch");
+    }
+    createdAt = history.wait(10).now;
+    history.wait(10).complete("launch");
+    histories['thr_w1'] = new History();
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+
+    const root = must(spans().find((one) => one.spanId === workflowRootSpanId(WF)), "workflow root");
+    expect(root.parentSpanId).toBe(turnSpanId(THREAD, "launch", "turn"));
+    expect(new Set(spans().map((one) => one.traceId))).toEqual(new Set([turnTraceId(THREAD, "launch", null)]));
+  });
+
+  it.each(["outside a turn", "past the age limit"])("stays standalone when created %s", async (reason) => {
     let createdAt = 0;
     const { history, histories, emit, tick, spans, clock } = await setup({
       threads,
       workflows: { metadata, view: () => view("succeeded", { createdAt }) },
     });
-    if (reason === "without a call") {
-      history.request("launch").start("launch", "launch");
-      createdAt = history.wait(10).now;
-      history.wait(10).complete("launch");
-    } else {
-      createdAt = launchingRun(history);
-      if (reason === "outside a turn") createdAt = history.now;
-      else clock.now += 25 * 60 * 60_000;
-    }
+    createdAt = launchingRun(history);
+    if (reason === "outside a turn") createdAt = history.now;
+    else clock.now += 25 * 60 * 60_000;
     histories['thr_w1'] = new History();
     histories['thr_w1'].turn();
     await emit("thread.idle", "thr_w1");

@@ -119,13 +119,13 @@ Every span of a child's turn also carries `bb.thread.parent_id`. See
 
 A bb Workflows run brings its phases, calls, and worker turns into one trace.
 For a run started during a thread's request, `invoke_workflow` hangs under
-the `execute_tool` span that was active when the run was created. When calls
-overlap, a recognizable workflow launch such as `bb workflows run` takes
-priority.
+the `execute_tool` span when exactly one recognizable launch, such as
+`bb workflows run`, was active at creation. Otherwise it hangs under the
+originating turn's `invoke_agent` span.
 
 Provider placement takes precedence when a trace provider claims the
 workflow's origin or worker. A run uses a standalone trace if the exporter
-finds no origin turn or active call, the request is older than 24 hours, or
+finds no active origin turn, the request is older than 24 hours, or
 the origin still cannot be read after a 15-minute wait. The exporter saves
 the placement before sending any worker turns or workflow spans, so
 retries and restarts keep it. Runs already recorded on upgrade retain their

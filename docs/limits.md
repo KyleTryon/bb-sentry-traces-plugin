@@ -61,8 +61,9 @@ from what an agent ran up.
 - **A workflow script's own code is not traced.** Its calls and the threads
   they spawn are; what the script does between calls is not.
 - **Workflow launch calls are matched by time.** A run uses its creation
-  time to find an active call in the originating thread, within the 24-hour
-  trace age limit. A standalone run identifies its origin through
+  time to find the originating turn, within the 24-hour trace age limit.
+  It hangs under that turn when there is no single recognizable launch
+  call. A standalone run identifies its origin through
   `bb.workflow.origin_thread_id`. Trace providers can name a parent span
   for runs in their traces.
 - **Threads are joined by time.** bb records no link from the call that

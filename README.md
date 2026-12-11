@@ -97,7 +97,8 @@ Export settings may leave gaps in a request's trace without changing its
 ID. Turns more than 12 causal steps from its root start their own traces.
 
 A [workflow run](docs/how-it-works.md#workflow-runs) and its workers join
-the request trace under the call that launched the run. A
+the request trace under the call that launched the run, or under the
+originating turn when the launch call is unclear. A
 [trace provider](docs/how-it-works.md#trace-providers) can specify its own
 placement.
 
