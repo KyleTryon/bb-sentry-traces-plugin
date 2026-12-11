@@ -1601,6 +1601,20 @@ describe("scrubber coverage", () => {
     expect(scrubSecrets(input)).not.toContain(secret);
   });
 
+  const long = `Zq9${"x7Kp".repeat(1_250)}`.slice(0, 5_000);
+  it.each([
+    ["bearer header", `curl -H 'Authorization: Bearer ${long}' x`],
+    ["bare authorization header", `Authorization: ${long}`],
+    ["api key header", `curl -H 'X-API-Key: ${long}' x`],
+    ["cookie header", `curl -H 'Cookie: sid=${long}' x`],
+    ["curl -u", `curl -u admin:${long} https://x`],
+    ["mysql -p", `mysql -u root -p${long} db`],
+  ])("redacts all of a 5,000-character credential in a %s", (_name, input) => {
+    const out = scrubSecrets(input);
+    expect(out).not.toContain("x7Kp");
+    expect(out).toContain("[redacted]");
+  });
+
   it("scrubs a JWT embedded after an identifier separator", () => {
     const token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
     expect(scrubSecrets(`MY_${token}`)).toBe("MY_[redacted]");
@@ -1683,6 +1697,8 @@ describe("scrubber speed", () => {
     ["_KEY", rep("A_KEY_")],
     ["PASS", rep("_PASS")],
     ["header", rep("Authorization: ")],
+    ["long header values", `Authorization: Bearer ${rep("x")} X-Api-Key: ${rep("y")} Cookie: ${rep("z ")}`],
+    ["long flag values", `curl -u a:${rep("b")} mysql -p${rep("c")}`],
     ["curl", `curl ${rep("-u ")}`],
     ["mysql", `mysql ${rep("-p ")}`],
     ["aws secret", rep("aws_secret ")],
