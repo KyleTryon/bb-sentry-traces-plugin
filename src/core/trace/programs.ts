@@ -241,8 +241,9 @@ const ADDED = new WeakMap<ProgramTable, ReadonlySet<string>>();
  */
 function lookup(word: string, table: ProgramTable): CommandProgram | null {
   const name = basename(word).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+  if (!PROGRAM_NAME.test(name)) return null;
   const hasPath = /[\\/]/.test(word);
-  for (const candidate of [name, name.replace(/-?\d+(?:\.\d+)*$/, "")]) {
+  for (const candidate of [name, unversioned(name)]) {
     const category = table.get(candidate);
     if (!category) continue;
     const projectScript =
@@ -250,6 +251,18 @@ function lookup(word: string, table: ProgramTable): CommandProgram | null {
     if (!projectScript) return { name: candidate, category };
   }
   return null;
+}
+
+/** Walk the numeric parts once, starting at the end. */
+function unversioned(name: string): string {
+  const digit = (index: number) => /[0-9]/.test(name.charAt(index));
+  let end = name.length;
+  if (!digit(end - 1)) return name;
+  while (digit(end - 1)) {
+    end--;
+    if (name[end - 1] === "." && digit(end - 2)) end--;
+  }
+  return name.slice(0, name[end - 1] === "-" ? end - 1 : end);
 }
 
 /**

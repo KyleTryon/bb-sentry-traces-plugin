@@ -148,5 +148,14 @@ from what an agent ran up.
   drops its remaining spans. Status counts them as dropped and does not
   count the run as sent. A payload Sentry rejects also leaves the
   remaining spans counted as dropped.
+- **Provider trace receipts stay in local storage.** The plugin keeps one
+  small receipt per retired trace so that a late turn or report cannot resend
+  its spans. The receipts have no expiry or count limit.
+- **Custom error codes are checked by shape.** With content capture off,
+  lowercase text separated by hyphens or underscores can pass as a code
+  even when it reads as a phrase. Trace providers should send a fixed code
+  and put any free-text explanation in content.
+- **OTLP response bodies are limited to 64 KiB.** A larger HTTP 2xx body
+  is treated as a rejected batch and is never retried.
 - Sentry's direct OTLP endpoint drops span events; this plugin sends none.
 - Spans take a few minutes to show in Sentry after they are sent.

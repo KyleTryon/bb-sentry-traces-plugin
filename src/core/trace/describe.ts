@@ -9,11 +9,12 @@
  * Charpentier. See THIRD_PARTY_NOTICES.md; the changes are listed in
  * `builder.ts`.
  */
+import { isIP } from "node:net";
 import { readCommand, type CommandProgram, type ProgramTable } from "./programs.js";
 import { basename, unwrapCommand } from "./shell.js";
 import { MAX_ARGS, MAX_ERROR, type Span, type SpanKind } from "./types.js";
 import { scrub, scrubLine } from "../scrub/cut.js";
-import { scrubValue } from "../scrub/value.js";
+import { redactArgs, scrubValue } from "../scrub/value.js";
 import { errorCode, record, text, toolName, type Json } from "../text.js";
 
 const MAX_TEXT = 160;
@@ -69,6 +70,7 @@ export const SUBAGENT = "subagent";
 const HANDOFF_TOOL = "Agent";
 /** Built-in kinds that can be recovered from a delegation's display text. */
 const DISPLAY_AGENT_KINDS = new Set(["general-purpose", "Explore", "Plan", "Bash"]);
+const HEX_ID = /^(?:[a-f0-9]{8,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 
 /**
  * A subagent's kind, when it is a plain identifier. It becomes an agent name
@@ -77,7 +79,9 @@ const DISPLAY_AGENT_KINDS = new Set(["general-purpose", "Explore", "Plan", "Bash
  */
 function agentKind(value: unknown): string | null {
   const kind = text(value).trim();
-  return kind.length <= 64 ? toolName(kind) : null;
+  // Dots can name hosts or files. Colon-qualified kinds must not be IPv6 addresses.
+  if (kind.length > 64 || kind.includes(".") || kind.toLowerCase() === "localhost" || isIP(kind)) return null;
+  return kind.split(":").some((part) => HEX_ID.test(part)) ? null : toolName(kind);
 }
 
 /** The first plain kind among the arguments that name one. */
@@ -143,7 +147,7 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
       // Only the vetted program name and subcommand are kept of the command without content.
       const base = { ...plain("command", "shell"), ...readCommand(command, content, programs) };
       if (!content) return base;
-      const display = typeof command === "string" ? command : command.join(" ");
+      const display = typeof command === "string" ? command : redactArgs(command).join(" ");
       return {
         ...base,
         detail: clip(display),

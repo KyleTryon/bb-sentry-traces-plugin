@@ -81,13 +81,13 @@ export function plainId(value: string | null | undefined): string | null {
 
 const MODEL_SLUG = "[A-Za-z0-9][\\w-]*";
 const MODEL_PART = String.raw`${MODEL_SLUG}(?:\.${MODEL_SLUG})*`;
-const MODEL_PREFIX = String.raw`(?:(?:(?:hf\.co|openrouter)/)?${MODEL_SLUG}/|accounts/${MODEL_SLUG}/models/)`;
+const MODEL_PREFIX = String.raw`(?:(?:${MODEL_SLUG}/){1,2}|hf\.co/${MODEL_SLUG}/|accounts/${MODEL_SLUG}/models/)`;
 // A numeric revision lets Vertex-style names through without accepting user@host.
 const MODEL_ID = new RegExp(
   String.raw`^${MODEL_PREFIX}?${MODEL_PART}(?::${MODEL_PART})?(?:@(?:\d+|v\d+(?:\.\d+){0,2}))?(?:\[\d+[km]\])?$`,
   "i",
 );
-const FILE_EXTENSION = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile|ts|tsx|js|jsx|py|json|yaml|yml|txt|md)(?:[:@[]|$)/i;
+const FILE_EXTENSION = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile|ts|tsx|js|jsx|py|json|yaml|yml|txt|md)(?=[/:@[]|$)/i;
 const LOCAL_MODEL_ROOT = /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc|srv|usr|Documents|src)\//i;
 const IP_ADDRESS = /^\d{1,3}(?:\.\d{1,3}){3}(?=[:@[]|$)/;
 

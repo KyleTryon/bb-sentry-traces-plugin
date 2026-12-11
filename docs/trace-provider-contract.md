@@ -275,7 +275,7 @@ Output:
 | `spans[].op` | optional | The span's operation, such as `example.step` or `gen_ai.decide`. A plain name; anything else, or none, is sent as `<your plugin id>.span`. |
 | `spans[].start`, `.end` | yes | The span's times. |
 | `spans[].status` | optional | `ok` or `error`. |
-| `spans[].errorType` | optional | A short, fixed reason for an error, such as `verify_failed` or `ENOENT`. A custom code can use up to 64 lowercase letters in groups separated by `_` or `-`. Other values use `error`. |
+| `spans[].errorType` | optional | A short, fixed reason for an error, such as `verify_failed` or `ENOENT`. A custom code has at least two groups of ASCII lowercase letters separated by `_` or `-`, with at most 64 characters including separators. Other values use `error`. |
 | `spans[].errorMessage` | optional | Free text about the error. Kept and sent only as [content](#content), cut to 300 characters. |
 | `spans[].kind` | optional | `client` for a call to a model, else `internal`. |
 | `spans[].attributes` | optional | The span's attributes. |
@@ -411,10 +411,21 @@ An identifier is up to 80 characters after trimming, with no recognized
 secret. It starts with an ASCII letter, digit or underscore. The remaining
 characters can also include `.`, `#` and `-`. A colon may separate parts
 when the next part starts with a letter or underscore. With content capture
-off, ordinary attribute strings must be identifiers. Model attributes use
-model ids of up to 100 characters, including namespaced and versioned forms.
-Reasoning levels use plain IDs. With content capture on, other attribute
-strings are scrubbed for secrets before they are cut.
+off, ordinary attribute strings must be identifiers.
+
+Model IDs are up to 100 characters after trimming. A segment starts with an
+ASCII letter or digit and can also contain underscores and hyphens. A model
+can start with up to two such vendor segments separated by slashes. The
+`hf.co/<vendor>/<model>` and `accounts/<vendor>/models/<model>` forms also
+pass. The final model has optional dot-separated segments and can end with
+a tag like `:q4` or `:3.5`, a revision like `@20250514` or `@v1.2.3`, or both
+in that order. A context suffix like `[1m]` is accepted and stripped on
+export. The plugin refuses drive letters, path roots like `Users/`, `home/`
+and `src/`, known file extensions, IP addresses and known secret shapes.
+
+Reasoning levels use plain IDs of up to 80 ASCII letters, digits, underscores
+or hyphens, starting with a letter or digit. With content capture on, other
+attribute strings are scrubbed for secrets before they are cut.
 
 Prefix your attributes with your plugin's name, such as `example.run_id`.
 

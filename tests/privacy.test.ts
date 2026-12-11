@@ -649,6 +649,7 @@ describe("free-text names", () => {
       ["t3", "bb_workflow_run"],
       ["t4", `x${"y".repeat(200)}`],
       ["t5", "mcp__bb-bridge__update_environment_directory"],
+      ["t6", `secret-tool ${token} ${"z".repeat(200)}`],
     ] as const) {
       history.item("turn-1", { type: "toolCall", id, tool, arguments: {} });
     }
@@ -707,6 +708,33 @@ describe("free-text names", () => {
   it("keeps them, scrubbed and capped, with content capture", () => {
     const spans = spansFor(withCalls(true), true);
     expect(spans.map((span) => span.name)).toContain("execute_tool Read /Users/x/secret/plan.md");
+    expect(spans.map((span) => span.name)).toContain(`execute_tool secret-tool [redacted] ${"z".repeat(136)}…`);
+    expect(wire(spans)).not.toContain(token);
+  });
+
+  it("redacts a whole credential passed as one command argument", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.item("turn-1", { id: "cmd", type: "commandExecution", command: ["tool", "--token", "abc123 secretpart"] });
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, true), true);
+    expect(wire(spans)).toContain("--token [redacted]");
+    expect(wire(spans)).not.toContain("secretpart");
+  });
+
+  it("uses the fallback for hostnames, IPs, filenames and hex IDs used as agent kinds", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    const kinds = ["db.internal.example", "localhost", "192.0.2.1", "plan.md", "c0ffee12deadbeef",
+      "2001:db8:abcd:abcd:abcd:abcd:abcd:abcd", "492f384d-a866-4a5a-8dd4-de1efada1191"];
+    for (const [index, kind] of kinds.entries()) {
+      history.item("turn-1", { type: "toolCall", id: `a${index}`, tool: "Agent", arguments: { subagent_type: kind } });
+      history.item("turn-1", { type: "delegation", id: `d${index}`, agentType: kind });
+    }
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, false), false);
+    expect(spans.filter((span) => span.name === "invoke_agent subagent")).toHaveLength(kinds.length * 2);
+    for (const kind of kinds) expect(wire(spans)).not.toContain(kind);
   });
 
   it.each([
@@ -770,6 +798,12 @@ describe("model names", () => {
     "C:PATH-TEXT",
     "home/me/models/PATH-TEXT",
     "Users/me/PATH-TEXT",
+    "home/me/PATH-TEXT",
+    "src/vendor/PATH-TEXT",
+    "c:/vendor/PATH-TEXT",
+    "vendor/other/192.168.0.1",
+    "vendor/other/PATH-TEXT.gguf",
+    "vendor/other/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
     "models/PATH-TEXT-finetune.safetensors",
     "a/b/c/d/PATH-TEXT",
     "Documents/secret/file",
@@ -804,7 +838,13 @@ describe("model names", () => {
     for (const text of [...NOT_MODELS, "", "x".repeat(101)]) expect(modelId(text), text).toBeNull();
   });
 
-  it.each(["claude-opus-4@20250514", "accounts/fireworks/models/llama-v3p3-70b-instruct"])(
+  it.each([
+    "claude-opus-4@20250514",
+    "accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "groq/openai/gpt-oss-120b",
+    "vercel/anthropic/claude-sonnet-4",
+    "lmstudio/qwen/qwen3-coder-30b",
+  ])(
     "exports the full provider model id %s with content off", (model) => {
       expect(modelId(model)).toBe(model);
       expect(modelName(`${model}[1m]`)).toBe(model);
@@ -1110,6 +1150,13 @@ describe("command programs", () => {
     "for f in secret*; do secret-tool $f; done",
     "$(secret-tool) arg",
   ];
+
+  it("quickly ignores a 100,000-digit program name with content off", () => {
+    const start = performance.now();
+    const { programs } = commands([`${"1".repeat(100_000)}x`], false);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(programs).toEqual([["other", "other"]]);
+  });
 
   it("sends other, and nothing of the command line, for a program not on the list", () => {
     const { programs, sent } = commands(SECRET_LINES, false);
