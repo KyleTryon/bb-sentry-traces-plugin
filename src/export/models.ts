@@ -6,7 +6,7 @@
  * Only the export reads it, never an event handler. Each read asks for bb's
  * stored list and waits at most a couple of seconds; lists are kept for ten
  * minutes, by host for providers whose catalog is the machine's and by
- * environment for those whose catalog is the workspace's. A model the list
+ * environment for those whose catalog is the workspace's, at most 50 at once. A model the list
  * lacks gets one fresh read per list in that time, for a model added since.
  * Any failure leaves the name check to decide.
  */
@@ -16,6 +16,8 @@ import { errorMessage, plainId } from "../core/text.js";
 
 /** How long bb's list is kept, and how often a miss may ask bb for a fresh one. */
 const LIST_KEEP_MS = 10 * 60_000;
+/** Lists kept at most: one per environment can otherwise grow without end. */
+const MAX_LISTINGS = 50;
 /** How long after a failed read the next one is tried. */
 const RETRY_AFTER_MS = 60_000;
 /** How long the export waits for bb to answer. */
@@ -125,8 +127,21 @@ export class ModelCatalog {
           refreshedAt: fresh ? now : (previous?.refreshedAt ?? null),
           failedAt: now,
         };
-    this.listings.set(key, listing);
+    this.keep(key, listing, now);
     return listing;
+  }
+
+  /** Saves a list, dropping those past their keep time and, past the cap, the least recently saved. */
+  private keep(key: string, listing: Listing, now: number): void {
+    for (const [other, kept] of this.listings) {
+      if (now - Math.max(kept.readAt, kept.failedAt ?? 0) >= LIST_KEEP_MS) this.listings.delete(other);
+    }
+    this.listings.delete(key);
+    this.listings.set(key, listing);
+    for (const other of this.listings.keys()) {
+      if (this.listings.size <= MAX_LISTINGS) break;
+      this.listings.delete(other);
+    }
   }
 
   private async read(providerId: string, scope: CatalogScope, fresh: boolean): Promise<Map<string, CatalogEntry> | null> {

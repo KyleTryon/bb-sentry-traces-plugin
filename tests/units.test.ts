@@ -2298,6 +2298,26 @@ describe("bb's model catalog", () => {
     await catalog.lookup({ ...scope, environmentId: "env_2" }, ["gpt-5"]);
     expect(models).toHaveBeenCalledTimes(calls);
   });
+
+  it("keeps at most 50 lists, and none past their ten minutes", async () => {
+    let now = 0;
+    // A workspace's catalog is kept by environment, so worktree threads each add one.
+    const models = vi.fn(async () => ({ ...answer(["gpt-5"]), providers: [{ id: "codex", capabilities: { modelCatalogScope: "workspace" } }] }));
+    const catalog = new ModelCatalog({ sdk: { providers: { models } }, log: { debug: () => undefined } } as never, () => now);
+    const kept = () => (catalog as unknown as { listings: Map<string, unknown> }).listings.size;
+    const lookup = (env: number) => catalog.lookup({ providerId: "codex", environmentId: `env_${env}` }, ["gpt-5"]);
+    for (let env = 0; env < 60; env++) await lookup(env);
+    expect(kept()).toBe(50);
+    // The oldest went first, so it is read again; a recent one is not.
+    const calls = models.mock.calls.length;
+    await lookup(59);
+    expect(models).toHaveBeenCalledTimes(calls);
+    await lookup(0);
+    expect(models).toHaveBeenCalledTimes(calls + 1);
+    now = 10 * 60_000;
+    await lookup(100);
+    expect(kept()).toBe(1);
+  });
 });
 
 describe("sent-trace receipts", () => {
