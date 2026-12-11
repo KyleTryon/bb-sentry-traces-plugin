@@ -353,35 +353,51 @@ describe("trace providers", () => {
     expect(sent).toHaveLength(before + 1);
   });
 
-  it("backs off a trace Sentry cannot take, and gives it up after 8 tries", async () => {
-    let status = 200;
+  it.each([false, true])("keeps only accepted spans at the retry limit (ended: %s)", async (ended) => {
+    let sweeping = false;
+    let recovered = false;
     let posts = 0;
-    const { bb, history, emit, tick, clock, claim, report } = await setup({
-      respond: () => {
-        posts++;
-        return status;
-      },
+    const { bb, history, emit, tick, clock, claim, report, sent, harness } = await setup({
+      respond: () => (!sweeping || ++posts === 8 || recovered ? 200 : 503),
     });
+    const steps = Array.from({ length: 450 }, (_, index) => span(`step-${index}`, { final: true }));
     await claim({ [THREAD]: context() });
-    await report(trace(true, [span("step-1")]));
+    await report(trace(ended, steps));
     history.turn();
     await emit("thread.idle");
-    status = 503;
-    const before = posts;
-    await tick();
-    expect(posts).toBe(before + 1);
-    // Not again at the next ticks: it waits a minute, then two, then four.
+    const before = sent.length;
+    sweeping = true;
     await tick();
     await tick();
-    expect(posts).toBe(before + 1);
+    await tick();
+    expect(posts).toBe(1);
     const entry = `trace:${P}/${KEY}`;
     expect(await bb.storage.kv.get(entry)).toMatchObject({ sentAt: null, failures: { attempts: 1 } });
     for (let round = 0; round < 12; round++) {
       clock.now += 61 * 60_000;
       await tick();
     }
-    expect(posts).toBe(before + 8);
-    expect(await bb.storage.kv.get(entry)).toMatchObject({ sentAt: expect.any(Number) as unknown, failures: null });
+    expect(posts).toBe(9);
+    expect(sent.slice(before).map((request) => request.spans.length)).toEqual([400]);
+    const status = await harness.behavior.runCli(["status", "--json"]);
+    expect(JSON.parse(status.stdout)).toMatchObject({
+      openTraces: ended ? 0 : 1,
+      stats: { spansDropped: ended ? 51 : 0, tracesSent: 0 },
+    });
+    if (ended) {
+      const stopped = await bb.storage.kv.get<{ sentAt: number | null; abandonedAt?: number }>(entry);
+      expect(stopped?.sentAt).toBeNull();
+      expect(stopped?.abandonedAt).toBeDefined();
+    } else {
+      expect(await bb.storage.kv.get(entry)).toMatchObject({
+        sentAt: null, failures: null, sentKeys: steps.slice(0, 400).map((one) => one.key),
+      });
+      recovered = true;
+      await report(trace(true, steps));
+      await tick();
+      const ids = sent.slice(before).flatMap((request) => request.spans.map((one) => one.spanId));
+      expect(ids.sort()).toEqual(["root", ...steps.map((one) => one.key)].map((key) => providerSpanId(P, KEY, key)).sort());
+    }
   });
 
   it("sends a trace once Sentry takes it again, after backing off", async () => {

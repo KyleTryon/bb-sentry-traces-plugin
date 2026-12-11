@@ -33,7 +33,7 @@ import { readCostTotal, readUsage } from "./read.js";
 import { forgetPlacementRoots } from "./links.js";
 import { clearRetry, retries, scheduleRetry } from "./retries.js";
 import { previewThread, exportThread } from "./thread.js";
-import { sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./runs.js";
+import { runFinishedAt, sweepTraces, sweepWorkflows, traceEntries, workflowEntries } from "./runs.js";
 import { excludes, resourceOf, targetOf } from "./settings.js";
 import {
   emptyStats,
@@ -47,7 +47,7 @@ import {
   recordSuccess,
   threadSendingSince,
 } from "./store.js";
-import type { ExportContext, ExportOutcome, ExporterDeps, ExportSettings, Stats, ThreadState } from "./types.js";
+import type { ExportContext, ExportOutcome, ExporterDeps, ExportSettings, RunEntry, Stats, ThreadState } from "./types.js";
 import { type ResourceInfo } from "../core/otlp.js";
 import { type SentryTarget } from "../sentry.js";
 import { threadGone, toThreadInfo, type ThreadInfo } from "../thread.js";
@@ -371,8 +371,8 @@ export class Exporter {
   }
 
   async queueSizes(): Promise<{ retries: number; openTraces: number; openWorkflows: number }> {
-    const open = (entries: Record<string, { sentAt: number | null }>) =>
-      Object.values(entries).filter((entry) => entry.sentAt === null).length;
+    const open = (entries: Record<string, RunEntry>) =>
+      Object.values(entries).filter((entry) => runFinishedAt(entry) === null).length;
     return {
       retries: Object.keys(await retries(this.ctx)).length,
       openTraces: open(await traceEntries(this.ctx)),

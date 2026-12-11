@@ -192,6 +192,34 @@ describe("workflow runs", () => {
     expect(ids.sort()).toEqual([workflowRootSpanId(WF), ...calls.map((one) => workflowCallSpanId(WF, one.id))].sort());
   });
 
+  it("reports unsent workflow spans and stops when the checkpoint exceeds 4,000 IDs", async () => {
+    let requests = 0;
+    let status = "running";
+    const calls = Array.from({ length: 4_500 }, (_, index) => call(index));
+    const { bb, histories, emit, tick, sent, clock, harness } = await setup({
+      threads,
+      workflows: { metadata, view: () => view(status, { phases: [], unphasedCalls: calls }) },
+      respond: () => (status === "succeeded" && ++requests === 12 ? 503 : 200),
+    });
+    histories['thr_w1'] = new History();
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    const before = sent.length;
+    status = "succeeded";
+    await tick();
+    expect(await bb.storage.kv.get(`workflow:${WF}`)).toMatchObject({ sentAt: null, abandonedAt: clock.now });
+    clock.now += 2 * 60_000;
+    await tick();
+    expect(requests).toBe(12);
+    const ids = sent.slice(before).flatMap((request) => request.spans.map((one) => one.spanId));
+    expect(ids).toHaveLength(4_400);
+    expect(new Set(ids).size).toBe(ids.length);
+    const json = await harness.behavior.runCli(["status", "--json"]);
+    expect(JSON.parse(json.stdout)).toMatchObject({ openWorkflows: 0, stats: { spansDropped: 101, workflowsSent: 0 } });
+    const statusText = await harness.behavior.runCli(["status"]);
+    expect(statusText.stdout).toContain("spans dropped: 101");
+  });
+
   it("names phases and calls by their labels with content capture", async () => {
     const { histories, emit, tick, sent } = await setup({
       settings: { captureContent: true },

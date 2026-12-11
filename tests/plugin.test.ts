@@ -944,6 +944,35 @@ describe("failures", () => {
     expect(attr(must(withUsage[0], "span with usage"), "gen_ai.usage.input_tokens")).toBe(10_100);
   });
 
+  it("reports unsent turn spans and stops when a retry would overflow the checkpoint", async () => {
+    let requests = 0;
+    const { bb, history, emit, tick, clock, spans, harness } = await setup({
+      respond: () => [4, 13].includes(++requests) ? 503 : 200,
+    });
+    await emit("thread.active");
+    history.request("req").start("t1", "req");
+    for (let index = 0; index < 4_500; index++) {
+      history.item("t1", { type: "commandExecution", id: `c${index}`, command: "ls" }, 10);
+    }
+    history.complete("t1");
+    await emit("thread.idle");
+    expect(spans()).toHaveLength(1_200);
+    clock.now += 2 * 60_000;
+    await tick();
+    clock.now += 4 * 60_000;
+    await tick();
+    expect(requests).toBe(13);
+    expect(spans()).toHaveLength(4_400);
+    expect(new Set(spans().map((span) => span.spanId)).size).toBe(4_400);
+    expect(await bb.storage.kv.get(`thread:${THREAD}`)).toMatchObject({ partial: null });
+    expect(await bb.storage.kv.list("retry:")).toEqual([]);
+    const status = await harness.behavior.runCli(["status", "--json"]);
+    expect(JSON.parse(status.stdout)).toMatchObject({ stats: { spansDropped: 101, turnsSent: 0 } });
+    history.turn();
+    await emit("thread.idle");
+    expect(requests).toBe(14);
+  });
+
   it("keeps a queued prompt's trace ID on retry after a background subagent completes", async () => {
     let requests = 0;
     let failAt = Infinity;

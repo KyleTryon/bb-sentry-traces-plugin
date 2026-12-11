@@ -121,6 +121,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               `  conversations: ${report.conversations ?? `set organization for links (bb plugin config ${CLI_NAME} set organization <slug>)`}`,
               `Sent: ${stats.turnsSent} turns, ${stats.spansSent} spans, ${stats.workflowsSent} workflow runs, ${stats.tracesSent} provider traces`,
               `  last success: ${ago(stats.lastSuccessAt, at)}`,
+              `  spans dropped: ${stats.spansDropped}`,
               `  failures: ${stats.failures}${stats.lastError ? ` (last ${ago(stats.lastFailureAt, at)}: ${stats.lastError})` : ""}`,
               `  waiting to retry: ${queues.retries} threads`,
               `  workflow runs in progress: ${queues.openWorkflows}`,

@@ -8,6 +8,8 @@ All notable changes to this plugin are listed here. Versions follow
 
 - Fixed retries of provider traces and workflow runs resending spans from
   batches Sentry already accepted.
+- Reported spans dropped when a send is rejected, a retry checkpoint
+  fills, or an ended run reaches its retry limit.
 - Kept a retried turn in the same trace when a background subagent
   completed between prompt acceptance and turn start.
 

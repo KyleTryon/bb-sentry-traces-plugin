@@ -137,7 +137,16 @@ from what an agent ran up.
   a 10-second send deadline across all its requests. A retry uses the
   accepted span IDs that were saved. If bb exits before it can save the
   checkpoint, the next instance may retry the send with the same IDs.
-  A provider trace or workflow run that needs more than 4,000 span IDs in
-  its checkpoint stops retrying to avoid resending accepted spans.
+- **Retry checkpoints have a size limit.** If a partial send needs more
+  than 4,000 IDs in its checkpoint, the exporter abandons the remaining
+  spans from that turn, provider trace, or workflow run. Status counts
+  those spans as dropped, and the exporter records the reason in the log.
+- **Provider traces and workflow runs have a retry limit.** After eight
+  failed attempts on an open provider trace, it keeps the accepted keys
+  and waits for a new snapshot or the open trace's expiry. An ended or
+  expired provider trace or an ended workflow run that reaches the limit
+  drops its remaining spans. Status counts them as dropped and does not
+  count the run as sent. A payload Sentry rejects also leaves the
+  remaining spans counted as dropped.
 - Sentry's direct OTLP endpoint drops span events; this plugin sends none.
 - Spans take a few minutes to show in Sentry after they are sent.
