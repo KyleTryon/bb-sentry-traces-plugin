@@ -275,7 +275,7 @@ Output:
 | `spans[].op` | optional | The span's operation, such as `example.step` or `gen_ai.decide`. A plain name; anything else, or none, is sent as `<your plugin id>.span`. |
 | `spans[].start`, `.end` | yes | The span's times. |
 | `spans[].status` | optional | `ok` or `error`. |
-| `spans[].errorType` | optional | A short, fixed reason for an error, such as `verify_failed` or `ENOENT`. A custom code has at least two groups of ASCII lowercase letters separated by `_` or `-`, with at most 64 characters including separators. Other values use `error`. |
+| `spans[].errorType` | optional | A short, fixed reason for an error, such as `verify_failed` or `ENOENT`. A custom code has two to four groups of ASCII lowercase letters separated by `_` or `-`, with at most 64 characters including separators. Every group must be a word from the plugin's list of error words (`errorCode` in `src/core/text.ts`), and the last one must say how it failed, such as `error`, `failed`, `exceeded`, `timeout`, `denied` or `invalid`: `verify_failed`, `parse_error`. Codes that bb or a known agent provider declares also pass. Other values use `error`. |
 | `spans[].errorMessage` | optional | Free text about the error. Kept and sent only as [content](#content), cut to 300 characters. |
 | `spans[].kind` | optional | `client` for a call to a model, else `internal`. |
 | `spans[].attributes` | optional | The span's attributes. |
@@ -340,6 +340,11 @@ trace ends, it has no root in Sentry.
 A snapshot is dropped a day after its trace was sent, or after 30 days when
 no turn was ever sent into its trace. The plugin keeps a small receipt for
 finished traces so later turns and reports cannot resend their structure.
+A span that starts more than 60 days before its trace was first seen, or
+more than a day after it would be sent, is not sent. A report whose spans
+all started that long ago, of a trace nothing was sent of, is not sent at
+all. A receipt is kept for 68 days, until no span the trace was sent with
+could pass that check.
 Use a new trace key for each new trace.
 
 ### Workflow runs

@@ -3,6 +3,7 @@
  * functions scrub a text first (see `secrets.ts`), so a cut cannot hide a
  * secret's shape.
  */
+import type { OtlpSpan } from "../otlp.js";
 import { head, oneLine, tail } from "../text.js";
 import { hasTailFence, needsWiderScrub, REDACTED, safeSingleLineTail, scrubSecrets } from "./secrets.js";
 
@@ -56,6 +57,41 @@ function scrubWindow(value: string, max: number, keepEnd: boolean, line = false)
   }
   // The larger window still has too little safe context to keep this text.
   return null;
+}
+
+/** How many strings in a JSON value are the marker as a whole. */
+function withheldInJson(value: unknown): number {
+  if (value === WITHHELD) return 1;
+  if (Array.isArray(value)) return value.reduce((total: number, item) => total + withheldInJson(item), 0);
+  if (typeof value === "object" && value !== null) return withheldInJson(Object.values(value));
+  return 0;
+}
+
+/** Withheld strings in one sent value: the value itself, or strings inside a value that is JSON. */
+function withheldInValue(value: string | undefined): number {
+  if (!value) return 0;
+  if (value === WITHHELD) return 1;
+  // Plain text that quotes the marker is not JSON, and is not counted.
+  if (!value.includes(WITHHELD) || !/^\s*[[{]/.test(value)) return 0;
+  try {
+    return withheldInJson(JSON.parse(value));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * How many values in `spans` were withheld as unsafe to cut, for `status`:
+ * a value that is the marker, or a JSON string in a value that is. Marker
+ * text that a prompt or reply quotes is not counted, and no text is read out.
+ */
+export function withheldIn(spans: readonly OtlpSpan[]): number {
+  let total = 0;
+  for (const span of spans) {
+    total += withheldInValue(span.status.message);
+    for (const { value } of span.attributes) if ("stringValue" in value) total += withheldInValue(value.stringValue);
+  }
+  return total;
 }
 
 /** The marker a cut leaves after the text it kept. The one place this format is written. */

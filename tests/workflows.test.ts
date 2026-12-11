@@ -6,7 +6,7 @@ import {
   workflowRootSpanId,
   workflowTraceId,
 } from "../src/integrations/workflows/ids.js";
-import { attr, History, SECRETS } from "./helpers.js";
+import { attr, History, SECRETS, withheldOnWire } from "./helpers.js";
 import { disposeHosts, KEY, must, names, P, setup, THREAD, type Setup } from "./host.js";
 
 afterEach(disposeHosts);
@@ -73,12 +73,33 @@ describe("workflow runs", () => {
     return at;
   }
 
+  it("marks the worker's turns as the workflow's only until its call finished", async () => {
+    const finishedAt = 1_800_000_600_000;
+    const running = { title: SECRETS.phaseTitle, detail: null, calls: [call(0, { finishedAt }), call(1)] };
+    const { histories, emit, spans } = await setup({
+      threads,
+      workflows: { metadata, view: () => view("succeeded", { phases: [running] }) },
+    });
+    histories['thr_w1'] = new History(finishedAt - 60_000);
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    // A person types into the worker thread once the call is over.
+    histories['thr_w1'].wait(120_000).turn();
+    await emit("thread.idle", "thr_w1");
+    const turns = spans().filter((one) => one.name.startsWith("invoke_agent") && attr(one, "bb.thread.id") === "thr_w1");
+    expect(turns.map((one) => attr(one, "bb.turn.cause"))).toEqual(["workflow", undefined]);
+  });
+
   it("puts a workflow launched mid-turn under its launching call", async () => {
     let createdAt = 0;
     let status = "running";
     const { history, histories, emit, tick, spans } = await setup({
       threads,
-      workflows: { metadata, view: () => view(status, { createdAt }) },
+      workflows: {
+        metadata,
+        // The worker's call is still running while its turn is exported.
+        view: () => view(status, { createdAt, phases: [{ title: SECRETS.phaseTitle, detail: null, calls: [call(0, { finishedAt: null, status: "running" }), call(1)] }] }),
+      },
     });
     createdAt = launchingRun(history, false);
     histories['thr_w1'] = new History(createdAt + 10_000);
@@ -90,7 +111,7 @@ describe("workflow runs", () => {
     expect(agent.traceId).toBe(traceId);
     expect(agent.parentSpanId).toBe(workflowCallSpanId(WF, "call_0"));
     expect(attr(agent, "bb.trace.root_thread_id")).toBe(THREAD);
-    expect(attr(agent, "bb.turn.cause")).toBeUndefined();
+    expect(attr(agent, "bb.turn.cause")).toBe("workflow");
     status = "succeeded";
     await tick();
     const root = must(spans().find((one) => one.spanId === workflowRootSpanId(WF)), "workflow root");
@@ -410,6 +431,25 @@ describe("workflow runs", () => {
     expect(JSON.parse(json.stdout)).toMatchObject({ openWorkflows: 0, stats: { spansDropped: 101, workflowsSent: 0 } });
     const statusText = await harness.behavior.runCli(["status"]);
     expect(statusText.stdout).toContain("spans dropped: 101");
+  });
+
+  it("counts a workflow call error withheld as unsafe to cut in status", async () => {
+    const pem = `-----BEGIN PRIVATE KEY-----\n${"MIIEow".repeat(190_000)}\n-----END PRIVATE KEY-----`;
+    const failed = { title: SECRETS.phaseTitle, detail: null, calls: [call(0), call(1, { status: "failed", error: pem })] };
+    const { harness, histories, emit, tick, spans } = await setup({
+      settings: { captureContent: true },
+      threads,
+      workflows: { metadata, view: () => view("failed", { phases: [failed] }) },
+    });
+    histories['thr_w1'] = new History();
+    must(histories['thr_w1'], "thr_w1").turn();
+    await emit("thread.idle", "thr_w1");
+    await tick();
+    const onWire = withheldOnWire(spans());
+    expect(onWire).toBeGreaterThan(0);
+    const json = JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as { stats: { textWithheld: number } };
+    expect(json.stats.textWithheld).toBe(onWire);
+    expect(JSON.stringify(json)).not.toContain("MIIEow");
   });
 
   it("names phases and calls by their labels with content capture", async () => {

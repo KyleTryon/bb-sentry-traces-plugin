@@ -84,11 +84,47 @@ function agentKind(value: unknown): string | null {
   return kind.split(":").some((part) => HEX_ID.test(part)) ? null : toolName(kind);
 }
 
-/** The first plain kind among the arguments that name one. */
-export function agentKindIn(args: Json): string | null {
+/**
+ * The kinds of agent that providers themselves define, sent without content.
+ * Any other kind, such as a user's own agent or a name the model made up, may
+ * say what the work is about, so it is `subagent` then.
+ */
+const KNOWN_AGENT_KINDS = new Set([
+  // Claude Code's built-in agents, as its Agent tool lists them.
+  "general-purpose",
+  "Explore",
+  "Plan",
+  "fork",
+  "claude",
+  "web-fetch",
+  "statusline-setup",
+  "output-style-setup",
+  "claude-code-guide",
+  "Bash",
+  // Not agent kinds but Claude Code's bundled skills, which a forked Skill runs as.
+  "code-review",
+  "security-review",
+  // Codex's agent roles.
+  "default",
+  "explorer",
+  "worker",
+  // OpenCode's subagents.
+  "general",
+  "explore",
+  // Gemini CLI's built-in subagent.
+  "codebase_investigator",
+  // Antigravity's research agent.
+  "research",
+]);
+
+/**
+ * The first plain kind among the arguments that name one. Without content,
+ * only a kind a provider defines.
+ */
+export function agentKindIn(args: Json, content: boolean): string | null {
   for (const key of AGENT_KIND_KEYS) {
     const kind = agentKind(args[key]);
-    if (kind) return kind;
+    if (kind && (content || KNOWN_AGENT_KINDS.has(kind))) return kind;
   }
   return null;
 }
@@ -97,8 +133,8 @@ export function agentKindIn(args: Json): string | null {
  * Read a structured kind first. A delegation's detail may be a task title,
  * so only known kinds pass through from that field.
  */
-function delegationKind(item: Json): string | null {
-  const own = agentKindIn(item);
+function delegationKind(item: Json, content: boolean): string | null {
+  const own = agentKindIn(item, content);
   if (own) return own;
   const detail = text(record(item['presentation'])['detail']);
   const separator = detail.indexOf(" · ");
@@ -193,7 +229,7 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
       return plain("compaction", "Compaction");
     case "delegation": {
       const background = item['background'] === true;
-      const agent = delegationKind(item) ?? SUBAGENT;
+      const agent = delegationKind(item, content) ?? SUBAGENT;
       const base = { ...plain("subagent", HANDOFF_TOOL), agent, background };
       return content ? { ...base, detail: clip(text(item['label']) || title) } : base;
     }
@@ -207,7 +243,7 @@ export function describe(item: Json, content: boolean, programs: ProgramTable): 
       const args = record(item['arguments']);
       if (isSubagentTool(tool, args)) {
         const background = args['run_in_background'] === true;
-        const agent = agentKindIn(args) ?? SUBAGENT;
+        const agent = agentKindIn(args, content) ?? SUBAGENT;
         const base = { ...plain("subagent", tool), agent, background };
         if (!content) return base;
         return {

@@ -32,7 +32,7 @@ Sentry's own `gen_ai.usage.*` token counts are exempt.
 | `gen_ai.operation.name` | The operation Sentry uses for agent monitoring. This plugin sets `invoke_agent`, `chat`, `execute_tool` and `invoke_workflow`. |
 | `sentry.op` | Sentry's span operation. Agent, model, tool and workflow run spans prefix their operation with `gen_ai.`. Other operations include `bb.wait`, `bb.startup`, `bb.compaction`, `bb.error`, `bb.workflow.call` and `bb.workflow.phase`. Trace providers can name their own operations. |
 | `sentry.description` | The span's name where Sentry needs an explicit description, such as on waits and workflow phases. With content capture off it uses the same name as the span, such as `workflow.phase 1`. |
-| `error.type` | A short error code, such as `turn_failed`, `workflow_failed` or `workflow_call_failed`. Trace providers can supply a short code on their failed spans, with `error` as the fallback. |
+| `error.type` | A short error code, such as `turn_failed`, `workflow_failed` or `workflow_call_failed`. Trace providers can supply a short code on their failed spans, with `error` as the fallback. A code must read as one, as described in the [trace provider contract](trace-provider-contract.md). |
 | `bb.inferred` | `true` when the plugin inferred model time or supplied a root span for a provider trace or deleted workflow run. |
 
 ## Every span of a turn
@@ -50,7 +50,7 @@ calls by any of these without joining spans.
 | `bb.turn.id`, `bb.turn.index` | The turn and its position among the thread's top-level turns. Subagent turns share their parent turn's index. |
 | `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
 | `bb.turn.initiator`, `bb.turn.source` | Who started the turn (`user`, `agent`, `system`) and how the prompt arrived (such as `spawn`). |
-| `bb.turn.cause` | What started the turn, which decides where it is in its trace: `user` (a person; the root of its own trace), `spawn` or `message` (another thread's call sent its prompt, and the turn is in that turn's trace), or `system` (bb started it, and it is in the trace of the thread's earlier turn). Left out for a turn in a workflow run or a trace provider's trace. See [threads that start or message other threads](#threads-that-start-or-message-other-threads). |
+| `bb.turn.cause` | What started the turn, which decides where it is in its trace: `user` (a person; the root of its own trace), `spawn` or `message` (another thread's call sent its prompt, and the turn is in that turn's trace), `system` (bb started it, and it is in the trace of the thread's earlier turn), or `workflow` (a bb Workflows call ran it in a worker thread: it started before the call finished, and it is under that call). Left out for a turn in a trace provider's trace that is not a workflow worker's, and for a turn typed into a worker thread after its call finished. See [threads that start or message other threads](#threads-that-start-or-message-other-threads). |
 | `bb.trace.root_thread_id` | The thread whose turn is the root of the trace: the thread's own id for a root turn. Also on workflow spans and worker turns when the run joins a request trace. Omitted in standalone workflow and provider traces. |
 | `bb.permission_mode` | The permission mode the turn ran with. |
 | `bb.service_tier` | The service tier the turn was requested with. |
@@ -64,7 +64,7 @@ The turn's `invoke_agent` span also says where and how it ran.
 | Attribute | Meaning |
 | --- | --- |
 | `bb.agent.role` | `turn` on the turn's own span, `subagent` on a subagent's run. Every `invoke_agent` span has one, so a widget can count turns with `bb.agent.role:turn`. |
-| `gen_ai.agent.name` | The agent on an agent run, chat or tool call. Uses the claimed agent's name, then its id, then the bb provider or `bb-agent`. Claim fields must be identifiers with content capture off. Subagents use their kind or `subagent`. |
+| `gen_ai.agent.name` | The agent on an agent run, chat or tool call. Uses the claimed agent's name, then its id, then the bb provider or `bb-agent`. Claim fields must be identifiers with content capture off. Subagents use their kind or `subagent`; with content capture off, only a kind an agent provider defines (see [privacy](privacy.md#with-content-capture-off)). |
 | `gen_ai.request.model` | The model the turn was requested with, as requested (`openrouter/anthropic/claude-opus-5-5`), without a context-window suffix such as `[1m]`. Sent only when bb's model catalog lists it, the `modelIds` setting names it, or it reads as a model id; see [which model names are sent](privacy.md#model-names). |
 | `gen_ai.response.model` | The model that answered, by the name Sentry prices it under: the last part of the id (`claude-opus-5-5`), without a leading `~`, `[1m]` or a routing-only suffix (`:nitro`, `:floor`, `:online`, `:exacto`, `:thinking`). `:free`, `:batch`, `:tee` and `:extended` stay: they are priced on their own. After a mid-turn fallback, the fallback model. For an alias such as `opus`, the model the provider reported running at the end of that model request (or its first report). An `id=name` entry of the `modelIds` setting gives the name. |
 | `gen_ai.provider.name` | Who the request went to, in OpenTelemetry's names: the gateway or provider the model was routed through (bb's catalog says, or the id's first part: `openrouter`, `zai-coding-plan`), then the model's family (`claude` is `anthropic`), then the bb provider: `claude-code` is `anthropic`, `codex` is `openai`, and any other provider id is sent as written when it is a plain identifier. Slugs with an OpenTelemetry name use it (`mistralai` is `mistral`, `x-ai` is `x_ai`, `bedrock` is `aws.bedrock`); other gateways are sent as their own slug. Sent with a withheld model too, as it names no model. |
@@ -360,6 +360,7 @@ in the same trace, as a child span: one request is
 | `spawn` | The first turn of a thread another thread's call spawned | The trace of the turn that spawned it | The `execute_tool` span of the call that spawned it |
 | `message` | A turn another thread's message started | The trace of the turn that sent it | The `execute_tool` span of the call that sent it |
 | `system` | A turn bb itself started (`bb.turn.initiator: system`), as when a child finishes and bb wakes its parent | The trace of the thread's latest earlier turn that bb did not start | That turn's `invoke_agent` span |
+| `workflow` | A turn of a worker thread that started while its bb Workflows call ran | The workflow run's trace, or the trace of the request that launched the run | The `workflow.call` span of its call |
 
 The call is the one running in the other thread when the thread was created
 or the message sent. A `bb thread` command ranks first, then another `bb`
@@ -382,8 +383,9 @@ deep, so `bb.trace.root_thread_id:<thread id>` finds every span the
 thread's requests caused, and the sum of `gen_ai.cost.total_tokens` over it
 is what they cost. `bb.thread.parent_id:<thread id>` finds a thread's
 children, one level down. Workflow worker turns in a request trace share
-its `bb.trace.root_thread_id` and omit `bb.turn.cause`. Standalone workflow
-runs and provider traces omit both attributes.
+its `bb.trace.root_thread_id` and carry `bb.turn.cause: workflow`, as do
+the worker turns of a standalone run. Standalone workflow runs omit
+`bb.trace.root_thread_id`, and provider traces omit both attributes.
 
 A turn that spawned a thread can wait for its first turn to start, up to
 15 minutes after the thread was created. It waits if it is in a workflow

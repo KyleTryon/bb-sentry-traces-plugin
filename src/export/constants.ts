@@ -97,6 +97,18 @@ export const MAX_WAITING_TURNS = 50;
  * Storage takes 256KB per value; past this, the rest waits for the trace's end.
  */
 export const MAX_SENT_KEYS_BYTES = 96 * 1024;
+/**
+ * A provider trace with a span that starts further back than this, or further
+ * ahead than `PROVIDER_SPAN_MAX_AHEAD_MS`, is not sent. That bounds when any
+ * of its spans can be sent, so its receipt need not be kept for ever.
+ */
+export const PROVIDER_SPAN_MAX_AGE_MS = 60 * 24 * 60 * 60_000;
+export const PROVIDER_SPAN_MAX_AHEAD_MS = 24 * 60 * 60_000;
+/**
+ * How long a sent trace's receipt is kept: past this, every span it was sent
+ * with started too long ago to be sent again, with a week to spare.
+ */
+export const RECEIPT_KEEP_MS = PROVIDER_SPAN_MAX_AGE_MS + PROVIDER_SPAN_MAX_AHEAD_MS + 7 * 24 * 60 * 60_000;
 /** What is kept of a thread untouched for this long, and without a retry, is dropped. */
 export const THREAD_KEEP_MS = 90 * 24 * 60 * 60_000;
 export const PRUNE_EVERY_MS = 24 * 60 * 60_000;

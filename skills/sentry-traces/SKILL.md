@@ -19,7 +19,7 @@ Automatic export starts when a DSN is set and `enabled` is on.
 
 | Command | Effect |
 | --- | --- |
-| `bb sentry-traces status` | Shows whether export is on, the Sentry host and project, counts, the last failure, and the trace providers that reported in the last 30 days. Add `--json` for code. A plain HTTP DSN warning appears at `dsn.warning` when applicable. |
+| `bb sentry-traces status` | Shows whether export is on, the Sentry host and project, counts (including spans dropped and values withheld as unsafe to cut, `stats.textWithheld`), the last failure, and the trace providers that reported in the last 30 days. Add `--json` for code. A plain HTTP DSN warning appears at `dsn.warning` when applicable. |
 | `bb sentry-traces test` | Sends a synthetic request trace and a small linked trace with fixed text. Prints the request's trace id. Works while `enabled` is off. |
 | `bb sentry-traces link [thread-id]` | Prints the Sentry conversation URL and says when the plugin has no record of sending the thread. Defaults to the current thread. Requires `organization`. Add `--json` for code. |
 | `bb sentry-traces export [thread-id]` | Prints the OTLP JSON the thread would send. Sends nothing. Defaults to the current thread and its newest finished turn. If the preview includes every turn, its last turn carries the thread's usage total when available. |
@@ -130,7 +130,8 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
     turn that sent its prompt, under the `bb thread spawn` or `bb thread
     tell` call; a turn bb started is under the thread's latest turn that bb
     did not start, when that one began in the last 24 hours. `bb.turn.cause`
-    (`user`, `spawn`, `message`, `system`) says which, and
+    (`user`, `spawn`, `message`, `system`, or `workflow` for a Workflows
+    worker's turn) says which, and
     `bb.trace.root_thread_id` names the thread at the trace's root. A root or
     other span can be missing because its project was excluded or export
     skipped the turn. A turn more than 12 causal steps from the original

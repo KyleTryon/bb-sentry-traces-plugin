@@ -20,6 +20,7 @@ import {
   DISPOSE_WAIT_MS,
   INCLUDED_SINCE_KEY,
   OPEN_RUN_KEEP_MS,
+  RECEIPT_KEEP_MS,
   PROVIDER_QUIET_MS,
   PRUNE_EVERY_MS,
   PRUNED_AT_KEY,
@@ -337,6 +338,7 @@ export class Exporter {
       }
     }
     await this.providers.dropStrayParts();
+    await this.providers.pruneReceipts(RECEIPT_KEEP_MS);
     for (const [provider, record] of await this.providers.reporters()) {
       if (now - record.lastReportAt > PROVIDER_QUIET_MS) await this.providers.forgetReporter(provider);
     }
@@ -408,7 +410,7 @@ export class Exporter {
     return this.ctx.models.status();
   }
 
-  recordSuccess(sent: { turns: number; spans: number; traces?: number; workflows?: number }): Promise<void> {
+  recordSuccess(sent: { turns: number; spans: number; traces?: number; workflows?: number; textWithheld?: number }): Promise<void> {
     return recordSuccess(this.ctx, sent);
   }
 

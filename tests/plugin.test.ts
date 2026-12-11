@@ -2,7 +2,7 @@ import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spanIdFor, traceIdFor, type OtlpSpan } from "../src/core/otlp.js";
 import { RETRY_BASE_MS } from "../src/export/constants.js";
-import { attr, eventsList, History, SECRETS } from "./helpers.js";
+import { attr, eventsList, History, SECRETS, withheldOnWire } from "./helpers.js";
 import {
   agentTurns,
   backgroundTurn,
@@ -843,6 +843,68 @@ describe("content capture", () => {
       expect(output).toContain(retained);
       expect(output).not.toContain(secret);
     }
+  });
+
+  it("counts the values sent as withheld in status, and never prints them", async () => {
+    const { harness, history, emit, spans } = await setup({ settings: { captureContent: true } });
+    const status = async () => JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as { stats: Record<string, unknown> };
+    expect((await status()).stats["textWithheld"]).toBe(0);
+    history.request("req-1").start("turn-1", "req-1");
+    const key = `-----BEGIN PRIVATE KEY-----\n${"MIIEow".repeat(190_000)}\n-----END PRIVATE KEY-----`;
+    history.item("turn-1", { type: "agentMessage", id: "reply", text: key }, 100);
+    history.complete("turn-1");
+    await emit("thread.idle");
+    const sent = withheldOnWire(spans());
+    expect(sent).toBeGreaterThan(0);
+    expect((await status()).stats["textWithheld"]).toBe(sent);
+    const text = (await harness.behavior.runCli(["status"])).stdout;
+    expect(text).toContain(`text withheld (unsafe to cut): ${sent}`);
+    expect(text).not.toContain("MIIEow");
+    // A turn with nothing withheld adds nothing.
+    history.turn();
+    await emit("thread.idle");
+    expect((await status()).stats["textWithheld"]).toBe(sent);
+  });
+
+  it("counts withheld values once across a partial send and its retry, and only those Sentry took", async () => {
+    let calls = 0;
+    const { harness, history, emit, tick, clock, spans } = await setup({
+      settings: { captureContent: true },
+      respond: () => (++calls === 2 ? 503 : 200),
+    });
+    history.request("req-1").start("turn-1", "req-1");
+    const key = `-----BEGIN PRIVATE KEY-----\n${"MIIEow".repeat(190_000)}\n-----END PRIVATE KEY-----`;
+    // More spans than one request takes, with withheld command lines in each request.
+    for (let n = 0; n < 450; n++) {
+      const command = n % 150 === 0 || n === 449 ? key : "ls";
+      history.item("turn-1", { type: "commandExecution", id: `c${n}`, command }, 1);
+    }
+    history.complete("turn-1");
+    await emit("thread.idle");
+    const status = async () => (JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as { stats: { textWithheld: number } }).stats;
+    expect(calls).toBe(2);
+    const first = withheldOnWire(spans());
+    expect(first).toBeGreaterThan(0);
+    expect((await status()).textWithheld).toBe(first);
+    clock.now += 2 * 60 * 60_000;
+    await tick();
+    const accepted = withheldOnWire(spans());
+    expect(accepted).toBeGreaterThan(first);
+    expect((await status()).textWithheld).toBe(accepted);
+  });
+
+  it("does not count marker text that a prompt or reply quotes", async () => {
+    const { harness, history, emit, spans } = await setup({ settings: { captureContent: true } });
+    const quote = 'The marker "[… content withheld: unsafe to cut]" shows text was held back. [… content withheld: unsafe to cut]';
+    history.request("req-1", quote).start("turn-1", "req-1");
+    // Plain text, not JSON, that quotes the marker in double quotes.
+    history.item("turn-1", { type: "commandExecution", id: "c0", command: 'echo "[… content withheld: unsafe to cut]"' }, 10);
+    history.item("turn-1", { type: "agentMessage", id: "reply", text: quote }, 100);
+    history.complete("turn-1");
+    await emit("thread.idle");
+    expect(JSON.stringify(spans())).toContain("content withheld: unsafe to cut");
+    const json = JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as { stats: { textWithheld: number } };
+    expect(json.stats.textWithheld).toBe(0);
   });
 
   it("sends tool arguments scrubbed string by string, with their JSON whole", async () => {

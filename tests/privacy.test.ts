@@ -23,7 +23,7 @@ import type { TraceContext } from "../src/integrations/providers/types.js";
 import { workflowSpans } from "../src/integrations/workflows/spans.js";
 import { parseDsn, sendSpans } from "../src/sentry.js";
 import type { ThreadInfo } from "../src/thread.js";
-import { attr, DSN, History, SECRETS } from "./helpers.js";
+import { attr, DSN, History, SECRETS, SLOW_PATH_MS } from "./helpers.js";
 import { disposeHosts, setup } from "./host.js";
 import type { OtlpSpan } from "../src/core/otlp.js";
 
@@ -458,6 +458,77 @@ describe("error text without content capture", () => {
     }
   });
 
+  it("keeps the codes providers and bb send, and refuses phrase-like strings", () => {
+    const real = [
+      // Anthropic, OpenAI and Codex error types.
+      "overloaded_error", "rate_limit_error", "invalid_request_error", "authentication_error", "permission_error",
+      "not_found_error", "request_too_large", "api_error", "billing_error", "timeout_error",
+      "insufficient_quota", "context_length_exceeded", "rate_limit_exceeded", "model_not_found", "usage_limit_reached",
+      // bb's own reasons and this plugin's fixed types.
+      "manual-stop", "budget-exceeded", "child-failed", "child-interrupted", "connection-failed",
+      "context-window-exceeded", "host-connection-lost", "queued-failed", "rate-limit", "rate-limited",
+      "stop-interrupt", "thread-rollback-failed", "too-many-failed-attempts", "provider-turn-idle",
+      "provider_error", "tool_error", "handler_error", "transport_error", "unknown_error", "command_failed",
+      // The trace provider contract's examples.
+      "verify_failed", "decide_failed",
+      // Claude Code's result subtypes.
+      "error_max_turns", "error_during_execution", "error_max_budget_usd", "error_max_structured_output_retries",
+      // Codex's error kinds, in snake case.
+      "bad_request", "context_window_exceeded", "usage_limit_exceeded", "http_connection_failed",
+      "response_stream_connection_failed", "internal_server_error", "sandbox_error",
+      "response_stream_disconnected", "response_too_many_failed_attempts", "server_overloaded",
+      // gRPC and Gemini status codes.
+      "resource_exhausted", "deadline_exceeded", "invalid_argument", "permission_denied",
+      "failed_precondition", "already_exists", "out_of_range", "data_loss",
+      // OpenAI's API error codes.
+      "invalid_api_key", "invalid_prompt", "invalid_organization", "invalid_project", "invalid_value", "invalid_type",
+      "invalid_image", "invalid_image_url", "missing_required_parameter", "unknown_parameter", "unsupported_parameter",
+      "unsupported_value", "string_above_max_length", "content_policy_violation", "unsupported_country_region_territory",
+      "server_error",
+      // bb's interaction cancel reasons.
+      "server-restarted", "thread-deleted", "plugin-disposed", "request-aborted", "thread-stopped",
+    ];
+    for (const code of real) expect(errorCode(code), code).toBe(code);
+    const phrases = [
+      "fire-bob-on-friday", "fire-bob", "acme-prod-db", "layoffs_q", "merger-with-acme", "call-the-lawyer",
+      "layoffs-failed-again-today", "reorganization_failed", "secret_plan_error_now",
+      // A plain word next to an error word is not a code.
+      "cancer_found", "hiv_found", "affair_found", "tumor_found", "bob_killed", "acme_lost", "stop_bob",
+      "abort_merger", "merger_failed", "layoff_failed", "bob_not_found", "kyle_login_failed", "acme_rate_limit",
+    ];
+    for (const phrase of phrases) expect(errorCode(phrase), phrase).toBeNull();
+
+    // A refused code is sent as the fixed fallback, never as written.
+    for (const phrase of phrases) {
+      const history = new History();
+      history.request("req-1").start("turn-1", "req-1");
+      history.push("provider/error", { message: phrase }, "turn-1");
+      history.complete("turn-1", "failed", phrase);
+      const spans = spansFor(oneTurn(history, false), false);
+      expect(wire(spans), phrase).not.toContain(phrase);
+      expect(spans[0]!.status).toEqual({ code: 2, message: "turn failed" });
+    }
+  });
+
+  it("keeps every error code bb's SDK declares", () => {
+    const types = (file: string) => readFileSync(`node_modules/@get-bb/plugin-sdk/bundled-types/${file}`, "utf8");
+    const keys = (block: string) => [...block.matchAll(/"([^"]+)": "\1"/g)].map((match) => match[1]!);
+    const bridge = types("bb-plugin-sdk-provider-bridge.d.ts");
+    const start = bridge.indexOf("declare const providerErrorCategorySchema");
+    const categories = keys(bridge.slice(start, bridge.indexOf("}>", start)));
+    const sdk = types("bb-plugin-sdk.d.ts");
+    const cancel = /type PluginInteractionCancelReason = ([^;]+);/.exec(sdk)![1]!;
+    const cancelReasons = [...cancel.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+    const app = types("bb-plugin-sdk-app.d.ts");
+    const at = app.indexOf('ZodLiteral<"system/thread/interrupted">');
+    const interrupted = app.slice(app.lastIndexOf("cause:", at), at);
+    const interruptReasons = [...keys(interrupted), ...[...interrupted.matchAll(/ZodLiteral<"([^"]+)">/g)].map((match) => match[1]!)];
+    expect(categories).toContain("max-turns");
+    expect(cancelReasons).toContain("server-restarted");
+    expect(interruptReasons).toEqual(expect.arrayContaining(["manual-stop", "host-connection-lost"]));
+    for (const code of [...categories, ...cancelReasons, ...interruptReasons]) expect(errorCode(code), code).toBe(code);
+  });
+
   it("sends the context window as numbers only", () => {
     const history = new History();
     history.request("req-1").start("turn-1", "req-1");
@@ -680,7 +751,7 @@ describe("free-text names", () => {
     expect(names).toContain("invoke_agent Explore");
   });
 
-  it("sends colon-qualified tool and subagent names with content off", () => {
+  it("sends colon-qualified tool names with content off, and such agent kinds only with content", () => {
     const history = new History();
     history.request("req-1").start("turn-1", "req-1");
     for (const [index, name] of ["sentry:seer", "plugin:_lookup", "host:8080", "C:", "user@host"].entries()) {
@@ -692,11 +763,13 @@ describe("free-text names", () => {
     history.complete("turn-1");
     const spans = spansFor(oneTurn(history, false), false);
     const names = spans.map((span) => span.name);
+    const withContent = spansFor(oneTurn(history, true), true).map((span) => span.name);
     for (const name of ["sentry:seer", "plugin:_lookup"]) {
       expect(identifier(name)).toBe(name);
       expect(toolName(name)).toBe(name);
       expect(names).toContain(`execute_tool ${name}`);
-      expect(names).toContain(`invoke_agent ${name}`);
+      expect(names).not.toContain(`invoke_agent ${name}`);
+      expect(withContent).toContain(`invoke_agent ${name}`);
     }
     for (const name of ["host:8080", "C:", "user@host"]) {
       expect(identifier(name)).toBeNull();
@@ -704,7 +777,7 @@ describe("free-text names", () => {
       expect(wire(spans)).not.toContain(name);
     }
     expect(names.filter((name) => name === "execute_tool tool")).toHaveLength(3);
-    expect(names.filter((name) => name === "invoke_agent subagent")).toHaveLength(3);
+    expect(names.filter((name) => name === "invoke_agent subagent")).toHaveLength(5);
   });
 
   it("keeps them, scrubbed and capped, with content capture", () => {
@@ -737,6 +810,31 @@ describe("free-text names", () => {
     const spans = spansFor(oneTurn(history, false), false);
     expect(spans.filter((span) => span.name === "invoke_agent subagent")).toHaveLength(kinds.length * 2);
     for (const kind of kinds) expect(wire(spans)).not.toContain(kind);
+  });
+
+  it("sends only the agent kinds providers define with content off, subagent for any other", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    const written = ["acme-prod-db", "layoffs_q3", "fire-bob-on-friday", "pr-review-toolkit:code-reviewer", "my-custom-agent"];
+    const known = ["general-purpose", "Explore", "Plan", "fork", "claude", "web-fetch", "statusline-setup",
+      "explore", "general", "explorer", "worker", "codebase_investigator"];
+    for (const [index, kind] of [...written, ...known].entries()) {
+      history.item("turn-1", { type: "toolCall", id: `a${index}`, tool: "Agent", arguments: { subagent_type: kind } });
+      history.item("turn-1", { type: "delegation", id: `d${index}`, agentType: kind });
+      history.item("turn-1", { type: "toolCall", id: `s${index}`, tool: "spawn_agent", arguments: { agent_type: kind, prompt: "p" } });
+      history.item("turn-1", { type: "toolCall", id: `c${index}`, tool: "spawn_agent", arguments: { agent_type: kind } });
+      history.push("turn/started", { parentToolCallId: `s${index}` }, `sub-${index}`);
+      history.push("turn/completed", { status: "completed" }, `sub-${index}`);
+    }
+    history.complete("turn-1");
+    const off = spansFor(oneTurn(history, false), false);
+    for (const kind of written) expect(wire(off), kind).not.toContain(kind);
+    const agents = off.filter((span) => span.name.startsWith("invoke_agent ") && attr(span, "bb.agent.role") !== "turn");
+    expect(agents.filter((span) => span.name === "invoke_agent subagent")).toHaveLength(written.length * 3);
+    for (const kind of known) expect(agents.filter((span) => span.name === `invoke_agent ${kind}`), kind).toHaveLength(3);
+    // With content capture, a plain kind the model wrote is kept.
+    const on = spansFor(oneTurn(history, true), true).map((span) => span.name);
+    for (const kind of written) expect(on).toContain(`invoke_agent ${kind}`);
   });
 
   it.each([
@@ -1225,7 +1323,7 @@ describe("command programs", () => {
   it("quickly ignores a 100,000-digit program name with content off", () => {
     const start = performance.now();
     const { programs } = commands([`${"1".repeat(100_000)}x`], false);
-    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(performance.now() - start).toBeLessThan(SLOW_PATH_MS);
     expect(programs).toEqual([["other", "other"]]);
   });
 
@@ -1600,13 +1698,13 @@ describe("scrubber speed", () => {
     scrubSecrets(input.slice(0, 1_000));
     const started = performance.now();
     scrubSecrets(input);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started).toBeLessThan(SLOW_PATH_MS);
   });
 
   it("checks a long credential-like key quickly", () => {
     const started = performance.now();
     scrubValue({ [`"${rep("TOKEN")}`]: "v" }, 4_000);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started).toBeLessThan(SLOW_PATH_MS);
   });
 });
 
@@ -1954,10 +2052,44 @@ describe("parent threads and links", () => {
       const spans = turnSpans(turn, { ...options, workflow: { ...workflow, request: { ...request, rootThreadId } } });
       for (const span of spans) {
         expect(attr(span, "bb.trace.root_thread_id")).toBe(rootThreadId === request.rootThreadId ? rootThreadId : undefined);
-        expect(attr(span, "bb.turn.cause")).toBeUndefined();
+        expect(attr(span, "bb.turn.cause")).toBe("workflow");
       }
       for (const secret of Object.values(SECRETS)) expect(wire(spans)).not.toContain(secret);
     }
+  });
+
+  it("marks every span of a workflow worker's turn with the fixed cause workflow, with content off", () => {
+    const history = new History();
+    history.turn();
+    const turn = oneTurn(history, false);
+    const free = `${SECRETS.prompt} ${SECRETS.path}`;
+    const options = { thread: THREAD, captureContent: false, now: history.now, trace: null, usage: new Map() };
+    // Whatever the worker's ids say, the cause is one fixed word.
+    for (const workflow of [
+      { runId: "wf_1", callId: "call_1", originThreadId: "thr_origin", name: "review", callIndex: 1 },
+      { runId: free, callId: free, originThreadId: free, name: free, callIndex: 0 },
+    ]) {
+      const spans = turnSpans(turn, { ...options, workflow });
+      expect(spans.length).toBeGreaterThan(0);
+      for (const span of spans) expect(attr(span, "bb.turn.cause"), span.name).toBe("workflow");
+      for (const secret of Object.values(SECRETS)) expect(wire(spans)).not.toContain(secret);
+    }
+    // A turn in no workflow run keeps the cause its place gives, or none.
+    for (const span of turnSpans(turn, options)) expect(attr(span, "bb.turn.cause")).toBeUndefined();
+  });
+
+  it("gives the cause workflow only to turns that started before the worker's call finished", () => {
+    const history = new History();
+    history.turn();
+    const turn = oneTurn(history, false);
+    const options = { thread: THREAD, captureContent: false, now: history.now, trace: null, usage: new Map() };
+    const workflow = { runId: "wf_1", callId: "call_1", originThreadId: "thr_origin", name: "review", callIndex: 1 };
+    const cause = (callFinishedAt: number | null) =>
+      new Set(turnSpans(turn, { ...options, workflow: { ...workflow, callFinishedAt } }).map((span) => attr(span, "bb.turn.cause")));
+    expect(cause(null)).toEqual(new Set(["workflow"]));
+    expect(cause(turn.start + 1)).toEqual(new Set(["workflow"]));
+    // A person typed it into the worker thread after the call was over.
+    expect(cause(turn.start - 1)).toEqual(new Set([undefined]));
   });
 
   it("sends the parent id on every span, and links with only ids and a fixed type, with content off", () => {

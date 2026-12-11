@@ -134,8 +134,9 @@ bb sentry-traces export [thread-id] [--turns N | --all] [--running] [--content] 
 ```
 
 - `status` shows whether export is on, the Sentry host and project (never the
-  key), what was sent, the last failure, and the trace providers that
-  reported in the last 30 days. A plain HTTP DSN warning also appears at
+  key), what was sent, spans dropped, how many values were withheld as
+  unsafe to cut, the last failure, and the trace providers that reported in
+  the last 30 days. A plain HTTP DSN warning also appears at
   `dsn.warning` in JSON when applicable.
 - `test` sends a synthetic request trace and a small linked trace. It works
   while `enabled` is off.

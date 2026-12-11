@@ -159,7 +159,21 @@ from what an agent ran up.
   root.
 - **Provider trace receipts stay in local storage.** The plugin keeps one
   small receipt per retired trace so that a late turn or report cannot resend
-  its spans. The receipts have no expiry or count limit.
+  its spans. A receipt is dropped 68 days after its trace was sent, in the
+  daily prune, at most 5,000 receipts per prune; if more traces than that
+  retire every day, receipts grow. The 68 days are counted on a clock that
+  moves forward at most two days per prune and never back, so a system
+  clock set wrong cannot expire receipts early; with bb closed for weeks,
+  receipts live longer. To make expiry safe, a provider span that starts
+  more than 60 days before its trace was first seen, or more than a day
+  after it would be sent, is never sent and is counted as dropped. The
+  rest of the trace and its root still go. A report whose spans all
+  started that long ago, of a trace nothing was sent of, is retired
+  unsent. A trace whose provider reuses its key after the receipt is gone
+  can have its root sent again with new times: when it was reported
+  deleted or with no spans, or when the reused key brings spans of its own.
+  A system clock that runs a day or more behind drops a provider's spans
+  as too far ahead.
 - **Some model names cannot be told from other text.** <a id="model-names"></a>
   A model is sent when bb's model catalog lists it, the `modelIds` setting
   names it, or it reads as a model id (see
@@ -200,10 +214,17 @@ from what an agent ran up.
   so Sentry shows no cost. The plugin does not send the $0, which Sentry
   would show as free, and with tokens it would override Sentry's price.
   When bb records the tokens, Sentry prices them like any other model's.
-- **Custom error codes are checked by shape.** With content capture off,
-  lowercase text separated by hyphens or underscores can pass as a code
-  even when it reads as a phrase. Trace providers should send a fixed code
-  and put any free-text explanation in content.
+- **Custom error codes are checked word by word.** With content capture
+  off, a code passes when bb or a known agent provider declares it, or
+  when it has at most four lowercase parts, each from the plugin's list of
+  error words, the last one a word for how it failed (`verify_failed`,
+  `context_length_exceeded`). A code with any other word, such as
+  `cancer_found` or `kyle_login_failed`, is sent as the fixed fallback, so
+  a provider's own code made of words not on the list is lost too. The
+  list holds only words about failures, requests and tools, but two of
+  them can still say something together (`model_not_found`). Trace
+  providers should send a fixed code and put any free-text explanation in
+  content.
 - **OTLP response bodies are limited to 64 KiB.** A larger HTTP 2xx body
   is treated as a rejected batch and is never retried.
 - Sentry's direct OTLP endpoint drops span events; this plugin sends none.

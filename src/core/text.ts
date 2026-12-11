@@ -85,16 +85,73 @@ export function toolName(value: string | null | undefined): string | null {
   return name?.includes("#") ? null : name;
 }
 
-const FIXED_ERROR_CODES = new Set([
+/**
+ * Codes that bb and agent providers declare, sent as they are. bb's own are
+ * read from its SDK's types: a test checks this list against them.
+ */
+const DECLARED_ERROR_CODES = new Set([
   "overloaded",
   "provider",
+  // bb: provider error categories.
+  "active-turn-not-steerable", "bad-request", "connection-failed", "context-window-exceeded", "billing",
+  "budget-exceeded", "internal", "max-output-tokens", "max-turns", "policy", "rate-limit", "sandbox",
+  "stream-disconnected", "structured-output-retries", "thread-rollback-failed", "too-many-failed-attempts",
+  "unauthorized", "unknown",
+  // bb: why a thread was interrupted, and why an interaction was cancelled.
+  "host-connection-lost", "host-daemon-restarted", "host-removed", "manual-stop", "provider-turn-idle",
+  "plugin-disposed", "request-aborted", "server-restarted", "thread-deleted", "thread-stopped", "timeout", "user",
+  // Claude Code: the subtypes of a failed result.
+  "error_max_turns", "error_during_execution", "error_max_budget_usd", "error_max_structured_output_retries",
+  // Codex: its error kinds.
+  "response_too_many_failed_attempts", "response_stream_connection_failed", "response_stream_disconnected",
+  // OpenAI: its API error codes.
+  "invalid_api_key", "invalid_prompt", "invalid_organization", "invalid_project", "invalid_value", "invalid_type",
+  "invalid_image", "invalid_image_url", "missing_required_parameter", "unknown_parameter", "unsupported_parameter",
+  "unsupported_value", "string_above_max_length", "content_policy_violation", "unsupported_country_region_territory",
+  "server_error",
+  // gRPC status codes, as Gemini and others send them.
+  "cancelled", "aborted", "unimplemented", "unavailable", "unauthenticated", "data_loss", "out_of_range",
   ...[...getSystemErrorMap().values()].map(([code]) => code),
 ]);
 
-/** Free-text errors may pass only in the form of a system or machine error code. */
+/**
+ * Words that say how something failed. A code that is not declared ends in
+ * one: `overloaded_error`, `verify_failed`, `context_length_exceeded`.
+ */
+const ERROR_OUTCOMES = new Set(
+  `error errors failed failure fail exceeded exhausted timeout denied refused rejected invalid overloaded
+  stop stopped aborted interrupted cancelled canceled unavailable unauthorized forbidden expired missing
+  unsupported unknown reached lost limit limited idle large found exists crashed killed disconnected
+  restarted deleted disposed insufficient quota request argument precondition interrupt`.split(/\s+/),
+);
+/**
+ * The other words such codes are made of: what failed, in the words of
+ * providers, APIs and tools. Every word of a code must be one of these or an
+ * outcome, so no word of a phrase can pass: `cancer_found` and `stop_bob` do not.
+ */
+const ERROR_WORDS = new Set(
+  `api auth authentication permission request response too many not already rate budget context window
+  length child connection host daemon queued thread rollback provider tool handler transport command manual
+  turn turns attempts usage quota server service network internal billing model input output tokens max
+  upstream gateway process plugin stream sandbox login profile code bad http resource deadline execution
+  during structured retries data out of range key session file schema format content policy safety prompt
+  verify decide parse validate validation build compile test lint fetch load save write read send connect
+  render deploy install upload download invalid unknown insufficient failed stop unread`.split(/\s+/),
+);
+const MAX_CODE_PARTS = 4;
+
+/**
+ * Free-text errors may pass only in the form of a system or machine error
+ * code: one that bb or a provider declares, or one made only of known error
+ * words, at most four of them split by `_` or `-`, that ends in a word for
+ * how it failed. A phrase is not a code, however short.
+ */
 export function errorCode(value: string | null | undefined): string | null {
   const code = (value ?? "").trim();
-  if (FIXED_ERROR_CODES.has(code)) return code;
+  if (DECLARED_ERROR_CODES.has(code)) return code;
   if (code.length > 64 || !/^[a-z]+(?:[_-][a-z]+)+$/.test(code)) return null;
+  const words = code.split(/[_-]/);
+  if (words.length > MAX_CODE_PARTS || !ERROR_OUTCOMES.has(words.at(-1) ?? "")) return null;
+  if (!words.every((word) => ERROR_OUTCOMES.has(word) || ERROR_WORDS.has(word))) return null;
   return scrubSecrets(code) === code ? code : null;
 }

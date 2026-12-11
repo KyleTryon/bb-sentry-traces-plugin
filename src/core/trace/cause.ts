@@ -15,9 +15,10 @@ const BB_SENDER = "bb";
 /**
  * Why a turn is where it is in its trace: a person started it (`user`), a
  * call of another thread spawned its thread (`spawn`) or sent it a message
- * (`message`), or bb started it, as when a child thread finishes (`system`).
+ * (`message`), bb started it, as when a child thread finishes (`system`), or
+ * a bb Workflows call ran it in a worker thread (`workflow`).
  */
-export type TurnCause = "user" | "spawn" | "message" | "system";
+export type TurnCause = "user" | "spawn" | "message" | "system" | "workflow";
 
 /** Who sent a prompt and how, as bb's `client/turn/requested` event records it. */
 export interface PromptOrigin {

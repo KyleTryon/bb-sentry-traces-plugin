@@ -5,6 +5,7 @@
 
 import type { OtlpSpan, ResourceInfo } from "../core/otlp.js";
 import { type CatalogEntry, checkModel, type ModelPolicy } from "../core/model.js";
+import { withheldIn } from "../core/scrub/cut.js";
 import { errorMessage } from "../core/text.js";
 import type { Turn } from "../core/trace/types.js";
 import { costDelta, isEmptyUsage, type RawUsage, toSentryUsage, usageDelta, usageReported, type UsageReported } from "../core/usage.js";
@@ -27,7 +28,7 @@ import { clearRetry, scheduleCheck, scheduleRetry, throttled } from "./retries.j
 import { noteTrace, prepareWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
 import { type TurnLinks, type TurnPlace, type TurnUsage, turnSpans } from "./spans.js";
-import { fromBeforeGap, kv, readThreadState, recordFailure, recordSuccess, saveThreadProgress, threadSendingSince } from "./store.js";
+import { acceptedSpans, fromBeforeGap, kv, readThreadState, recordFailure, recordSuccess, saveThreadProgress, threadSendingSince } from "./store.js";
 import type { ExportContext, ExportOutcome, Folded, PartialTurn, ThreadState } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import type { TraceContext } from "../integrations/providers/types.js";
@@ -372,6 +373,8 @@ interface Sending {
   spansSent: number;
   /** Turns sent whose model was withheld. */
   modelsWithheld: number;
+  /** Values among the spans sent that were withheld as unsafe to cut. */
+  textWithheld: number;
   traceIds: Set<string>;
 }
 
@@ -399,6 +402,7 @@ async function sendTurns(
   let turnsSent = 0;
   let spansSent = 0;
   let modelsWithheld = 0;
+  let textWithheld = 0;
   const traceIds = new Set<string>();
   for (const [index, turn] of due.entries()) {
     if (waits(turn)) {
@@ -452,6 +456,7 @@ async function sendTurns(
     const deadline = AbortSignal.timeout(SEND_TIMEOUT_MS);
     const result = await sendSpans(plan.target, spans, plan.resource, ctx.fetch, deadline, ctx.now);
     spansSent += result.spans;
+    textWithheld += withheldIn(acceptedSpans(spans, result));
     // Every span of the turn shares its trace id. A partial success gives a count only.
     const first = spans[0];
     if (result.spans > 0 && first) traceIds.add(first.traceId);
@@ -494,7 +499,7 @@ async function sendTurns(
     };
     break;
   }
-  return { done, lastDone, cut, failure, refused, stopped, usageSent, turnsSent, spansSent, modelsWithheld, traceIds };
+  return { done, lastDone, cut, failure, refused, stopped, usageSent, turnsSent, spansSent, modelsWithheld, textWithheld, traceIds };
 }
 
 /** The usage one export sends, and the thread's totals it was worked out from. */
@@ -680,7 +685,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     baseline,
     now,
   }, (progress) => saveThreadProgress(ctx, key, progressOf(progress, waitingFor(progress))));
-  const { lastDone, failure, refused, stopped, turnsSent, spansSent, modelsWithheld, traceIds } = sending;
+  const { lastDone, failure, refused, stopped, turnsSent, spansSent, modelsWithheld, textWithheld, traceIds } = sending;
 
   const waiting = waitingFor(sending);
   const point = resumePoint(ctx, folded, state, lastDone, new Set(waiting));
@@ -689,7 +694,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     await saveThreadProgress(ctx, key, final);
   } finally {
     if (spansSent > 0) {
-      await recordSuccess(ctx, { turns: turnsSent, spans: spansSent, modelsWithheld });
+      await recordSuccess(ctx, { turns: turnsSent, spans: spansSent, modelsWithheld, textWithheld });
       // Turns that started after the trace ended are the thread's own.
       const inTrace = pending.some((turn) => contextForTurn(turn, trace) !== null);
       if (trace && inTrace) await noteTrace(ctx, trace);
