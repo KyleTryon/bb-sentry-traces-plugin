@@ -944,6 +944,46 @@ describe("failures", () => {
     expect(attr(must(withUsage[0], "span with usage"), "gen_ai.usage.input_tokens")).toBe(10_100);
   });
 
+  it("keeps a queued prompt's trace ID on retry after a background subagent completes", async () => {
+    let requests = 0;
+    let failAt = Infinity;
+    const { bb, history, emit, tick, clock, sent } = await setup({
+      respond: () => (++requests === failAt ? 503 : 200),
+    });
+    history.turn();
+    await emit("thread.idle");
+    const before = sent.length;
+    failAt = requests + 3;
+    history.request("req-1").start("t1", "req-1");
+    history.push("turn/started", { parentToolCallId: "background" }, "subagent");
+    // Keep the subagent's start outside placement's recent event window too.
+    for (let index = 0; index < 100; index++) {
+      history.push("turn/input/accepted", { clientRequestId: "req-1" }, "t1");
+    }
+    history.complete("t1");
+    history.request("req-2");
+    const requestSeq = must(history.events.at(-1), "queued request").seq;
+    history.push("turn/input/accepted", { clientRequestId: "req-2" });
+    history.complete("subagent").start("t2");
+    for (let index = 0; index < 450; index++) {
+      history.item("t2", { type: "commandExecution", id: `c${index}`, command: "ls" }, 10);
+    }
+    history.complete("t2");
+    await emit("thread.idle");
+    expect(requests).toBe(failAt);
+    expect(sent[before + 1]?.spans).toHaveLength(400);
+    const firstTraceId = must(sent[before]?.spans[0], "first turn").traceId;
+    const traceId = must(sent[before + 1]?.spans[0], "queued turn").traceId;
+    expect(traceId).not.toBe(firstTraceId);
+    expect(await bb.storage.kv.get(`thread:${THREAD}`)).toMatchObject({ resumeSeq: requestSeq - 1 });
+
+    clock.now += 2 * 60_000;
+    await tick();
+    const retried = sent.slice(before + 2).flatMap((request) => request.spans);
+    expect(retried.length).toBeGreaterThan(0);
+    expect(new Set(retried.map((one) => one.traceId))).toEqual(new Set([traceId]));
+  });
+
   it("retries an export that could not reach Sentry, then sends the turn once", async () => {
     let status = 503;
     const { bb, history, emit, tick, sent, clock } = await setup({ respond: () => status });

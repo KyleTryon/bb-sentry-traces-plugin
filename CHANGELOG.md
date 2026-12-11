@@ -6,6 +6,11 @@ All notable changes to this plugin are listed here. Versions follow
 
 ## Unreleased
 
+- Fixed retries of provider traces and workflow runs resending spans from
+  batches Sentry already accepted.
+- Kept a retried turn in the same trace when a background subagent
+  completed between prompt acceptance and turn start.
+
 - Fixed: here-strings, arithmetic shifts and missing heredoc delimiters
   no longer hide later commands in a trace. Quoted and punctuated heredoc
   delimiters match the closing line, so the body stays out of the chain.

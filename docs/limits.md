@@ -137,5 +137,7 @@ from what an agent ran up.
   a 10-second send deadline across all its requests. A retry uses the
   accepted span IDs that were saved. If bb exits before it can save the
   checkpoint, the next instance may retry the send with the same IDs.
+  A provider trace or workflow run that needs more than 4,000 span IDs in
+  its checkpoint stops retrying to avoid resending accepted spans.
 - Sentry's direct OTLP endpoint drops span events; this plugin sends none.
 - Spans take a few minutes to show in Sentry after they are sent.

@@ -403,6 +403,34 @@ describe("trace providers", () => {
     expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ failures: null });
   });
 
+  it.each([false, true])("sends each provider span once across a batch failure (ended: %s)", async (ended) => {
+    let requests = 0;
+    let sweeping = false;
+    const { history, emit, tick, clock, sent, claim, report } = await setup({
+      respond: () => (sweeping && ++requests === (ended ? 3 : 2) ? 503 : 200),
+    });
+    const keys = Array.from({ length: ended ? 900 : 450 }, (_, index) =>
+      ended ? `step-${index}-${"k".repeat(190)}` : `step-${index}`);
+    await claim({ [THREAD]: context() });
+    await report(trace(ended, keys.map((key) => span(key, {
+      final: true,
+      attributes: { "gen_ai.usage.input_tokens": 1 },
+    }))));
+    history.turn();
+    await emit("thread.idle");
+    const before = sent.length;
+    sweeping = true;
+    await tick();
+    expect(sent.slice(before).map((request) => request.spans.length)).toEqual(ended ? [400, 400] : [400]);
+    clock.now += 2 * 60_000;
+    await tick();
+    await tick();
+
+    const ids = sent.slice(before).flatMap((request) => request.spans.map((one) => one.spanId));
+    expect(ids).toHaveLength(keys.length + Number(ended));
+    expect(ids.sort()).toEqual((ended ? ["root", ...keys] : keys).map((key) => providerSpanId(P, KEY, key)).sort());
+  });
+
   it("drops a sent trace's snapshot after a day without ever resending its structure", async () => {
     const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
     await claim({ [THREAD]: context() });

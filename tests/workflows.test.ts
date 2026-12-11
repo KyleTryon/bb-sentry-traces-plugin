@@ -166,6 +166,32 @@ describe("workflow runs", () => {
     }
   });
 
+  it("sends each workflow span once across a batch failure", async () => {
+    let requests = 0;
+    let status = "running";
+    const calls = Array.from({ length: 450 }, (_, index) => call(index));
+    const { histories, emit, tick, sent, clock } = await setup({
+      threads,
+      workflows: { metadata, view: () => view(status, { phases: [], unphasedCalls: calls }) },
+      respond: () => (status === "succeeded" && ++requests === 2 ? 503 : 200),
+    });
+    histories['thr_w1'] = new History();
+    histories['thr_w1'].turn();
+    await emit("thread.idle", "thr_w1");
+    const before = sent.length;
+    status = "succeeded";
+    await tick();
+    expect(sent.slice(before).map((request) => request.spans.length)).toEqual([400]);
+    calls.reverse();
+    clock.now += 2 * 60_000;
+    await tick();
+    await tick();
+
+    const ids = sent.slice(before).flatMap((request) => request.spans.map((one) => one.spanId));
+    expect(ids).toHaveLength(calls.length + 1);
+    expect(ids.sort()).toEqual([workflowRootSpanId(WF), ...calls.map((one) => workflowCallSpanId(WF, one.id))].sort());
+  });
+
   it("names phases and calls by their labels with content capture", async () => {
     const { histories, emit, tick, sent } = await setup({
       settings: { captureContent: true },

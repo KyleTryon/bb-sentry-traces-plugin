@@ -3,8 +3,10 @@
  * turn is sent into them, then sent once they have ended. A provider trace is
  * sent from the snapshot its provider last reported.
  */
+import { type OtlpSpan } from "../core/otlp.js";
 import { errorMessage } from "../core/text.js";
 import {
+  MAX_PARTIAL_IDS,
   MAX_RETRY_ATTEMPTS,
   MAX_RUN_ENTRIES,
   MAX_SENT_KEYS_BYTES,
@@ -18,7 +20,7 @@ import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
 import { entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
 import { type ExportContext, type ExportSettings, type TraceEntry, type TraceRef, type WorkflowEntry } from "./types.js";
-import { deletedTraceSpans, keysToSend, providerSpans } from "../integrations/providers/spans.js";
+import { deletedTraceSpans, keysToSend, providerSpanId, providerSpans } from "../integrations/providers/spans.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { type WorkflowContext } from "../integrations/workflows/ids.js";
 import { workflowEnded } from "../integrations/workflows/schema.js";
@@ -88,26 +90,36 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
   result: SendResult,
   entry: T,
   done: T,
+  spans: OtlpSpan[],
+  checkpoint: (accepted: Set<string>) => T | null,
 ): Promise<Swept> {
   ctx.bb.log.warn(`Could not send ${label}: ${result.message}`);
+  // A refused payload would be refused again, so it is given up.
+  let next: T | undefined = done;
+  if (!result.payloadRejected) {
+    const attempts = (entry.failures?.attempts ?? 0) + 1;
+    if (result.retryable && attempts >= MAX_RETRY_ATTEMPTS) {
+      ctx.bb.log.warn(`Giving up on ${label} after ${attempts} failed sends.`);
+    } else {
+      // A failed request outside OTLP partial success accepted only whole earlier batches.
+      const saved = result.spans > 0
+        ? checkpoint(new Set(spans.slice(0, result.spans).map((span) => span.spanId)))
+        : entry;
+      if (!saved) {
+        ctx.bb.log.warn(`Giving up on ${label} because its span checkpoint is full.`);
+      } else if (result.retryable) {
+        const delay = retryDelay(attempts, result.retryAfterMs);
+        next = { ...saved, failures: { attempts, nextAt: ctx.now() + delay } };
+      } else {
+        // A refused key stops the sweep, but the earlier batches still count.
+        next = saved === entry ? undefined : saved;
+      }
+    }
+  }
+  if (next) await settle(ctx, key, next);
   await recordFailure(ctx, result.message);
-  // Refused as it is: it would be refused again, so it is given up.
-  if (result.payloadRejected) {
-    await settle(ctx, key, done);
-    if (result.spans > 0) await recordSuccess(ctx, { turns: 0, spans: result.spans });
-    return "next";
-  }
-  // A refused key refuses everything else too: try again next time.
-  if (!result.retryable) return "stop";
-  const attempts = (entry.failures?.attempts ?? 0) + 1;
-  if (attempts >= MAX_RETRY_ATTEMPTS) {
-    ctx.bb.log.warn(`Giving up on ${label} after ${attempts} failed sends.`);
-    await settle(ctx, key, done);
-  } else {
-    const delay = retryDelay(attempts, result.retryAfterMs);
-    await settle(ctx, key, { ...entry, failures: { attempts, nextAt: ctx.now() + delay } });
-  }
-  return "stop";
+  if (result.spans > 0) await recordSuccess(ctx, { turns: 0, spans: result.spans });
+  return result.payloadRejected ? "next" : "stop";
 }
 
 export function traceEntries(ctx: ExportContext): Promise<Record<string, TraceEntry>> {
@@ -200,8 +212,15 @@ async function sweepTrace(
   }
   const { trace } = read;
   const sent = new Set(entry.sentKeys ?? []);
-  const ended = trace === null || trace.ended || expired;
-  const due = trace === null ? new Set<string>() : keysToSend(trace, sent, ended);
+  const ended = trace === null || trace.ended || expired || entry.sentKeysAreIds === true;
+  const sentIds = entry.sentKeysAreIds ? sent : new Set<string>();
+  const spanId = (spanKey: string) => providerSpanId(entry.provider, entry.traceKey, spanKey);
+  const due = trace === null
+    ? new Set<string>()
+    : keysToSend(trace, entry.sentKeysAreIds ? new Set<string>() : sent, ended);
+  if (sentIds.size > 0) {
+    for (const key of due) if (sentIds.has(spanId(key))) due.delete(key);
+  }
   const keys = ended ? due : fitting(sent, due);
   const seenVersion = read.head.version;
   // Nothing new is final yet: the rest waits for the end, or a newer report.
@@ -209,19 +228,31 @@ async function sweepTrace(
     await kv(ctx).set(key, { ...entry, seenVersion } satisfies TraceEntry);
     return "next";
   }
-  const spans =
+  const spans = (
     trace === null
       ? deletedTraceSpans(entry, { from: entry.firstSeenAt, to: now }, settings.captureContent)
       : providerSpans(entry, trace, settings.captureContent, {
           only: keys,
           rootAttributes: trace.ended ? {} : { "bb.trace.state": "open" },
           seen: { from: entry.firstSeenAt, to: now },
-        });
+        })
+  ).filter((span) => !sentIds.has(span.spanId));
   const done: TraceEntry = ended
-    ? { ...entry, sentAt: now, sentKeys: null, seenVersion, failures: null }
+    ? { ...entry, sentAt: now, sentKeys: null, sentKeysAreIds: null, seenVersion, failures: null }
     : { ...entry, sentKeys: [...sent, ...keys], seenVersion, failures: null };
   const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
-  if (!result.ok) return failedRun(ctx, `trace ${id}`, key, result, entry, done);
+  if (!result.ok) {
+    return failedRun(ctx, `trace ${id}`, key, result, entry, done, spans, (accepted) => {
+      if (!ended) {
+        const acceptedKeys = [...keys].filter((key) => accepted.has(spanId(key)));
+        return { ...entry, sentKeys: [...sent, ...acceptedKeys] };
+      }
+      // Ended snapshots may carry more raw keys than fit in an entry.
+      const previous = entry.sentKeysAreIds ? sent : [...sent].map(spanId);
+      const sentKeys = [...previous, ...accepted];
+      return sentKeys.length <= MAX_PARTIAL_IDS ? { ...entry, sentKeys, sentKeysAreIds: true } : null;
+    });
+  }
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0 });
   return "next";
@@ -273,16 +304,23 @@ async function sweepWorkflow(
   if (view === undefined || (view !== null && !workflowEnded(view))) return "next";
   const placement = await placeWorkflow(ctx, runId, entry, view, settings.captureContent);
   if (!placement) return "next";
-  const spans =
+  const sentIds = new Set(entry.sentSpanIds ?? []);
+  const spans = (
     view === null
       ? deletedWorkflowSpans({ runId, originThreadId: entry.originThreadId }, placement, {
           from: entry.firstSeenAt,
           to: now,
         })
-      : workflowSpans(view, entry.originThreadId, placement, settings.captureContent, now);
-  const done: WorkflowEntry = { ...entry, sentAt: now, failures: null };
+      : workflowSpans(view, entry.originThreadId, placement, settings.captureContent, now)
+  ).filter((span) => !sentIds.has(span.spanId));
+  const done: WorkflowEntry = { ...entry, sentAt: now, sentSpanIds: null, failures: null };
   const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
-  if (!result.ok) return failedRun(ctx, `workflow run ${runId}`, key, result, entry, done);
+  if (!result.ok) {
+    return failedRun(ctx, `workflow run ${runId}`, key, result, entry, done, spans, (accepted) => {
+      const sentSpanIds = [...sentIds, ...accepted];
+      return sentSpanIds.length <= MAX_PARTIAL_IDS ? { ...entry, sentSpanIds } : null;
+    });
+  }
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1 });
   return "next";

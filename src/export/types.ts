@@ -100,8 +100,10 @@ export interface TraceEntry extends TraceRef {
   failures?: RunFailures | null;
   /** When the rest of its spans were sent, at its end. */
   sentAt: number | null;
-  /** The keys of the spans already sent before the trace ended, because its provider said they were final. */
+  /** Span keys already accepted by Sentry. */
   sentKeys?: string[] | null;
+  /** Ending traces checkpoint span keys as fixed-size span IDs. */
+  sentKeysAreIds?: true | null;
   /**
    * The snapshot version last looked at. Nothing about the trace changes
    * until its provider reports again, so the same version is not read twice.
@@ -116,6 +118,8 @@ export interface WorkflowEntry {
   /** Set while sending its spans fails, so the sweep backs off. */
   failures?: RunFailures | null;
   sentAt: number | null;
+  /** Span IDs accepted before a later batch failed. */
+  sentSpanIds?: string[] | null;
   /**
    * The provider trace the workflow belongs to, when it belongs to one, and
    * the span it hangs under when no span of that trace names it.
