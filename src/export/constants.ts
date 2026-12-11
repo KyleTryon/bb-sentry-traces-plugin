@@ -6,6 +6,7 @@
 import { SEND_TIMEOUT_MS } from "../sentry.js";
 
 export const THREAD_KEY = "thread:";
+export const PLACEMENT_ROOT_PREFIX = "placement-root:";
 /** One key per entry, so concurrent writers never overwrite each other's entries. */
 export const RETRY_PREFIX = "retry:";
 export const TRACE_PREFIX = "trace:";
@@ -76,13 +77,12 @@ export const WORKFLOW_LINK_WAIT_MS = 10 * 60_000;
 export const BACKGROUND_AGENT_WAIT_MS = 2 * 60 * 60_000;
 /** How often a waiting turn is looked at again: sooner while its wait is young. */
 export const WAIT_CHECK_MIN_MS = 60_000;
+export const WAIT_CHECK_MAX_MS = 15 * 60_000;
 /**
- * How long a turn that spawned a thread waits for that thread to start, so
- * the call that spawned it can link to its first turn. A worktree being made
- * or a queue can take minutes; a thread scheduled for later is not waited for.
+ * How long a spawning turn will wait for a child's first turn when they may
+ * need a span link between traces.
  */
 export const CHILD_START_WAIT_MS = 15 * 60_000;
-export const WAIT_CHECK_MAX_MS = 15 * 60_000;
 /**
  * How long an export waits for a turn's context window reading that comes in
  * after the turn ended, as Claude Code's does, up to a second later. Only a
@@ -108,7 +108,7 @@ export const DISPOSE_WAIT_MS = SEND_TIMEOUT_MS + 5_000;
  * later starts a trace of its own.
  */
 export const MAX_TRACE_MS = 24 * 60 * 60_000;
-/** How far a turn's trace is followed up through the turns that caused it. */
+/** A turn deeper than this from its request's root starts its own trace. */
 export const MAX_TRACE_HOPS = 12;
 /** How long a turn waits to be sent when the threads that say where it goes cannot be read. */
 export const PLACE_WAIT_MS = 15 * 60_000;

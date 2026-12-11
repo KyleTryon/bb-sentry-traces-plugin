@@ -171,6 +171,8 @@ export interface Turn {
   /** The turn's own agent's thinking, as far as its provider shows it, oldest first. Empty unless content capture is on. */
   thoughts: Reply[];
   start: number;
+  /** When bb started the turn, before any startup time added to its span. */
+  startedAt: number;
   /** Null while it runs. */
   end: number | null;
   status: Status;

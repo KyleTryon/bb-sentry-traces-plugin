@@ -63,8 +63,8 @@ from what an agent ran up.
 - **Threads are joined by time.** bb records no link from the call that
   spawned or messaged a thread to that thread, so the call a turn hangs
   under is the one running when the thread was created or the message sent.
-  Two calls running then, neither of them a `bb thread` command, can be told
-  apart only by which is shorter. A child a person creates by hand while the
+  Among equally ranked calls running then, the most recently started wins.
+  A child a person creates by hand while the
   parent's turn runs lands in the parent's trace, under whatever call the
   parent was running. A thread spawned into a provider's trace is joined by
   where its turn was placed at the time.
@@ -80,32 +80,36 @@ from what an agent ran up.
   ends long after it, sometimes after the parent's turn too. Sentry's
   waterfall draws the child past its parent's end.
 - **Sentry's totals for a trace cover every thread in it.** Tokens and cost
-  summed over a trace are the parent's and those of every thread the
-  request started, however deep. For one thread's own, filter on
+  summed over a trace cover turns that were sent in it. For one thread's own, filter on
   `bb.thread.id`; for one turn's, on `bb.turn.id`.
 - **A turn bb starts more than 24 hours into its request is its own
   trace.** A wake-up turn joins the thread's latest earlier turn that bb did
   not start only when that turn started in the last 24 hours. After that, or
   when the thread has no such turn, it is the root of a new trace, still
   with `bb.turn.cause: system`.
-- **A turn whose sender was not sent is its own trace.** When the turn that
-  spawned or messaged a thread is in a project that is not sent, or ended
-  before sending was turned on, there is no trace to join.
+- **Deep chains split after 12 causal steps.** Each turn beyond that depth
+  becomes the root of its own trace, measured from the original request.
+- **A trace can be missing its root or other turns.** The exporter can skip
+  turns because of an excluded project, a gap in export, or export limits.
+  The turns that go out keep the same request trace ID. The same limits can
+  leave a span link pointing at a span that Sentry never received.
 - **Turns sent before the upgrade stay where they were.** A turn sent by a
   version before one trace per request keeps its old trace, one per turn.
   Turns sent after it join their request's trace, so a request under way
-  during the upgrade is split between the two.
+  during the upgrade is split between the two. Requests spanning the
+  placement fixes after 0.4.0 can also have spans in their previous trace.
 - **A thread whose prompt is recorded after the turn that spawned it ended
   is a trace of its own.** bb records a spawned thread's prompt when the
   thread is created, so a thread that only starts late still joins its
   request's trace. One whose prompt is recorded later, after the spawning
   turn has ended, has no running call to hang under and starts a trace of
-  its own. The spawning turn waits up to 15 minutes for the thread's first
-  turn, so its call can link to it; after that there is no link either way.
-- **A turn waits when the thread that sent it cannot be read.** Its place
-  comes from the other thread's events. When they cannot be read, the turn
-  is held and tried again for up to 15 minutes after it ended, then sent as
-  a trace of its own.
+  its own. If the parent turn is in a workflow or provider trace, or the
+  child has no recorded request, the parent can wait up to 15 minutes to
+  attach a link to the child's first turn.
+- **A turn waits when its ancestry cannot be read.** A transient read or
+  placement failure holds the turn for up to 15 minutes after its end. If
+  the failure persists, the turn goes out as a root and that choice is kept
+  for later lookups while the thread's export state is retained.
 - **Links join only different traces, and carry only their type.** Span
   links are used where the two sides cannot share a trace, as when one is in
   a workflow run or a trace provider's trace. A message to a thread that is

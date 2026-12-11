@@ -506,6 +506,7 @@ export class TraceBuilder {
       replies: new Map(),
       thoughts: new Map(),
       start: event.createdAt,
+      startedAt: event.createdAt,
       end: null,
       status: "running",
       error: null,
