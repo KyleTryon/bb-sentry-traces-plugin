@@ -61,10 +61,11 @@ export function oneLine(value: string, max = 90): string {
   return line.length > max ? `${head(line, max - 1)}…` : line;
 }
 
-/** An operation or workflow name. Script names can include a `#` suffix. */
+/** An operation or workflow name, with optional namespace parts and script suffix. */
 export function identifier(value: string | null | undefined): string | null {
   const name = (value ?? "").trim();
-  return /^[A-Za-z0-9_][\w.#-]{0,79}$/.test(name) && scrubSecrets(name) === name ? name : null;
+  if (name.length > 80 || !/^[A-Za-z0-9_][\w.#-]*(?::[A-Za-z_][\w.#-]*)*$/.test(name)) return null;
+  return scrubSecrets(name) === name ? name : null;
 }
 
 /**
@@ -78,16 +79,19 @@ export function plainId(value: string | null | undefined): string | null {
   return /^[A-Za-z0-9][\w-]{0,79}$/.test(id) ? id : null;
 }
 
-const MODEL_PART = "[A-Za-z0-9][\\w-]*(?:\\.[A-Za-z0-9][\\w-]*)*";
+const MODEL_SLUG = "[A-Za-z0-9][\\w-]*";
+const MODEL_PART = String.raw`${MODEL_SLUG}(?:\.${MODEL_SLUG})*`;
+const MODEL_PREFIX = String.raw`(?:(?:(?:hf\.co|openrouter)/)?${MODEL_SLUG}/|accounts/${MODEL_SLUG}/models/)`;
+// A numeric revision lets Vertex-style names through without accepting user@host.
 const MODEL_ID = new RegExp(
-  String.raw`^(?:(?:(?:hf\.co|openrouter)/)?[A-Za-z0-9][\w-]*/)?${MODEL_PART}(?::${MODEL_PART})?(?:\[\d+[km]\])?$`,
+  String.raw`^${MODEL_PREFIX}?${MODEL_PART}(?::${MODEL_PART})?(?:@(?:\d+|v\d+(?:\.\d+){0,2}))?(?:\[\d+[km]\])?$`,
   "i",
 );
-const FILE_EXTENSION = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile|ts|tsx|js|jsx|py|json|yaml|yml|txt|md)(?:[:[]|$)/i;
+const FILE_EXTENSION = /\.(?:gguf|ggml|bin|safetensors|pt|pth|ckpt|onnx|h5|tflite|mlmodel|mlpackage|llamafile|ts|tsx|js|jsx|py|json|yaml|yml|txt|md)(?:[:@[]|$)/i;
 const LOCAL_MODEL_ROOT = /^(?:Users|home|root|mnt|media|Volumes|private|var|tmp|opt|etc|srv|usr|Documents|src)\//i;
-const IP_ADDRESS = /^\d{1,3}(?:\.\d{1,3}){3}(?=:|\[|$)/;
+const IP_ADDRESS = /^\d{1,3}(?:\.\d{1,3}){3}(?=[:@[]|$)/;
 
-/** A model id as providers write it, with optional organization, tag and context suffix. */
+/** A model id as providers write it, with optional namespace, tag and version. */
 export function modelId(value: string | null | undefined): string | null {
   const id = (value ?? "").trim();
   if (id.length > 100 || !MODEL_ID.test(id) || /^[A-Za-z]:/.test(id)) return null;

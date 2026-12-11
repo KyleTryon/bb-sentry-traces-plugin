@@ -9,7 +9,7 @@ import { envelope, nanos, span as otlpSpan, attributes } from "../src/core/otlp.
 import { recap, scrub, scrubLine, scrubTail } from "../src/core/scrub/cut.js";
 import { scrubSecrets } from "../src/core/scrub/secrets.js";
 import { rescrubText, scrubText, scrubValue } from "../src/core/scrub/value.js";
-import { errorCode, modelId, modelName, oneLine } from "../src/core/text.js";
+import { errorCode, identifier, modelId, modelName, oneLine, toolName } from "../src/core/text.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { programTable } from "../src/core/trace/programs.js";
 import type { Turn } from "../src/core/trace/types.js";
@@ -671,6 +671,33 @@ describe("free-text names", () => {
     expect(names).toContain("invoke_agent Explore");
   });
 
+  it("sends colon-qualified tool and subagent names with content off", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    for (const [index, name] of ["sentry:seer", "plugin:_lookup", "host:8080", "C:", "user@host"].entries()) {
+      history.item("turn-1", { type: "toolCall", id: `t${index}`, tool: name, arguments: {} });
+      history.item("turn-1", {
+        type: "toolCall", id: `a${index}`, tool: "Agent", arguments: { subagent_type: name },
+      });
+    }
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, false), false);
+    const names = spans.map((span) => span.name);
+    for (const name of ["sentry:seer", "plugin:_lookup"]) {
+      expect(identifier(name)).toBe(name);
+      expect(toolName(name)).toBe(name);
+      expect(names).toContain(`execute_tool ${name}`);
+      expect(names).toContain(`invoke_agent ${name}`);
+    }
+    for (const name of ["host:8080", "C:", "user@host"]) {
+      expect(identifier(name)).toBeNull();
+      expect(toolName(name)).toBeNull();
+      expect(wire(spans)).not.toContain(name);
+    }
+    expect(names.filter((name) => name === "execute_tool tool")).toHaveLength(3);
+    expect(names.filter((name) => name === "invoke_agent subagent")).toHaveLength(3);
+  });
+
   it("keeps them, scrubbed and capped, with content capture", () => {
     const spans = spansFor(withCalls(true), true);
     expect(spans.map((span) => span.name)).toContain("execute_tool Read /Users/x/secret/plan.md");
@@ -733,6 +760,15 @@ describe("model names", () => {
     "src/index.ts",
     "192.168.0.1:11434/llama",
     "john@acme.com",
+    "user@host",
+    "claude-opus-4@internal",
+    "claude-opus-4@20250514@001",
+    "acme@20250514/claude-opus-4",
+    "llama.gguf@20250514",
+    "192.168.0.1@20250514",
+    "accounts/acme/files/llama",
+    "accounts/acme/models/llama.gguf",
+    "accounts/acme/models/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
     "models/llama.gguf/x",
   ];
 
@@ -751,6 +787,19 @@ describe("model names", () => {
     expect(modelId("claude-opus-5-5[1m]")).toBe("claude-opus-5-5[1m]");
     for (const text of [...NOT_MODELS, "", "x".repeat(101)]) expect(modelId(text), text).toBeNull();
   });
+
+  it.each(["claude-opus-4@20250514", "accounts/fireworks/models/llama-v3p3-70b-instruct"])(
+    "exports the full provider model id %s with content off", (model) => {
+      expect(modelId(model)).toBe(model);
+      expect(modelName(`${model}[1m]`)).toBe(model);
+      const history = new History();
+      history.turn({ model });
+      const spans = spansFor(oneTurn(history, false), false);
+      const chat = spans.find((span) => span.name === `chat ${model}`)!;
+      expect(attr(chat, "gen_ai.request.model")).toBe(model);
+      expect(attr(chat, "gen_ai.response.model")).toBe(model);
+    },
+  );
 
   it.each([false, true])("sends no requested model that is not a model id (content %s)", (content) => {
     for (const model of NOT_MODELS) {
@@ -787,6 +836,22 @@ describe("model names", () => {
     const kept = new TraceBuilder({ content: false, model: SECRETS.path });
     kept.apply(history.events);
     expect(wire(spansFor(kept.snapshot(history.now)[0]!, false))).not.toContain("TEXT");
+  });
+
+  it("validates an inherited model before choosing between it and the provider model", () => {
+    const history = new History();
+    history.start("turn-1");
+    history.complete("turn-1");
+    const vertex = "claude-opus-4@20250514";
+    for (const saved of [SECRETS.path, vertex]) {
+      const builder = new TraceBuilder({ content: false, model: saved });
+      builder.apply(history.events);
+      const turn = builder.snapshot(history.now)[0]!;
+      expect(turn.model).toBe(saved === vertex ? vertex : null);
+      const spans = spansFor(turn, false, context({ model: vertex }));
+      expect(attr(spans[0]!, "gen_ai.request.model")).toBe(vertex);
+      expect(wire(spans)).not.toContain(SECRETS.path);
+    }
   });
 });
 
@@ -1690,7 +1755,7 @@ describe("bb's version on the resource", () => {
 
   it("omits a stale environment label that would fail settings validation", () => {
     const host = { bbVersion: null, installKind: null };
-    for (const environment of ["None", "/Users/me", "fix login bug", "user:pass@host", "x".repeat(65)]) {
+    for (const environment of ["None", "/Users/me", "fix login bug", "user:pass@host", "dev:local", "x".repeat(65)]) {
       expect(resourceOf({ dsn: DSN, enabled: true, captureContent: false, environment }, host).environment).toBeNull();
     }
   });

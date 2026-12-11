@@ -1006,12 +1006,13 @@ describe("Sentry links and CLI options", () => {
   });
 
   it("includes the plain HTTP DSN warning in status JSON", async () => {
-    const { harness } = await setup({ settings: { dsn: "http://test-key@sentry.example.com/42" } });
+    const key = "0123456789abcdef".repeat(2);
+    const { harness } = await setup({ settings: { dsn: `http://${key}@sentry.example.com/42` } });
     const result = await harness.behavior.runCli(["status", "--json"]);
     expect(result.exitCode).toBe(0);
     const report = JSON.parse(result.stdout) as { dsn: { warning?: string } };
     expect(report.dsn.warning).toContain("plain http://");
-    expect(result.stdout).not.toContain("test-key");
+    expect(result.stdout).not.toContain(key);
   });
 
   it("rejects combining --all and explicit --turns, including its default value", async () => {

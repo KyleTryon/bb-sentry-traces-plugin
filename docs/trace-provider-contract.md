@@ -271,7 +271,7 @@ Output:
 | `pipeline`, `attributes` | optional | As in the thread context; they apply to every span. |
 | `spans[].key` | yes | Your id for the span, unique in the trace. Thread contexts and other spans refer to it. |
 | `spans[].parentKey` | optional | The parent span's key. Missing or unknown means the root. |
-| `spans[].name` | yes | The span's name, such as `example.step`. Use a single identifier of up to 80 letters, digits, `_`, `.`, `#` and `-`. Put ids in attributes. Other names use the span's `op`. |
+| `spans[].name` | yes | The span's name, such as `example.step`. Use a single identifier of up to 80 characters using letters, digits, `_`, `.`, `#` and `-`. A colon can separate parts when the next part starts with a letter or underscore. Put ids in attributes. Other names use the span's `op`. |
 | `spans[].op` | optional | The span's operation, such as `example.step` or `gen_ai.decide`. A plain name; anything else, or none, is sent as `<your plugin id>.span`. |
 | `spans[].start`, `.end` | yes | The span's times. |
 | `spans[].status` | optional | `ok` or `error`. |
@@ -409,10 +409,12 @@ The plugin applies these key rules without regard to case:
   shared across spans, so these keys would misattribute usage and cost.
 
 With content capture off, strings must be identifiers of up to 80 ASCII
-letters, digits, `_`, `.`, `:`, `@`, `#` or `-` after trimming, with no
-recognized secret. Model attributes may use model ids of up to 100
-characters, including vendor/model forms. With content capture on,
-attribute strings are scrubbed for secrets before they are cut.
+letters, digits, `_`, `.`, `#` or `-` after trimming, with no recognized
+secret. A colon may separate identifier parts when the next part starts
+with a letter or underscore. Model attributes use model ids of up to 100
+characters, including namespaced and versioned forms. Reasoning levels
+use plain IDs. With content capture on, other attribute strings are
+scrubbed for secrets before they are cut.
 
 Prefix your attributes with your plugin's name, such as `example.run_id`.
 

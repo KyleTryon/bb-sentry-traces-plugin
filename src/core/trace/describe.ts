@@ -77,7 +77,7 @@ const DISPLAY_AGENT_KINDS = new Set(["general-purpose", "Explore", "Plan", "Bash
  */
 function agentKind(value: unknown): string | null {
   const kind = text(value).trim();
-  return /^[\w.:@-]{1,64}$/.test(kind) ? kind : null;
+  return kind.length <= 64 ? toolName(kind) : null;
 }
 
 /** The first plain kind among the arguments that name one. */

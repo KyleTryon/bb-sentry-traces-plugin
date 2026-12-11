@@ -659,8 +659,12 @@ async function failed(
 ): Promise<ExportOutcome> {
   ctx.bb.log.warn(`Could not send the trace of ${threadId}: ${result.message}`);
   await recordFailure(ctx, result.message);
-  if (result.retryable) await scheduleRetry(ctx, threadId, waitUntil, result.retryAfterMs);
-  else if (waitUntil !== null) await scheduleCheck(ctx, threadId, waitUntil);
-  else await clearRetry(ctx, threadId);
+  if (result.retryable) {
+    await scheduleRetry(ctx, threadId, { waitUntil, retryAfterMs: result.retryAfterMs ?? 0 });
+  } else if (waitUntil !== null) {
+    await scheduleCheck(ctx, threadId, waitUntil);
+  } else {
+    await clearRetry(ctx, threadId);
+  }
   return { kind: "failed", message: result.message, retryable: result.retryable };
 }

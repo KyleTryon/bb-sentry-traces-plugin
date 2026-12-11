@@ -168,18 +168,22 @@ const inputTokens = (spans: OtlpSpan[]) =>
   spans.map((span) => attr(span, "gen_ai.usage.input_tokens")).filter((value) => value !== undefined);
 
 describe("Sentry responses", () => {
-  it("waits for Retry-After before retrying a turn, including on another idle event", async () => {
+  it.each([
+    { status: 503, retryAfter: null, delay: 60_000 },
+    { status: 429, retryAfter: "10", delay: 60_000 },
+    { status: 429, retryAfter: "180", delay: 180_000 },
+  ])("waits for effective backoff on HTTP $status with Retry-After $retryAfter", async ({ status, retryAfter, delay }) => {
     let requests = 0;
     const { bb, clock, history, emit, tick, spans } = await setup({
       respond: () => ++requests === 1
-        ? new Response(null, { status: 429, headers: { "retry-after": "180" } })
+        ? new Response(null, { status, headers: retryAfter === null ? {} : { "retry-after": retryAfter } })
         : 200,
     });
     history.turn();
     await emit("thread.idle");
     const retry = await bb.storage.kv.get<RetryEntry>(`retry:${THREAD}`);
-    expect(retry?.nextAt).toBe(clock.now + 180_000);
-    clock.now += 179_000;
+    expect(retry?.nextAt).toBe(clock.now + delay);
+    clock.now += delay - 1_000;
     await emit("thread.idle");
     await tick();
     expect(requests).toBe(1);

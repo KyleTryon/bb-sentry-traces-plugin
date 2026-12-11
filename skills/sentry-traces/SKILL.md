@@ -62,13 +62,13 @@ Change settings with `bb plugin config sentry-traces set <key> <value>`.
    not reach Sentry, or that got a 408, 425, 429 or 5xx, retry with backoff
    for up to 8 attempts. A longer `Retry-After` extends the wait. A refused
    key (401, 403) is not retried. The next turn tries again, and a turn
-   waiting on a background subagent is still looked at
-   again. A DSN that answers with a redirect is refused, not followed. A
+   waiting on a background subagent is still looked at again. A DSN that
+   answers with a redirect is refused, not followed. A
    turn Sentry refuses as it is (400, 413, 422) is skipped and logged, so
    the turns after it still go. A partial-success response counts its
    accepted spans and logs the rejection, then export moves to the next turn.
-   Each accepted turn is checkpointed before the next sends. If storage fails, the exporter retries the checkpoint
-   before sending again.
+   Each accepted turn is checkpointed before the next sends. If storage
+   fails, the exporter retries the checkpoint before sending again.
 4. A turn is sent when its thread goes idle or fails, not while it runs.
 5. Token usage is missing on a thread's first exported turn when the thread
    already had history, on the first turn after export was turned back on,

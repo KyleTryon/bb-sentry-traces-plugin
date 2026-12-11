@@ -13,7 +13,7 @@ export function environmentProblem(value: string): string | null {
   if (name.length > 64) return "Use at most 64 characters";
   if (/[\s/]/.test(name)) return "Sentry does not accept spaces or slashes in an environment name";
   if (name === "None") return "Sentry does not accept None as an environment name";
-  if (!identifier(name) || name.includes("#")) return "Use an identifier with letters, numbers, dots, underscores or hyphens";
+  if (!identifier(name) || /[:#]/.test(name)) return "Use an identifier with letters, numbers, dots, underscores or hyphens";
   return null;
 }
 

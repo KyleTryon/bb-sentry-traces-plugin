@@ -8,9 +8,10 @@ lists every attribute.
 
 With `captureContent` off (the default), a span carries only:
 
-- the tool's own name (`shell`, `Read`, `mcp__docs__search`), never the
-  command line, file name, query or arguments. A tool or subagent name that
-  is not a plain identifier is sent as `tool` or `subagent`.
+- the tool's own name (`shell`, `Read`, `mcp__docs__search`). Tools and
+  subagents can use qualified names such as `sentry:seer`. Each part
+  after a colon starts with a letter or underscore. Free-text names use
+  `tool` or `subagent`.
 - for a delegation without a structured kind, only a built-in kind from
   its display text or the fixed name `subagent`.
 - for a command, the program it ran when that program is on the list of
@@ -27,7 +28,9 @@ With `captureContent` off (the default), a span carries only:
   `overloaded_error`, a known system code such as `ENOENT`, or a fixed
   provider reason. Free-text error messages are content.
 - the model and reasoning level when they read as model names and
-  identifiers, token counts or cost, and the thread, turn and project ids
+  identifiers, token counts or cost, and the thread, turn and project ids.
+  Model names can include a version such as `claude-opus-4@20250514`
+  or a Fireworks resource name such as `accounts/acme/models/coder`.
 - provider span names when they are single identifiers. Other names use
   the span's operation or a fixed fallback.
 - the parent thread's id, and where the turn sits among the threads that

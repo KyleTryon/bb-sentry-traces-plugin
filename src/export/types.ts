@@ -76,8 +76,8 @@ export interface Stats {
 export interface RetryEntry {
   attempts: number;
   nextAt: number;
-  /** New turns also wait while a server's Retry-After is in effect. */
-  retryAfterAt?: number;
+  /** An idle event also waits when the scheduled retry follows a failed send. */
+  sendBackoff?: true;
 }
 /** The part of a provider trace that outlives one export. */
 export interface TraceRef {
