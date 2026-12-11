@@ -8,14 +8,18 @@ lists every attribute.
 
 With `captureContent` off (the default), a span carries only:
 
-- the tool's own name (`shell`, `Read`, `mcp__docs__search`). Tools and
-  subagents can use qualified names such as `sentry:seer`. Each part
-  after a colon starts with a letter or underscore. Free-text names use
-  `tool` or `subagent`.
-- for a delegation without a structured kind, only a built-in kind from
-  its display text or the fixed name `subagent`. Structured kinds also use
-  `subagent` when they contain dots, are `localhost`, or look like an IP
-  address, a hex ID or a UUID.
+- the tool's own name (`shell`, `Read`, `mcp__docs__search`). Tools can
+  use qualified names such as `sentry:seer`. Each part after a colon
+  starts with a letter or underscore. Free-text names use `tool`.
+- for a subagent, only a kind that an agent provider defines: Claude
+  Code's `general-purpose`, `Explore`, `Plan`, `fork`, `claude`,
+  `web-fetch`, `statusline-setup`, `output-style-setup`,
+  `claude-code-guide` and `Bash`, and its bundled `code-review` and
+  `security-review` skills; Codex's `default`, `explorer` and `worker`;
+  OpenCode's `general` and `explore`; Gemini CLI's `codebase_investigator`;
+  and Antigravity's `research`. Any other kind, such as your own agents, plugin agents and
+  names the model writes, is sent as `subagent`. With content capture on, a
+  kind that reads as an identifier is sent as written.
 - agent names and ids from a trace provider's thread claim, when they read
   as identifiers and do not look like secrets. Without a usable name or id,
   the turn uses its bb provider name or `bb-agent`.
@@ -41,8 +45,8 @@ With `captureContent` off (the default), a span carries only:
 - the parent thread's id, and where the turn sits among the threads that
   spawned or messaged each other: the span of the other thread it hangs
   under or links to, by its ids and a fixed link type; why the turn is in
-  its trace, as one of four fixed words (`bb.turn.cause`: `user`, `spawn`,
-  `message`, `system`); and the id of the thread whose turn is the trace's
+  its trace, as one of five fixed words (`bb.turn.cause`: `user`, `spawn`,
+  `message`, `system`, `workflow`); and the id of the thread whose turn is the trace's
   root (`bb.trace.root_thread_id`). See
   [threads that start or message other threads](attributes.md#threads-that-start-or-message-other-threads)
 - how full the context window was, and the provider's rate limit statuses,
@@ -153,7 +157,9 @@ long line, it checks up to 4 MiB of skipped text for credential context
 without running the scrubber over that prefix. If it cannot safely keep the
 end, it tries keeping the start with the usual cut marker. If neither cut is
 safe, the span carries `[… content withheld: unsafe to cut]` in place of
-the text. In structured content, keys and values are scrubbed before
+the text. `bb sentry-traces status` counts the values sent that way as
+`text withheld (unsafe to cut)`, and `stats.textWithheld` in `--json`,
+never the text. In structured content, keys and values are scrubbed before
 serialization and cutting. A credential-named
 field's entire value is redacted, including arrays and objects. In records
 such as `{"name":"DB_PASSWORD","value":"…"}` and

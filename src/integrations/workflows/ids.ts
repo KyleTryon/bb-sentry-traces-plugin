@@ -15,6 +15,8 @@ export interface WorkflowContext {
   /** The workflow's name, when it is a plain identifier. */
   name: string | null;
   callIndex: number | null;
+  /** When the worker's call finished, if it has: a turn started later is not the call's. */
+  callFinishedAt?: number | null;
 }
 
 export function workflowTraceId(runId: string): string {

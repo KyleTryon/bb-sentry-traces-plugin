@@ -495,6 +495,118 @@ describe("trace providers", () => {
     }
   });
 
+  it("expires a sent trace's receipt only once its spans are too old to send, and never resends them", async () => {
+    const DAY = 24 * 60 * 60_000;
+    const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
+    await claim({ [THREAD]: context() });
+    await report(trace(true, [span("step-1")]));
+    history.turn();
+    await emit("thread.idle");
+    await tick();
+    clock.now += 25 * 60 * 60_000;
+    await tick();
+    const receipt = `trace-sent:${providerTraceId(P, KEY)}`;
+    expect(await bb.storage.kv.get(receipt)).toMatchObject({ sentAt: clock.now });
+    // Kept while a report of the trace could still be sent; pruned once a day.
+    const days = async (n: number) => {
+      for (let day = 0; day < n; day++) {
+        clock.now += DAY;
+        await tick();
+      }
+    };
+    await days(60);
+    expect(await bb.storage.kv.get(receipt)).toBeDefined();
+    await days(10);
+    expect(await bb.storage.kv.list("trace-sent:")).toEqual([]);
+    // A late report and turn of the expired trace: its spans are too old to send again.
+    await claim({ [THREAD]: context() });
+    history.wait(clock.now - history.now + 1_000).turn();
+    await emit("thread.idle");
+    await report(trace(true, [span("step-1")]));
+    await tick();
+    expect(turnIndexes(spans())).toEqual([1, 2]);
+    for (const key of ["root", "step-1"]) {
+      expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, key))).toHaveLength(1);
+    }
+    expect(await bb.storage.kv.get(receipt)).toBeDefined();
+    expect(await bb.storage.kv.list("snapshot")).toEqual([]);
+  });
+
+  const stats = async (bb: Awaited<ReturnType<typeof setup>>["bb"]) =>
+    (await bb.storage.kv.get<{ spansSent: number; spansDropped: number }>("stats"))!;
+
+  it.each([
+    { label: "started more than 60 days ago", start: -61 * 24 * 60 * 60_000 },
+    { label: "starts more than a day from now", start: 25 * 60 * 60_000 },
+  ])("drops only the span that $label, and sends the rest of the trace with its root", async ({ start }) => {
+    const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
+    await claim({ [THREAD]: context() });
+    history.turn();
+    await emit("thread.idle");
+    await report(trace(true, [span("step-1"), span("odd", { start: clock.now + start, end: clock.now + start + 1_000 })]));
+    await tick();
+    const sent = (key: string) => spans().filter((one) => one.spanId === providerSpanId(P, KEY, key));
+    expect(sent("root")).toHaveLength(1);
+    expect(sent("step-1")).toHaveLength(1);
+    expect(sent("odd")).toEqual([]);
+    expect((await stats(bb)).spansDropped).toBe(1);
+    expect(turnIndexes(spans())).toEqual([1]);
+  });
+
+  it("keeps sending a partly sent trace when a later report adds a span out of time, counting only that one", async () => {
+    const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
+    await claim({ [THREAD]: context() });
+    history.turn();
+    await emit("thread.idle");
+    await report(trace(false, [span("step-1", { final: true })]));
+    await tick();
+    const sent = (key: string) => spans().filter((one) => one.spanId === providerSpanId(P, KEY, key));
+    expect(sent("step-1")).toHaveLength(1);
+    const ahead = clock.now + 2 * 24 * 60 * 60_000;
+    const odd = span("odd", { start: ahead, end: ahead + 1_000, final: true });
+    await report(trace(false, [span("step-1", { final: true }), odd]));
+    await tick();
+    await report(trace(true, [span("step-1", { final: true }), odd]));
+    await tick();
+    expect(sent("root")).toHaveLength(1);
+    expect(sent("step-1")).toHaveLength(1);
+    expect(sent("odd")).toEqual([]);
+    expect((await stats(bb)).spansDropped).toBe(1);
+  });
+
+  it("sends nothing of a report whose spans all started too long ago, and retires it", async () => {
+    const DAY = 24 * 60 * 60_000;
+    const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
+    await claim({ [THREAD]: context() });
+    history.turn();
+    await emit("thread.idle");
+    const old = clock.now - 61 * DAY;
+    await report({ ...trace(true, [span("step-1", { start: old + 1, end: old + 2 })]), spans: [
+      span("root", { parentKey: null, start: old, end: old + 3 }), span("step-1", { start: old + 1, end: old + 2 }),
+    ] });
+    await tick();
+    for (const key of ["root", "step-1"]) {
+      expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, key))).toEqual([]);
+    }
+    expect(await bb.storage.kv.list("trace:")).toEqual([]);
+    expect(await bb.storage.kv.get(`trace-sent:${providerTraceId(P, KEY)}`)).toMatchObject({ sentAt: clock.now });
+    expect((await stats(bb)).spansDropped).toBe(2);
+  });
+
+  it("dates a receipt kept from before receipts expired, so it expires in its turn", async () => {
+    const DAY = 24 * 60 * 60_000;
+    const { bb, tick, clock } = await setup();
+    const receipt = `trace-sent:${providerTraceId(P, KEY)}`;
+    await bb.storage.kv.set(receipt, true);
+    await tick();
+    expect(await bb.storage.kv.get(receipt)).toMatchObject({ sentAt: clock.now });
+    for (let day = 0; day < 70; day++) {
+      clock.now += DAY;
+      await tick();
+    }
+    expect(await bb.storage.kv.get(receipt)).toBeUndefined();
+  });
+
   it("puts a turn under the root if its provider parent was never reported or was removed", async () => {
     const { history, emit, spans, claim, report } = await setup();
     const parent = "step-1";

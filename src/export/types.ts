@@ -71,6 +71,8 @@ export interface Stats {
   turnsSent: number;
   spansSent: number;
   spansDropped: number;
+  /** Values sent as withheld because no safe place to cut them was found. */
+  textWithheld: number;
   /** Provider traces whose own spans were sent. */
   tracesSent: number;
   workflowsSent: number;

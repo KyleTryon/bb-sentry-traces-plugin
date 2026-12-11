@@ -737,7 +737,7 @@ export class TraceBuilder {
     };
     this.pendingTokens.delete(key);
     if (type === "toolCall") {
-      const hint = agentKindIn(record(item['arguments']));
+      const hint = agentKindIn(record(item['arguments']), this.content);
       if (hint) this.kindHints.set(key, hint);
     }
     this.rememberItem(turn, id);

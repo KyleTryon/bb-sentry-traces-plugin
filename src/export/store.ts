@@ -3,9 +3,11 @@
  * runs and stats. Shared records are changed one at a time under a lock, and
  * every other entry is stored under a key of its own.
  */
+import type { OtlpSpan } from "../core/otlp.js";
 import { queue } from "../core/queue.js";
 import { INCLUDED_SINCE_KEY, LEGACY_KEYS, SENDING_SINCE_KEY, STATS_KEY } from "./constants.js";
 import { type ExportContext, type Stats, type ThreadState } from "./types.js";
+import type { SendResult } from "../sentry.js";
 
 export function kv(ctx: ExportContext) {
   return ctx.bb.storage.kv;
@@ -127,6 +129,7 @@ export function emptyStats(): Stats {
     turnsSent: 0,
     spansSent: 0,
     spansDropped: 0,
+    textWithheld: 0,
     tracesSent: 0,
     workflowsSent: 0,
     modelsWithheld: 0,
@@ -139,16 +142,27 @@ export function emptyStats(): Stats {
 
 export async function recordSuccess(
   ctx: ExportContext,
-  sent: { turns: number; spans: number; traces?: number; workflows?: number; modelsWithheld?: number },
+  sent: { turns: number; spans: number; traces?: number; workflows?: number; modelsWithheld?: number; textWithheld?: number },
 ): Promise<void> {
   await mutate<Stats>(ctx, STATS_KEY, emptyStats, (stats) => {
     stats.turnsSent = (stats.turnsSent ?? 0) + sent.turns;
     stats.spansSent = (stats.spansSent ?? 0) + sent.spans;
+    stats.textWithheld = (stats.textWithheld ?? 0) + (sent.textWithheld ?? 0);
     stats.tracesSent = (stats.tracesSent ?? 0) + (sent.traces ?? 0);
     stats.workflowsSent = (stats.workflowsSent ?? 0) + (sent.workflows ?? 0);
     stats.modelsWithheld = (stats.modelsWithheld ?? 0) + (sent.modelsWithheld ?? 0);
     stats.lastSuccessAt = ctx.now();
   });
+}
+
+/**
+ * The spans a send is known to have had accepted: all of them, the first ones
+ * after a failure that can be retried, and none after a partial success,
+ * which says how many were refused but not which.
+ */
+export function acceptedSpans(spans: OtlpSpan[], result: SendResult): OtlpSpan[] {
+  if (result.ok) return spans;
+  return result.payloadRejected ? [] : spans.slice(0, result.spans);
 }
 
 export async function recordFailure(ctx: ExportContext, message: string, dropped = 0): Promise<void> {

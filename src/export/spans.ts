@@ -47,6 +47,7 @@ import {
 } from "../core/trace/types.js";
 import { contextAttributes, costAttributes, usageAttributes, type SentryUsage, type UsageReported } from "../core/usage.js";
 import {
+  type WorkflowContext,
   workflowAttributes,
   workflowCallSpanId,
   workflowTraceId,
@@ -312,6 +313,12 @@ function turnRollups(turn: Turn, stretches: readonly ModelStretch[], now: number
   };
 }
 
+/** Whether a worker's turn started while its workflow call was still running. */
+function ranForCall(turn: Turn, workflow: WorkflowContext): boolean {
+  const finishedAt = workflow.callFinishedAt ?? null;
+  return workflow.callId !== null && (finishedAt === null || turn.start <= finishedAt);
+}
+
 /** The spans of one finished or running turn. */
 export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   const { thread, trace, captureContent, now } = options;
@@ -371,7 +378,8 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
     "bb.turn.initiator": plainId(turn.initiator),
     "bb.turn.source": plainId(turn.source),
     // Why the turn is where it is in its trace, and the thread the trace began in.
-    "bb.turn.cause": place?.cause,
+    // A turn the worker ran for its workflow call; one typed into the worker thread later has no cause.
+    "bb.turn.cause": workflow ? (ranForCall(turn, workflow) ? "workflow" : undefined) : place?.cause,
     "bb.trace.root_thread_id": threadId(place?.rootThreadId ?? workflow?.request?.rootThreadId),
     "bb.permission_mode": plainId(turn.permissionMode),
     "bb.service_tier": plainId(turn.serviceTier),

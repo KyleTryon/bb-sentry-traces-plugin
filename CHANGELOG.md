@@ -32,7 +32,43 @@ All notable changes to this plugin are listed here. Versions follow
 - `bb sentry-traces status` shows how many turns had their model withheld
   and whether bb's model catalog could be read; `export --summary` names
   the withheld models, locally.
-
+- **Breaking for filters on `bb.turn.cause`:** a worker thread's turn that
+  started while its bb Workflows call ran now carries `bb.turn.cause:
+  workflow`; it had no cause before. A turn typed into the worker thread
+  after the call finished still has none.
+- **Breaking for filters on `error.type` and span status messages:** with
+  content capture off, an error code is sent only when bb or an agent
+  provider declares it, or when every word of it is from the plugin's list
+  of error words and it ends in one that says how it failed. The declared
+  codes include every provider error category, interrupt reason and
+  interaction cancel reason in bb's SDK, Claude Code's result subtypes
+  (`error_max_turns`, …), Codex's error kinds, OpenAI's API error codes
+  (`invalid_api_key`, …) and gRPC status codes. Codes
+  such as `overloaded_error`, `rate_limit_error`, `resource_exhausted` and
+  `verify_failed` still pass. A code with any other word, such as
+  `fire-bob-on-friday`, `cancer_found` or `kyle_login_failed`, is sent as
+  the fixed fallback.
+- **Breaking for filters on subagent names:** with content capture off, a
+  subagent's kind is sent only when an agent provider defines it: Claude
+  Code's `general-purpose`, `Explore`, `Plan`, `fork`, `claude`,
+  `web-fetch`, `statusline-setup`, `output-style-setup`,
+  `claude-code-guide` and `Bash`, and its bundled `code-review` and
+  `security-review` skills; Codex's `default`, `explorer` and `worker`;
+  OpenCode's `general` and `explore`; Gemini CLI's `codebase_investigator`;
+  and Antigravity's `research`. Your own agents, plugin agents such as
+  `sentry:seer`, other skills and kinds the model writes are sent as
+  `subagent`.
+- Sent-trace receipts expire 68 days after their trace was sent, counted on
+  a clock that moves at most two days per daily prune and never back, at
+  most 5,000 receipts per prune. A provider span that starts more than 60
+  days before its trace was first seen, or more than a day after it would
+  be sent, is not sent, and is counted as dropped once; the rest of the
+  trace and its root still go. A report whose spans all started that long
+  ago, of a trace nothing was sent of, is retired unsent.
+- `bb sentry-traces status` shows `text withheld (unsafe to cut)`, and
+  `--json` shows `stats.textWithheld`: how many values were sent with the
+  withheld marker in place of their text. Marker text that a prompt or
+  reply quotes is not counted.
 - Kept open provider traces eligible to send new spans and their root after
   Sentry rejects a payload. Status counts only the unaccepted spans due
   in that send as dropped.

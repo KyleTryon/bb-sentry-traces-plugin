@@ -6,6 +6,10 @@
  * - `snapshot:<provider>/<traceKey>`: the newest report of a trace, with its
  *   spans in `snapshot-part:<version>:<n>`, since one stored value holds at
  *   most 256 KB;
+ * - `trace-sent:<traceId>`: when a trace was sent and its snapshot dropped,
+ *   so a late report cannot send it again; dropped once its spans are too old
+ *   to send anyway. `trace-sent-at:<day>:<traceId>` lists them by the day
+ *   they were written on `trace-sent-clock`, so a prune reads only those due;
  * - `provider:<pluginId>`: when a provider last reported, for `status`.
  *
  * Writes to one key run one at a time. A snapshot's parts are written before
@@ -54,6 +58,36 @@ const READ_ATTEMPTS = 3;
 const MAX_CLAIMS_PER_PROVIDER = 5_000;
 /** Snapshots a provider may have stored that no export needs; the oldest go first. */
 const MAX_UNTRACKED_SNAPSHOTS = 200;
+const SENT_AT_PREFIX = "trace-sent-at:";
+const RECEIPT_CLOCK_KEY = "trace-sent-clock";
+const DAY_MS = 24 * 60 * 60_000;
+/** Receipts one prune deletes or dates at most; the rest wait for the next. */
+const MAX_RECEIPT_WORK = 5_000;
+/**
+ * How far the receipt clock moves at one look, however far the system clock
+ * moved: a clock set months ahead by mistake cannot expire every receipt.
+ */
+const MAX_CLOCK_STEP_MS = 2 * DAY_MS;
+
+/** That a trace was sent: when, and the receipt clock's day then. Before receipts expired, just `true`. */
+type Receipt = { sentAt: number; day?: number } | true;
+
+function isReceipt(value: unknown): value is Receipt {
+  return value === true || (typeof value === "object" && value !== null && typeof (value as { sentAt?: unknown }).sentAt === "number");
+}
+
+/**
+ * Time as receipts count it: it moves forward with the system clock, at most
+ * `MAX_CLOCK_STEP_MS` at a time, and never back. `wall` is the system time it
+ * last looked at.
+ */
+interface ReceiptClock {
+  clock: number;
+  wall: number;
+}
+
+const dayOf = (clock: number) => Math.floor(clock / DAY_MS);
+const sentAtKey = (day: number, traceId: string) => `${SENT_AT_PREFIX}${String(day).padStart(8, "0")}:${traceId}`;
 
 /** A stored snapshot without its spans. */
 export interface SnapshotHead {
@@ -262,13 +296,59 @@ export class ProviderStore {
   }
 
   async traceWasSent(provider: string, traceKey: string): Promise<boolean> {
-    return (await this.kv.get<boolean>(SENT_PREFIX + providerTraceId(provider, traceKey))) === true;
+    return isReceipt(await this.kv.get(SENT_PREFIX + providerTraceId(provider, traceKey)));
   }
 
   /** Keep a small receipt after the snapshot and active export entry are dropped. */
   async retireSnapshot(provider: string, traceKey: string): Promise<void> {
-    await this.kv.set(SENT_PREFIX + providerTraceId(provider, traceKey), true);
+    const traceId = providerTraceId(provider, traceKey);
+    const day = dayOf((await this.receiptClock()).clock);
+    await this.kv.set(sentAtKey(day, traceId), true);
+    await this.kv.set(SENT_PREFIX + traceId, { sentAt: this.now(), day } satisfies Receipt);
     await this.deleteSnapshot(provider, traceKey);
+  }
+
+  /** The receipt clock as of now, not saved. */
+  private async receiptClock(): Promise<ReceiptClock> {
+    const now = this.now();
+    const saved = await this.kv.get<ReceiptClock>(RECEIPT_CLOCK_KEY);
+    if (!saved) return { clock: now, wall: now };
+    return { clock: saved.clock + Math.min(Math.max(now - saved.wall, 0), MAX_CLOCK_STEP_MS), wall: now };
+  }
+
+  /**
+   * Drops receipts written more than `keepMs` ago on the receipt clock, which
+   * the caller sets past the age at which no span of their traces can be sent:
+   * past it, a late report is refused for its times, so the receipt is no
+   * longer needed. Does at most `MAX_RECEIPT_WORK` receipts, oldest first. A
+   * receipt from before they were listed by day is dated today.
+   */
+  async pruneReceipts(keepMs: number): Promise<void> {
+    const state = await this.receiptClock();
+    await this.kv.set(RECEIPT_CLOCK_KEY, state);
+    const due = dayOf(state.clock - keepMs);
+    const listed = (await this.kv.list(SENT_AT_PREFIX)).sort();
+    const known = new Set(listed.map((key) => key.slice(key.lastIndexOf(":") + 1)));
+    let work = 0;
+    for (const key of listed) {
+      const rest = key.slice(SENT_AT_PREFIX.length);
+      const day = Number(rest.slice(0, rest.indexOf(":")));
+      if (day >= due || work >= MAX_RECEIPT_WORK) break;
+      work++;
+      const receiptKey = SENT_PREFIX + rest.slice(rest.indexOf(":") + 1);
+      const receipt = await this.kv.get(receiptKey);
+      // A receipt written again later is listed again under its later day.
+      if (!isReceipt(receipt) || receipt === true || (receipt.day ?? day) <= day) await this.kv.delete(receiptKey);
+      await this.kv.delete(key);
+    }
+    const today = dayOf(state.clock);
+    for (const key of await this.kv.list(SENT_PREFIX)) {
+      const traceId = key.slice(SENT_PREFIX.length);
+      if (known.has(traceId)) continue;
+      if (work++ >= MAX_RECEIPT_WORK) break;
+      await this.kv.set(sentAtKey(today, traceId), true);
+      await this.kv.set(key, { sentAt: this.now(), day: today } satisfies Receipt);
+    }
   }
 
   private async dropParts(head: SnapshotHead): Promise<void> {

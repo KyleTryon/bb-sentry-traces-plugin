@@ -2,6 +2,42 @@ import type { OtlpSpan, OtlpTraces } from "../src/core/otlp.js";
 import type { TraceEvent } from "../src/core/trace/types.js";
 
 /** Text that must never leave the machine while content capture is off. */
+/**
+ * What a test of a slow-input path may take by the wall clock. Those paths
+ * take milliseconds; the blowups they guard against take minutes. So the
+ * limit is far above the first, short of the test timeout, and leaves room
+ * for a slow Windows runner.
+ */
+export const SLOW_PATH_MS = process.platform === "win32" ? 15_000 : 4_000;
+
+/**
+ * How many values in `spans` the plugin withheld as unsafe to cut: the marker
+ * as a whole value, or as a whole string inside a JSON value.
+ */
+export function withheldOnWire(spans: OtlpSpan[]): number {
+  const marker = "[… content withheld: unsafe to cut]";
+  const inJson = (value: unknown): number =>
+    value === marker ? 1
+    : Array.isArray(value) ? value.reduce((total: number, item) => total + inJson(item), 0)
+    : typeof value === "object" && value !== null ? inJson(Object.values(value))
+    : 0;
+  const inValue = (value: string): number => {
+    if (value === marker) return 1;
+    try {
+      return inJson(JSON.parse(value));
+    } catch {
+      return 0;
+    }
+  };
+  let total = 0;
+  for (const span of spans) {
+    for (const value of [span.status.message, ...span.attributes.map((one) => ("stringValue" in one.value ? one.value.stringValue : undefined))]) {
+      if (value !== undefined) total += inValue(value);
+    }
+  }
+  return total;
+}
+
 export const SECRETS = {
   prompt: "PROMPT-TEXT-zebra",
   reply: "REPLY-TEXT-walrus",

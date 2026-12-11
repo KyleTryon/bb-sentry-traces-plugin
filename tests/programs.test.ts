@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { commandProgram, commandSubcommand, exitOneIsAnswer, readCommand, invalidPrograms, programsMessage, programTable } from "../src/core/trace/programs.js";
 import { simpleCommands, unwrapCommand } from "../src/core/trace/shell.js";
 import { GLOBAL_OPTIONS, SCRIPT_NAMES, SUBCOMMANDS } from "../src/core/trace/subcommands.js";
+import { SLOW_PATH_MS } from "./helpers.js";
 
 const DEFAULTS = programTable(null);
 const program = (command: string, content = false, table = DEFAULTS) =>
@@ -232,14 +233,14 @@ describe("a wrapper's options and a project's own files", () => {
     const started = Date.now();
     expect(program("npm test\n" + "cat <<A x\n".repeat(40_000))).toEqual({ name: "npm", category: "package" });
     expect(program("cat <<A x\n".repeat(40_000))).toBeDefined();
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(Date.now() - started).toBeLessThan(SLOW_PATH_MS);
   });
 
   it("reads a command line of many finished heredocs in one pass", () => {
     const started = Date.now();
     // 50,000 heredocs that each end: looking for each end from the top took seconds.
     expect(simpleCommands("cat <<A\nbody\nA\n".repeat(50_000) + "npm test").at(-1)).toEqual(["npm", "test"]);
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(Date.now() - started).toBeLessThan(SLOW_PATH_MS);
   });
 });
 
@@ -693,7 +694,7 @@ describe("the chain of a command line", () => {
     expect(simpleCommands(nearDelimiter).map(([program]) => program)).toEqual(["cat", "npm"]);
     expect(simpleCommands(tabbedDelimiter).at(-1)).toEqual(["npm", "test"]);
     expect(unwrapCommand(nearWrapper)).toBe(nearWrapper);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(performance.now() - started).toBeLessThan(SLOW_PATH_MS);
   });
 
   it("cuts a long chain after ten entries, with a last …", () => {

@@ -22,8 +22,10 @@ import { callAt } from "../src/core/trace/links.js";
 import { type CatalogEntry, checkModel, invalidModelPatterns, modelPatterns, pricingName, providerName } from "../src/core/model.js";
 import { MODEL_NAMESPACES } from "../src/core/model-namespaces.js";
 import { ModelCatalog, savedCatalog, vouchedBy } from "../src/export/models.js";
+import { ProviderStore } from "../src/integrations/providers/store.js";
+import { acceptedSpans } from "../src/export/store.js";
 import type { ThreadInfo } from "../src/thread.js";
-import { attr, DSN, fakeFetch, History, SECRETS } from "./helpers.js";
+import { attr, DSN, fakeFetch, History, SECRETS, SLOW_PATH_MS } from "./helpers.js";
 
 const { scrubSecrets } = secrets;
 const KEY_BODY = "MIIEowIBAAKCAQEA".repeat(200);
@@ -655,7 +657,7 @@ describe("scrubSecrets", () => {
     ).join("\n");
     const started = performance.now();
     for (let run = 0; run < 5; run++) scrub(text, 16_000);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started).toBeLessThan(SLOW_PATH_MS);
   });
 
   it("redacts a credential that follows a quoted credential name on the same line", () => {
@@ -693,7 +695,7 @@ describe("scrubSecrets", () => {
     expect(command.length).toBeGreaterThan(48_000);
     const started = performance.now();
     for (let run = 0; run < 3; run++) scrubSecrets(command);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started).toBeLessThan(SLOW_PATH_MS);
   });
 
   it("redacts a quoted secret that follows a quoted credential name on the same line", () => {
@@ -2295,5 +2297,101 @@ describe("bb's model catalog", () => {
     const calls = models.mock.calls.length;
     await catalog.lookup({ ...scope, environmentId: "env_2" }, ["gpt-5"]);
     expect(models).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe("sent-trace receipts", () => {
+  const DAY = 24 * 60 * 60_000;
+  function memoryKv() {
+    const map = new Map<string, unknown>();
+    const kv = {
+      get: async <T>(key: string) => map.get(key) as T | undefined,
+      set: async (key: string, value: unknown) => void map.set(key, value),
+      delete: async (key: string) => void map.delete(key),
+      list: async (prefix = "") => [...map.keys()].filter((key) => key.startsWith(prefix)),
+    };
+    return { map, kv };
+  }
+
+  /** Prunes once a day for `days` days, as the exporter does. */
+  async function pruneDaily(store: ProviderStore, clock: { now: number }, days: number) {
+    for (let day = 0; day < days; day++) {
+      clock.now += DAY;
+      await store.pruneReceipts(68 * DAY);
+    }
+  }
+
+  it("deletes a bounded number of expired receipts per prune, and goes on after a restart", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const { map, kv } = memoryKv();
+    for (let n = 0; n < 6_000; n++) await new ProviderStore(kv, () => clock.now).retireSnapshot("p", `k${n}`);
+    let store = new ProviderStore(kv, () => clock.now);
+    await store.pruneReceipts(68 * DAY);
+    await pruneDaily(store, clock, 68);
+    expect(await kv.list("trace-sent:")).toHaveLength(6_000);
+    const deletes = vi.spyOn(kv, "delete");
+    await pruneDaily(store, clock, 1);
+    // At most 5,000 receipts a prune, each with its index entry.
+    expect(deletes.mock.calls.length).toBe(10_000);
+    expect((await kv.list("trace-sent:")).length).toBeGreaterThan(0);
+    // A new store, as after bb restarts, carries on from what is stored.
+    store = new ProviderStore(kv, () => clock.now);
+    await pruneDaily(store, clock, 1);
+    expect(await kv.list("trace-sent:")).toEqual([]);
+    expect(await kv.list("trace-sent-at:")).toEqual([]);
+    expect([...map.keys()]).toEqual(["trace-sent-clock"]);
+  });
+
+  it("expires nothing early when the clock jumps ahead, and nothing at all when it jumps back", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const { kv } = memoryKv();
+    const store = new ProviderStore(kv, () => clock.now);
+    await store.pruneReceipts(68 * DAY);
+    await store.retireSnapshot("p", "k");
+    clock.now += 365 * DAY;
+    await store.pruneReceipts(68 * DAY);
+    expect(await store.traceWasSent("p", "k")).toBe(true);
+    clock.now -= 365 * DAY;
+    await pruneDaily(store, clock, 60);
+    expect(await store.traceWasSent("p", "k")).toBe(true);
+    await pruneDaily(store, clock, 10);
+    expect(await store.traceWasSent("p", "k")).toBe(false);
+  });
+
+  it("dates a receipt kept before receipts were indexed, and expires it in its turn", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const { kv } = memoryKv();
+    const store = new ProviderStore(kv, () => clock.now);
+    await kv.set("trace-sent:legacy-true", true);
+    await kv.set("trace-sent:legacy-dated", { sentAt: clock.now - 400 * DAY });
+    await store.pruneReceipts(68 * DAY);
+    expect(await kv.list("trace-sent-at:")).toHaveLength(2);
+    await pruneDaily(store, clock, 67);
+    expect(await kv.list("trace-sent:")).toHaveLength(2);
+    await pruneDaily(store, clock, 3);
+    expect(await kv.list("trace-sent:")).toEqual([]);
+  });
+
+  it("keeps a receipt younger than the time given, and still knows the trace was sent", async () => {
+    let now = 1_800_000_000_000;
+    const { kv } = memoryKv();
+    const store = new ProviderStore(kv, () => now);
+    const clock = { get now() { return now; }, set now(value: number) { now = value; } };
+    await store.pruneReceipts(68 * DAY);
+    await store.retireSnapshot("p", "k");
+    await pruneDaily(store, clock, 67);
+    expect(await store.traceWasSent("p", "k")).toBe(true);
+    await pruneDaily(store, clock, 2);
+    expect(await store.traceWasSent("p", "k")).toBe(false);
+  });
+});
+
+describe("spans a send had accepted", () => {
+  const spans = [1, 2, 3].map((n) => otlpSpan({ traceId: "a".repeat(32), spanId: String(n).repeat(16), name: "x", start: 1, end: 2, attributes: {} }));
+  const result = { status: 200, message: "", retryable: false, payloadRejected: false };
+  it("are all of them, the first ones before a retryable failure, and none known after a partial success", () => {
+    expect(acceptedSpans(spans, { ...result, ok: true, spans: 3 })).toEqual(spans);
+    expect(acceptedSpans(spans, { ...result, ok: false, retryable: true, spans: 2 })).toEqual(spans.slice(0, 2));
+    expect(acceptedSpans(spans, { ...result, ok: false, payloadRejected: true, spans: 2 })).toEqual([]);
   });
 });

@@ -75,7 +75,12 @@ span of the turn in `bb.turn.cause`:
    starts, excluding time spent queued. When that earlier turn started more than 24
    hours before, or there is none, the turn is a trace of its own. A turn bb
    started with no prompt, as when a background agent finishes, counts too.
-3. **`user`**: any other turn is the root of a new trace.
+3. **`workflow`**: a turn of a worker thread that started while its bb
+   Workflows call ran hangs under that call's span, in the workflow run's
+   trace or in the trace of the request that launched the run. A turn typed
+   into the worker thread after the call finished hangs there too, with no
+   cause.
+4. **`user`**: any other turn is the root of a new trace.
 
 `bb.trace.root_thread_id` on every span of a turn names the thread whose
 turn is the trace's root, so one query finds everything a thread's requests
@@ -108,8 +113,8 @@ caused.
   may be missing in Sentry.
 - **Workflow runs and trace providers come first.** A thread in a workflow
   run or a trace provider's trace keeps its place there. Workflow worker
-  turns omit `bb.turn.cause` and carry `bb.trace.root_thread_id` when the run
-  joins a request. Provider turns use bb's recorded start, even when the
+  turns run by their call carry `bb.turn.cause: workflow`, and all of them
+  carry `bb.trace.root_thread_id` when the run joins a request. Provider turns use bb's recorded start, even when the
   prompt was queued before the trace ended.
 
 Every span of a child's turn also carries `bb.thread.parent_id`. See

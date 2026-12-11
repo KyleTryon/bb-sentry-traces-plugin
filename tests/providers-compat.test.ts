@@ -363,7 +363,8 @@ describe("subagents by shape", () => {
       ),
       "turn",
     );
-    expect(spanById(turn, "i1")).toMatchObject({ kind: "subagent", toolName: "spawn_helper", agent: "planner" });
+    // A kind no provider defines is kept only with content.
+    expect(spanById(turn, "i1")).toMatchObject({ kind: "subagent", toolName: "spawn_helper", agent: "subagent" });
     expect(spanById(turn, "i2").parentId).toBe("i1");
   });
 

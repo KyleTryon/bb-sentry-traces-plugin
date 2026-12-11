@@ -124,6 +124,7 @@ export function registerCli(bb: Pick<BbPluginApi, "cli">, deps: CliDeps): void {
               `Sent: ${stats.turnsSent} turns, ${stats.spansSent} spans, ${stats.workflowsSent} workflow runs, ${stats.tracesSent} provider traces`,
               `  last success: ${ago(stats.lastSuccessAt, at)}`,
               `  spans dropped: ${stats.spansDropped}`,
+              `  text withheld (unsafe to cut): ${stats.textWithheld}`,
               // A count only: the names withheld are never shown here.
               `Models withheld: ${stats.modelsWithheld} turns (not listed by bb, the modelIds setting, or read as a model id)`,
               `  model catalog: ${

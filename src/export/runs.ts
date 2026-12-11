@@ -4,6 +4,7 @@
  * sent from the snapshot its provider last reported.
  */
 import { type OtlpSpan } from "../core/otlp.js";
+import { withheldIn } from "../core/scrub/cut.js";
 import { queue } from "../core/queue.js";
 import { modelPatterns, type ModelPolicy } from "../core/model.js";
 import { errorMessage, plainId } from "../core/text.js";
@@ -14,6 +15,8 @@ import {
   MAX_SENT_KEYS_BYTES,
   OPEN_RUN_KEEP_MS,
   PLACE_WAIT_MS,
+  PROVIDER_SPAN_MAX_AGE_MS,
+  PROVIDER_SPAN_MAX_AHEAD_MS,
   SENT_RUN_KEEP_MS,
   TRACE_PREFIX,
   WORKFLOW_PREFIX,
@@ -22,10 +25,11 @@ import { workflowRequest } from "./links.js";
 import { placeWorkflow, savedWorkflow, type ThreadPlacement } from "./location.js";
 import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
-import { entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
+import { acceptedSpans, entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
 import { type ExportContext, type ExportSettings, type RunEntry, type TraceEntry, type TraceRef, type WorkflowEntry, type WorkflowRequest } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import { deletedTraceSpans, keysToSend, providerSpanId, providerSpans } from "../integrations/providers/spans.js";
+import { type ProviderSpan, type ProviderTrace } from "../integrations/providers/schema.js";
 import { type TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
 import { allCalls, type WorkflowRunView, workflowEnded } from "../integrations/workflows/schema.js";
@@ -135,7 +139,9 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
   }
   ctx.bb.log.warn(`Could not send ${label}: ${message}`);
   await recordFailure(ctx, message, dropped);
-  if (result.spans > 0) await recordSuccess(ctx, { turns: 0, spans: result.spans });
+  if (result.spans > 0) {
+    await recordSuccess(ctx, { turns: 0, spans: result.spans, textWithheld: withheldIn(acceptedSpans(spans, result)) });
+  }
   return result.payloadRejected ? "next" : "stop";
 }
 
@@ -174,6 +180,27 @@ function discardSnapshot(ctx: ExportContext, entry: TraceEntry): Promise<void> {
 async function dropTrace(ctx: ExportContext, key: string, entry: TraceEntry): Promise<void> {
   await discardSnapshot(ctx, entry);
   await kv(ctx).delete(key);
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * A provider's spans that may be sent: none that started more than
+ * `PROVIDER_SPAN_MAX_AGE_MS` before the trace was first seen, or that starts
+ * more than `PROVIDER_SPAN_MAX_AHEAD_MS` after now. That bounds when a span
+ * of a trace can be sent, so its receipt need not be kept for ever. The age
+ * is measured from a stored time, so a clock that jumps ahead cannot make a
+ * live trace's spans look old.
+ */
+function inTime(trace: ProviderTrace, firstSeenAt: number, now: number): { kept: ProviderTrace; tooOld: number; out: ProviderSpan[] } {
+  const old = (span: ProviderSpan) => span.start < firstSeenAt - PROVIDER_SPAN_MAX_AGE_MS;
+  const out = trace.spans.filter((span) => old(span) || span.start > now + PROVIDER_SPAN_MAX_AHEAD_MS);
+  return { kept: { ...trace, spans: trace.spans.filter((span) => !out.includes(span)) }, tooOld: trace.spans.filter(old).length, out };
+}
+
+function outOfTimeMessage(id: string, dropped: number): string {
+  return `Provider trace ${id} has spans that start more than ${PROVIDER_SPAN_MAX_AGE_MS / DAY_MS} days before it was first seen ` +
+    `or more than ${PROVIDER_SPAN_MAX_AHEAD_MS / DAY_MS} day from now. ${dropped} spans dropped.`;
 }
 
 /**
@@ -228,11 +255,27 @@ async function sweepTrace(
     if (expired) await dropTrace(ctx, key, entry);
     return "next";
   }
-  const { trace } = read;
   const sent = new Set(entry.sentKeys ?? []);
-  const ended = trace === null || trace.ended || expired || entry.sentKeysAreIds === true;
   const sentIds = entry.sentKeysAreIds ? sent : new Set<string>();
   const spanId = (spanKey: string) => providerSpanId(entry.provider, entry.traceKey, spanKey);
+  const wasSent = (spanKey: string) => (entry.sentKeysAreIds ? sent.has(spanId(spanKey)) : sent.has(spanKey));
+  let trace = read.trace;
+  // Out-of-time spans that were never sent, counted once the trace is done with.
+  let outOfTime = 0;
+  if (trace !== null) {
+    const { kept, tooOld, out } = inTime(trace, entry.firstSeenAt, now);
+    if (sent.size === 0 && trace.spans.length > 0 && tooOld === trace.spans.length) {
+      // A report of a trace long over, nothing of it sent here: retired with a receipt, unsent.
+      await dropTrace(ctx, key, { ...entry, abandonedAt: now });
+      const message = outOfTimeMessage(id, trace.spans.length);
+      ctx.bb.log.warn(message);
+      await recordFailure(ctx, message, trace.spans.length);
+      return "next";
+    }
+    outOfTime = new Set(out.map((span) => span.key).filter((spanKey) => !wasSent(spanKey))).size;
+    trace = kept;
+  }
+  const ended = trace === null || trace.ended || expired || entry.sentKeysAreIds === true;
   const due = trace === null
     ? new Set<string>()
     : keysToSend(trace, entry.sentKeysAreIds ? new Set<string>() : sent, ended);
@@ -277,7 +320,12 @@ async function sweepTrace(
     });
   }
   await settle(ctx, key, done);
-  await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0 });
+  await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0, textWithheld: withheldIn(spans) });
+  if (ended && outOfTime > 0) {
+    const message = outOfTimeMessage(id, outOfTime);
+    ctx.bb.log.warn(message);
+    await recordFailure(ctx, message, outOfTime);
+  }
   return "next";
 }
 
@@ -397,7 +445,7 @@ async function sweepWorkflow(
     });
   }
   await settle(ctx, key, done);
-  await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1 });
+  await recordSuccess(ctx, { turns: 0, spans: result.spans, workflows: 1, textWithheld: withheldIn(spans) });
   return "next";
 }
 

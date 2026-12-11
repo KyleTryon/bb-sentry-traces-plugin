@@ -151,6 +151,7 @@ export class WorkflowsClient {
       originThreadId,
       name: identifier(run.name),
       callIndex: call.index,
+      callFinishedAt: call.finishedAt ?? null,
       createdAt: run.createdAt,
     };
   }
