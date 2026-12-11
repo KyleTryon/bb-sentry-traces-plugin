@@ -3,6 +3,8 @@
  * waits, and how long finished runs are kept.
  */
 
+import { SEND_TIMEOUT_MS } from "../sentry.js";
+
 export const THREAD_KEY = "thread:";
 /** One key per entry, so concurrent writers never overwrite each other's entries. */
 export const RETRY_PREFIX = "retry:";
@@ -98,8 +100,8 @@ export const MAX_SENT_KEYS_BYTES = 96 * 1024;
 /** What is kept of a thread untouched for this long, and without a retry, is dropped. */
 export const THREAD_KEEP_MS = 90 * 24 * 60 * 60_000;
 export const PRUNE_EVERY_MS = 24 * 60 * 60_000;
-/** How long unloading waits for exports still running to save what they sent. */
-export const DISPOSE_WAIT_MS = 5_000;
+/** Give an in-flight send its full deadline, with time to save the result. */
+export const DISPOSE_WAIT_MS = SEND_TIMEOUT_MS + 5_000;
 /**
  * A turn bb started joins the trace of the thread's latest turn that bb did
  * not start, unless that one began longer ago than this: a thread woken days

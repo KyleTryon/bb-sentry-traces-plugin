@@ -25,13 +25,13 @@ import { clearRetry, scheduleCheck, scheduleRetry } from "./retries.js";
 import { noteTrace, noteWorkflow } from "./runs.js";
 import { excludes, resourceOf, stillSending, targetOf } from "./settings.js";
 import { type TurnLinks, type TurnPlace, type TurnUsage, turnSpans } from "./spans.js";
-import { fromBeforeGap, kv, recordFailure, recordSuccess, threadSendingSince } from "./store.js";
+import { fromBeforeGap, kv, readThreadState, recordFailure, recordSuccess, saveThreadProgress, threadSendingSince } from "./store.js";
 import type { ExportContext, ExportOutcome, Folded, ThreadState } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import type { TraceContext } from "../integrations/providers/types.js";
 import { NOT_NOW } from "../integrations/workflows/client.js";
 import type { WorkflowContext } from "../integrations/workflows/ids.js";
-import { type SendResult, type SentryTarget, sendSpans } from "../sentry.js";
+import { SEND_TIMEOUT_MS, type SendResult, type SentryTarget, sendSpans } from "../sentry.js";
 import type { ThreadInfo } from "../thread.js";
 
 const NO_TURNS: ReadonlySet<number> = new Set();
@@ -337,13 +337,19 @@ interface Sending {
   traceIds: Set<string>;
 }
 
+type Progress = Pick<Sending, "done" | "lastDone" | "usageSent" | "spansSent" | "cut">;
+
 /**
  * Sends the due turns one at a time, so a failure leaves the turns before it
  * sent and the spans Sentry already took are never sent again. The settings
  * are read again before each turn: sending stops, with nothing counted as
  * failed, once they no longer send to the same place.
  */
-async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
+async function sendTurns(
+  ctx: ExportContext,
+  plan: Plan,
+  checkpoint: (progress: Progress) => Promise<void>,
+): Promise<Sending> {
   const { thread, due, waits, workflow, trace, usage, partial, baseline, now } = plan;
   let lastDone = baseline;
   const done = new Set<number>();
@@ -355,15 +361,13 @@ async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
   let turnsSent = 0;
   let spansSent = 0;
   const traceIds = new Set<string>();
-  for (const turn of due) {
+  for (const [index, turn] of due.entries()) {
     if (waits(turn)) {
       // Passed over for now; it is remembered as waiting.
       lastDone = Math.max(lastDone, turn.index);
       continue;
     }
-    // Nothing in this loop may throw once a turn has gone: the state is saved
-    // after it, and a throw would send the turns before this one again.
-    if (!(await stillSending(ctx, plan.target).catch(() => null))) {
+    if (!(await stillSending(ctx, plan.target).catch(() => null)) || ctx.disposed) {
       stopped = true;
       break;
     }
@@ -392,24 +396,33 @@ async function sendTurns(ctx: ExportContext, plan: Plan): Promise<Sending> {
     }
     const already = partial?.turnId === turn.id ? new Set(partial.spanIds) : null;
     const spans = already ? all.filter((span) => !already.has(span.spanId)) : all;
-    const result = await sendSpans(plan.target, spans, plan.resource, ctx.fetch);
+    const deadline = AbortSignal.timeout(SEND_TIMEOUT_MS);
+    const result = await sendSpans(plan.target, spans, plan.resource, ctx.fetch, deadline);
     const accepted = spans.slice(0, result.spans);
     spansSent += accepted.length;
     for (const span of accepted) traceIds.add(span.traceId);
-    if (result.ok) {
+    if (result.ok || result.payloadRejected) {
+      if (result.ok) {
+        turnsSent++;
+        if (usage.has(turn.id)) usageSent = true;
+      } else {
+        // Sentry would refuse these spans again, so give up the rest of this turn.
+        ctx.bb.log.warn(`Sentry refused turn ${turn.index} of ${thread.id}, which is skipped: ${result.message}`);
+        await recordFailure(ctx, result.message).catch(() => undefined);
+        refused = result;
+      }
       done.add(turn.index);
       lastDone = Math.max(lastDone, turn.index);
-      turnsSent++;
-      if (usage.has(turn.id)) usageSent = true;
-      continue;
-    }
-    if (result.payloadRejected) {
-      // Sentry would refuse these spans again: give the turn up so the turns after it still go.
-      ctx.bb.log.warn(`Sentry refused turn ${turn.index} of ${thread.id}, which is skipped: ${result.message}`);
-      await recordFailure(ctx, result.message).catch(() => undefined);
-      refused = result;
-      done.add(turn.index);
-      lastDone = Math.max(lastDone, turn.index);
+      if (index + 1 < due.length && (result.ok || accepted.length > 0)) {
+        // The last turn is saved as part of settling the export.
+        try {
+          await checkpoint({ done, lastDone, usageSent, spansSent, cut });
+        } catch {
+          // Settle tries the save again without sending any more turns.
+          stopped = true;
+          break;
+        }
+      }
       continue;
     }
     failure = result;
@@ -492,7 +505,7 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
   if ("reason" in resolved) return { kind: "not-configured" };
 
   const key = THREAD_KEY + thread.id;
-  const stored = await kv(ctx).get<ThreadState>(key);
+  const stored = await readThreadState(ctx, key);
   if (excludes(settings, thread.projectId)) return exclude(ctx, thread, stored);
   const since = await threadSendingSince(ctx, stored);
   const start = afterGap(stored, since);
@@ -557,6 +570,38 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     knownTotal,
   });
 
+  // Turns passed over or previously held still need a send.
+  const waitingFor = ({ done, lastDone }: Progress) => due
+    .filter((turn) => turn.index <= lastDone && !done.has(turn.index))
+    .map((turn) => turn.index)
+    .slice(-MAX_WAITING_TURNS);
+  const progressOf = (
+    { done, lastDone, cut, usageSent, spansSent }: Progress,
+    waiting: number[],
+  ): ThreadState => {
+    // Keep the read cursor until the export settles. A retry can reread this
+    // fold and skip the checkpointed turns without recomputing it for each save.
+    const usageStays = !usageSent && (usageWaitsForTurn || knownTotal || done.size === 0);
+    const skippedDone = lastDone > baseline ? skipped : 0;
+    const previousPartial = state?.partial;
+    const partial = cut ?? (previousPartial && !due.some((turn) => turn.id === previousPartial.turnId && done.has(turn.index))
+      ? previousPartial : null);
+    return {
+      sentTurn: lastDone,
+      waiting: waiting.length > 0 ? waiting : null,
+      resumeSeq: state?.resumeSeq ?? 0,
+      turnsBefore: state?.turnsBefore ?? 0,
+      model: state?.model ?? null,
+      usage: usageStays ? (state?.usage ?? null) : (current ?? state?.usage ?? null),
+      cost: usageStays ? (state?.cost ?? null) : (currentCost ?? state?.cost ?? null),
+      usageKnown: usageStays ? knownTotal : true,
+      usageTurns: usageStays ? (knownTotal ? usageTurns + done.size + skippedDone : usageTurns) : 0,
+      partial: partial && partial.spanIds.length > 0 ? partial : null,
+      lastSentAt: spansSent > 0 ? now : (state?.lastSentAt ?? null),
+      updatedAt: now,
+    };
+  };
+
   const sending = await sendTurns(ctx, {
     thread,
     captureContent: settings.captureContent,
@@ -573,38 +618,22 @@ export async function exportThread(ctx: ExportContext, thread: ThreadInfo): Prom
     places: links.places,
     baseline,
     now,
-  });
-  const { done, lastDone, cut, failure, refused, stopped, usageSent, turnsSent, spansSent, traceIds } = sending;
+  }, (progress) => saveThreadProgress(ctx, key, progressOf(progress, waitingFor(progress))));
+  const { lastDone, failure, refused, stopped, turnsSent, spansSent, traceIds } = sending;
 
-  // Turns at or before the last one done that are not done: they wait, or
-  // waited and could not be sent this time.
-  const waiting = due
-    .filter((turn) => turn.index <= lastDone && !done.has(turn.index))
-    .map((turn) => turn.index)
-    .slice(-MAX_WAITING_TURNS);
-  // Usage stays with its starting total unless this export sent it, or
-  // finished at least one turn to set a baseline where none was known.
-  const usageStays = !usageSent && (usageWaitsForTurn || knownTotal || done.size === 0);
-  const skippedDone = lastDone > baseline ? skipped : 0;
+  const waiting = waitingFor(sending);
   const point = resumePoint(ctx, folded, state, lastDone, new Set(waiting));
-  await kv(ctx).set(key, {
-    sentTurn: lastDone,
-    waiting: waiting.length > 0 ? waiting : null,
-    ...point,
-    usage: usageStays ? (state?.usage ?? null) : (current ?? state?.usage ?? null),
-    cost: usageStays ? (state?.cost ?? null) : (currentCost ?? state?.cost ?? null),
-    usageKnown: usageStays ? knownTotal : true,
-    usageTurns: usageStays ? (knownTotal ? usageTurns + done.size + skippedDone : usageTurns) : 0,
-    partial: cut && cut.spanIds.length > 0 ? cut : null,
-    lastSentAt: spansSent > 0 ? now : (state?.lastSentAt ?? null),
-    updatedAt: now,
-  } satisfies ThreadState);
-  if (spansSent > 0) {
-    await recordSuccess(ctx, { turns: turnsSent, spans: spansSent });
-    // Turns that started after the trace ended are the thread's own.
-    const inTrace = pending.some((turn) => contextForTurn(turn, trace) !== null);
-    if (trace && inTrace) await noteTrace(ctx, trace);
-    if (workflow) await noteWorkflow(ctx, workflow, inTrace ? trace : null);
+  const final = { ...progressOf(sending, waiting), ...point };
+  try {
+    await saveThreadProgress(ctx, key, final);
+  } finally {
+    if (spansSent > 0) {
+      await recordSuccess(ctx, { turns: turnsSent, spans: spansSent });
+      // Turns that started after the trace ended are the thread's own.
+      const inTrace = pending.some((turn) => contextForTurn(turn, trace) !== null);
+      if (trace && inTrace) await noteTrace(ctx, trace);
+      if (workflow) await noteWorkflow(ctx, workflow, inTrace ? trace : null);
+    }
   }
   if (failure) return failed(ctx, thread.id, failure, waitUntil);
   // Finished turns may sit in the events this read did not take in, and

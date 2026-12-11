@@ -40,6 +40,19 @@ All notable changes to this plugin are listed here. Versions follow
   Sentry hostnames as organization slugs.
 - Included the plain HTTP DSN warning in `status --json`.
 - Rejected combining `--all` and `--turns` in `export`.
+- Keep subagent turns out of the thread's turn count when an export resumes
+  past their handoff. Later turns keep their indexes.
+- Keep accepted prompts with their turn, including early accepts and steering.
+  The first prompt sets the cause and requested model. With content capture
+  on, steering is appended to the turn's scrubbed input.
+- Keep calls with reused item IDs on their own turns.
+- Preserve a failed subagent handoff and ignore late progress after the
+  background agent finishes.
+- Close items whose completion event still says they are pending.
+- Save each accepted turn before sending the next. If storage is temporarily
+  unavailable, retry the checkpoint before sending again. Reloads give an
+  in-flight turn time to finish and save.
+- Treat item types that match inherited object properties as tools.
 
 ## 0.4.0
 

@@ -64,7 +64,7 @@ import {
 import { exitOneIsAnswer, programTable, type ProgramTable } from "./programs.js";
 import { unwrapCommand } from "./shell.js";
 import { promptOrigin } from "./cause.js";
-import { scrub, scrubTail } from "../scrub/cut.js";
+import { recap, scrub, scrubTail } from "../scrub/cut.js";
 import { scrubValue } from "../scrub/value.js";
 import { modelId, record, text, type Json } from "../text.js";
 import { readRateLimit } from "../rate-limit.js";
@@ -115,11 +115,17 @@ interface Request {
   at: number;
   matched: boolean;
 }
+interface AcceptedInput {
+  request: Request;
+  seq: number;
+}
 type TurnState = Omit<Turn, "spans" | "activity" | "replies" | "thoughts"> & {
   replies: Map<string, Reply>;
   thoughts: Map<string, Reply>;
-  spanIds: string[];
-  activityIds: string[];
+  spanKeys: string[];
+  activityKeys: string[];
+  /** The earliest request event needed to rebuild the turn's input. */
+  inputStart: number | null;
   /** When the turn last had an event, for turns that never finished. */
   lastAt: number;
   /**
@@ -128,11 +134,21 @@ type TurnState = Omit<Turn, "spans" | "activity" | "replies" | "thoughts"> & {
    */
   previousEnd: number | null;
 };
+type SpanState = Omit<Span, "parentId"> & {
+  /** The task has its own outcome when it outlives the call. */
+  taskStatus: Status | null;
+};
 
-function itemStatus(value: unknown): Status {
-  if (value === "pending") return "running";
-  if (value === "failed" || value === "interrupted") return value;
+/** An event that closes an item takes precedence over a stale pending status. */
+function completedStatus(row: Json): Exclude<Status, "running"> {
+  const status = row['status'];
+  if (status === "failed" || status === "interrupted") return status;
   return "completed";
+}
+
+/** Item lookup is local to a turn, while the raw id stays stable in the trace. */
+function itemKey(turn: TurnState, id: string): string {
+  return JSON.stringify([turn.id, id]);
 }
 
 /** Why a call with this status failed, or its earlier reason when it did not. */
@@ -160,15 +176,15 @@ export class TraceBuilder {
   private readonly rootTurn = new Map<string, string>();
   /** A subagent turn to the tool call that started it. */
   private readonly turnParent = new Map<string, string>();
-  private readonly spans = new Map<string, Span>();
-  /** A span to the top-level turn it belongs to. */
-  private readonly spanTurn = new Map<string, string>();
-  private readonly activities = new Map<string, Activity>();
+  private readonly spans = new Map<string, SpanState>();
+  /** Latest owner of a raw item id, for events with no turn scope. */
+  private readonly itemTurn = new Map<string, TurnState>();
+  private readonly activities = new Map<string, Omit<Activity, "lane">>();
   private readonly requests = new Map<string, Request>();
+  /** Accepted before their turn started. Null is an accept with thread scope. */
+  private readonly pendingInput = new Map<string | null, AcceptedInput[]>();
   /** Subagent tokens that arrived before their span. */
   private readonly pendingTokens = new Map<string, number>();
-  /** Subagents whose agent is still working after its tool call returned. */
-  private readonly runningAgents = new Set<string>();
   /** An agent background task's item id to the subagent tool call it belongs to. */
   private readonly agentTaskParent = new Map<string, string>();
   /**
@@ -194,11 +210,6 @@ export class TraceBuilder {
    * that began before the fold is unknown here, but its end still counts.
    */
   private lastTurnEnd: number | null = null;
-  /**
-   * Subagent turns whose tool call this fold never saw, taken as top-level
-   * turns. One may run beside the real turns, so it is never closed by them.
-   */
-  private readonly detached = new Set<string>();
   /**
    * The model the thread last ran: a turn bb starts without a prompt (an
    * agent woken by its background work finishing) runs on it, and its usage
@@ -233,17 +244,25 @@ export class TraceBuilder {
   }
 
   /**
-   * The sequence of the earliest prompt sent at or after `since` that no turn
-   * has accepted yet. A later fold has to start before it to know that turn's
-   * prompt and model.
+   * The earliest recent prompt still waiting for its accept or its turn
+   * start. The next fold needs the request to recover its text and model.
    */
-  earliestUnmatchedRequest(since: number): number | null {
+  earliestRequestToResume(since: number): number | null {
     let earliest: number | null = null;
+    const consider = (request: Request) => {
+      if (request.at >= since && (earliest === null || request.seq < earliest)) earliest = request.seq;
+    };
     for (const request of this.requests.values()) {
-      if (request.matched || request.at < since) continue;
-      if (earliest === null || request.seq < earliest) earliest = request.seq;
+      if (!request.matched) consider(request);
+    }
+    for (const pending of this.pendingInput.values()) {
+      for (const { request } of pending) consider(request);
     }
     return earliest;
+  }
+
+  inputStart(turnId: string): number | null {
+    return this.turns.get(turnId)?.inputStart ?? null;
   }
 
   /**
@@ -255,7 +274,7 @@ export class TraceBuilder {
    */
   snapshot(now?: number): Turn[] {
     const quiet = now !== undefined && now - this.lastEventAt > STALE_MS;
-    return [...this.turns.values()].map(({ spanIds, activityIds, lastAt, previousEnd: _previousEnd, ...turn }) => {
+    return [...this.turns.values()].map(({ spanKeys, activityKeys, lastAt, inputStart: _inputStart, previousEnd: _previousEnd, ...turn }) => {
       const stale = quiet || (now !== undefined && turn.end === null && now - lastAt > STALE_MS);
       const end = turn.end ?? (stale ? lastAt : null);
       const close = <T extends { start: number; end: number | null }>(
@@ -271,21 +290,26 @@ export class TraceBuilder {
         thoughts: [...turn.thoughts.values()].map((thought) => ({ ...thought })),
         end,
         status: turn.end === null && stale ? "interrupted" : turn.status,
-        spans: spanIds.flatMap((id) => {
+        spans: spanKeys.flatMap((id) => {
           const stored = this.spans.get(id);
           if (!stored) return [];
-          const span = close(stored, stored.background);
-          const closed = span !== stored;
+          const closedSpan = close(stored, stored.background);
+          const closed = closedSpan !== stored;
+          const { taskStatus, ...span } = closedSpan;
+          const status = span.status === "failed" || span.status === "interrupted"
+            ? span.status
+            : (taskStatus ?? span.status);
+          const errorType = taskStatus === null ? span.errorType : errorTypeFor(status, span.errorType);
           return [
             {
               ...span,
               parentId: this.subagentLane(this.via.get(id) ?? ""),
-              status: closed ? "interrupted" : span.status,
-              errorType: closed ? (span.errorType ?? "never_finished") : span.errorType,
+              status: closed && status !== "failed" ? "interrupted" : status,
+              errorType: closed ? (errorType ?? "never_finished") : errorType,
             },
           ];
         }),
-        activity: activityIds.flatMap((id) => {
+        activity: activityKeys.flatMap((id) => {
           const activity = this.activities.get(id);
           if (!activity) return [];
           return [close({ ...activity, lane: this.subagentLane(this.via.get(id) ?? "") }, false)];
@@ -325,23 +349,34 @@ export class TraceBuilder {
         if (turnId) this.startTurn(turnId, text(data['parentToolCallId']), event);
         return;
       case "turn/input/accepted": {
-        const turn = turnId ? this.turns.get(turnId) : undefined;
         const request = this.requests.get(text(data['clientRequestId']));
-        if (turn && request && turn.requestSeq === null) this.acceptRequest(turn, request, event);
+        if (!request || request.matched) return;
+        request.matched = true;
+        if (this.isSubagentTurn(turnId)) return;
+        const target = turnId ?? this.activeTurn;
+        const turn = target ? this.turns.get(target) : undefined;
+        const input = { request, seq: event.seq };
+        if (turn) this.acceptRequest(turn, input);
+        else {
+          const pending = this.pendingInput.get(target);
+          if (pending) pending.push(input);
+          else this.pendingInput.set(target, [input]);
+        }
         return;
       }
       case "turn/completed": {
-        const turn = turnId ? this.turns.get(turnId) : undefined;
-        // A known subagent turn ending (attached or detached) is not a top-level
-        // turn ending. An unknown turn is most likely the top-level turn the fold
-        // began inside.
-        if ((turn && !this.detached.has(turn.id)) || (turnId && !this.rootTurn.has(turnId))) {
-          this.lastTurnEnd = Math.max(this.lastTurnEnd ?? event.createdAt, event.createdAt);
+        if (!turnId || this.isSubagentTurn(turnId)) return;
+        this.pendingInput.delete(turnId);
+        const turn = this.turns.get(turnId);
+        this.lastTurnEnd = Math.max(this.lastTurnEnd ?? event.createdAt, event.createdAt);
+        if (!turn) {
+          // A thread-scoped accept in the tail of a turn that started before this read.
+          if (this.activeTurn === null) this.pendingInput.delete(null);
+          return;
         }
-        if (!turn) return;
         this.touch(turn, event.seq, event.createdAt);
         turn.end = event.createdAt;
-        turn.status = itemStatus(data['status']);
+        turn.status = completedStatus(data);
         const message = errorMessageOf(data);
         turn.error = errorText(message, [message], this.content);
         if (this.activeTurn === turn.id) this.activeTurn = null;
@@ -428,8 +463,7 @@ export class TraceBuilder {
 
   /** Whether `turnId` is a subagent's turn inside another, rather than a turn of its own. */
   private isSubagentTurn(turnId: string | undefined): boolean {
-    const root = turnId ? this.rootTurn.get(turnId) : undefined;
-    return root !== undefined && root !== turnId;
+    return turnId !== undefined && this.turnParent.has(turnId);
   }
 
   /** The top-level turn an event belongs to, by its scope or by what was running. */
@@ -439,26 +473,22 @@ export class TraceBuilder {
   }
 
   private startTurn(turnId: string, parentToolCallId: string, event: TraceEvent): void {
-    // A subagent's turn can be recorded before the tool call that started it;
-    // it still belongs to the turn that is running.
-    const parentTurn = parentToolCallId
-      ? (this.spanTurn.get(parentToolCallId) ?? this.activeTurn ?? undefined)
-      : undefined;
-    if (parentToolCallId) this.noteDelegator(parentToolCallId);
-    if (parentTurn) {
-      this.rootTurn.set(turnId, parentTurn);
+    if (parentToolCallId) {
       this.turnParent.set(turnId, parentToolCallId);
+      this.pendingInput.delete(turnId);
+      // The call may arrive later, or be outside a resumed read entirely.
+      const parent = this.itemTurn.get(parentToolCallId) ?? this.turnFor(undefined);
+      if (parent) {
+        this.rootTurn.set(turnId, parent.id);
+        this.noteDelegator(itemKey(parent, parentToolCallId));
+      }
       return;
     }
     if (this.turns.has(turnId)) return;
-    if (parentToolCallId) {
-      this.detached.add(turnId);
-    } else {
-      this.interruptRunning();
-      this.activeTurn = turnId;
-    }
+    this.interruptRunning();
+    this.activeTurn = turnId;
     this.rootTurn.set(turnId, turnId);
-    this.turns.set(turnId, {
+    const turn: TurnState = {
       id: turnId,
       index: this.indexOffset + this.turns.size + 1,
       sender: null,
@@ -483,11 +513,17 @@ export class TraceBuilder {
       requestedAt: null,
       firstSeq: event.seq,
       lastSeq: event.seq,
-      spanIds: [],
-      activityIds: [],
+      spanKeys: [],
+      activityKeys: [],
+      inputStart: null,
       lastAt: event.createdAt,
       previousEnd: this.lastTurnEnd,
-    });
+    };
+    this.turns.set(turnId, turn);
+    const inputs = [...(this.pendingInput.get(turnId) ?? []), ...(this.pendingInput.get(null) ?? [])];
+    this.pendingInput.delete(turnId);
+    this.pendingInput.delete(null);
+    for (const input of inputs.sort((a, b) => a.seq - b.seq)) this.acceptRequest(turn, input);
   }
 
   /**
@@ -498,7 +534,7 @@ export class TraceBuilder {
    */
   private interruptRunning(): void {
     const running = this.activeTurn ? this.turns.get(this.activeTurn) : undefined;
-    if (!running || running.end !== null || this.detached.has(running.id)) return;
+    if (!running || running.end !== null) return;
     running.end = running.lastAt;
     running.status = "interrupted";
     this.lastTurnEnd = Math.max(this.lastTurnEnd ?? running.lastAt, running.lastAt);
@@ -508,9 +544,10 @@ export class TraceBuilder {
    * Links the prompt to its turn, and counts the wait between sending it and
    * the agent starting as part of the turn, unless an earlier turn held it up.
    */
-  private acceptRequest(turn: TurnState, request: Request, event: TraceEvent): void {
-    request.matched = true;
-    turn.input = request.input;
+  private acceptRequest(turn: TurnState, { request, seq }: AcceptedInput): void {
+    turn.inputStart = Math.min(turn.inputStart ?? request.seq, request.seq);
+    if (request.input) turn.input = recap([turn.input, request.input].filter(Boolean).join("\n\n"), MAX_INPUT);
+    if (turn.requestSeq !== null) return;
     turn.sender = request.sender;
     if (request.model) {
       turn.model = request.model;
@@ -524,39 +561,36 @@ export class TraceBuilder {
     turn.source = request.source;
     turn.requestSeq = request.seq;
     turn.requestedAt = request.at;
-    this.touch(turn, request.seq, request.at);
     const previous = [...this.turns.values()]
-      .filter((other) => other.index < turn.index && !this.detached.has(other.id))
+      .filter((other) => other.index < turn.index)
       .at(-1);
     const from = Math.max(request.at, previous?.end ?? -Infinity, turn.previousEnd ?? -Infinity);
     if (turn.start - from < MIN_STARTUP_MS) return;
     const id = `startup:${turn.id}`;
-    this.spans.set(id, {
+    const key = itemKey(turn, id);
+    this.spans.set(key, {
       ...this.blankSpan(id, request.seq),
       kind: "startup",
       toolName: "Starting",
-      name: "Starting",
       start: from,
       end: turn.start,
       status: "completed",
-      endSeq: event.seq,
+      endSeq: seq,
     });
-    this.spanTurn.set(id, turn.id);
-    turn.spanIds.unshift(id);
+    turn.spanKeys.unshift(key);
     turn.start = from;
   }
 
-  private blankSpan(id: string, seq: number): Span {
+  private blankSpan(id: string, seq: number): SpanState {
     return {
       id,
-      parentId: null,
       kind: "tool",
       toolName: "",
-      name: "",
       detail: "",
       start: 0,
       end: null,
       status: "running",
+      taskStatus: null,
       background: false,
       tokens: null,
       agent: null,
@@ -574,10 +608,13 @@ export class TraceBuilder {
     };
   }
 
-  private addSpan(turn: TurnState, span: Span): void {
-    this.spans.set(span.id, span);
-    this.spanTurn.set(span.id, turn.id);
-    turn.spanIds.push(span.id);
+  private addSpan(turn: TurnState, key: string, span: SpanState): void {
+    this.spans.set(key, span);
+    turn.spanKeys.push(key);
+  }
+
+  private rememberItem(turn: TurnState, id: string): void {
+    if ((this.itemTurn.get(id)?.index ?? 0) <= turn.index) this.itemTurn.set(id, turn);
   }
 
   private addMarker(
@@ -588,12 +625,11 @@ export class TraceBuilder {
     const turn = this.turnFor(turnId);
     if (!turn) return;
     this.touch(turn, event.seq, event.createdAt);
-    this.addSpan(turn, {
-      ...this.blankSpan(`marker:${event.seq}`, event.seq),
+    const id = `marker:${event.seq}`;
+    this.addSpan(turn, itemKey(turn, id), {
+      ...this.blankSpan(id, event.seq),
       kind: "error",
       ...marker,
-      name: marker.toolName,
-      error: marker.error,
       start: event.createdAt,
       end: event.createdAt,
       endSeq: event.seq,
@@ -605,24 +641,26 @@ export class TraceBuilder {
     const interactionId = text(interaction['id']);
     if (!interactionId) return;
     const id = `interaction:${interactionId}`;
+    const turn = this.itemTurn.get(id) ?? this.turnFor(turnId);
+    if (!turn) return;
+    const key = itemKey(turn, id);
     const status = text(interaction['status']);
     // Still waiting: asked, or answered and on its way to the agent.
     const waiting = status === "pending" || status === "resolving";
-    const existing = this.spans.get(id);
+    const existing = this.spans.get(key);
     if (existing) {
       if (waiting || existing.end !== null) return;
-      const turn = this.turns.get(this.spanTurn.get(id) ?? "");
-      if (turn) this.touch(turn, event.seq, event.createdAt);
+      this.touch(turn, event.seq, event.createdAt);
       existing.end = Math.max(event.createdAt, existing.start);
       existing.endSeq = event.seq;
       existing.status = status === "resolved" ? "completed" : "interrupted";
       existing.errorType = status === "resolved" ? null : "interrupted";
       return;
     }
-    const turn = this.turnFor(turnId);
-    if (status !== "pending" || !turn) return;
+    if (status !== "pending") return;
     this.touch(turn, event.seq, event.createdAt);
-    this.addSpan(turn, {
+    this.rememberItem(turn, id);
+    this.addSpan(turn, key, {
       ...this.blankSpan(id, event.seq),
       kind: "waiting",
       ...describeInteraction(record(interaction['payload']), this.content),
@@ -634,34 +672,35 @@ export class TraceBuilder {
     const id = text(item['id']);
     const type = text(item['type']);
     if (!id || SKIPPED_ITEMS.has(type)) return;
-    const knownAgentParent = type === "backgroundTask" ? this.agentTaskParent.get(id) : undefined;
-    const parentToolCallId =
-      text(item['parentToolCallId']) || (turnId && this.turnParent.get(turnId)) || knownAgentParent || "";
+    const explicitParent = text(item['parentToolCallId']) || (turnId && this.turnParent.get(turnId)) || "";
     // Background tasks report completion outside any turn; find their turn
     // through the span itself or the tool call that started it.
-    const root = turnId
-      ? this.rootTurn.get(turnId)
-      : (this.spanTurn.get(id) ?? this.spanTurn.get(parentToolCallId));
-    const turn = root ? this.turns.get(root) : undefined;
+    const turn = turnId ? this.turnFor(turnId) : (this.itemTurn.get(id) ?? this.itemTurn.get(explicitParent));
     if (!turn) return;
     this.touch(turn, event.seq, event.createdAt);
 
+    const key = itemKey(turn, id);
+    const knownAgentParent = type === "backgroundTask" ? this.agentTaskParent.get(key) : undefined;
+    const parent = explicitParent ? itemKey(turn, explicitParent) : knownAgentParent;
     const agentTask =
       type === "backgroundTask" &&
       (AGENT_TASK_TYPES.has(text(item['taskType'])) || knownAgentParent !== undefined);
-    if (agentTask && parentToolCallId) this.agentTaskParent.set(id, parentToolCallId);
+    if (agentTask && parent) {
+      this.rememberItem(turn, id);
+      this.agentTaskParent.set(key, parent);
+    }
     // A command's own background task, such as a dev server, is not the work
     // of another agent; anything else that ran under a call is.
-    if (parentToolCallId && (type !== "backgroundTask" || agentTask)) {
-      this.noteDelegator(parentToolCallId);
+    if (parent && (type !== "backgroundTask" || agentTask)) {
+      this.noteDelegator(parent);
     }
 
-    const activity = ACTIVITY_ITEMS[type];
+    const activity = Object.hasOwn(ACTIVITY_ITEMS, type) ? ACTIVITY_ITEMS[type] : undefined;
     if (activity !== undefined) {
-      this.foldActivity(turn, id, activity, parentToolCallId, event);
+      this.foldActivity(turn, key, id, activity, parent, event);
       // Only the turn's own agent writes the replies the user reads, and
       // only its thinking is the turn's.
-      if (this.content && event.type === "item/completed" && !parentToolCallId) {
+      if (this.content && event.type === "item/completed" && !parent) {
         const written = type === "agentMessage" ? text(item['text']).trim() : thoughtText(item);
         if (written) {
           const kept = { at: event.createdAt, text: scrubTail(written, MAX_REPLY) };
@@ -671,7 +710,7 @@ export class TraceBuilder {
       return;
     }
     if (agentTask) {
-      this.foldSubagentTask(parentToolCallId, item, event);
+      if (parent) this.foldSubagentTask(parent, item, event);
       return;
     }
     // Only completions of other background tasks matter; their progress does not.
@@ -679,37 +718,31 @@ export class TraceBuilder {
 
     // A delegation's progress says it is still running, as bb's own timeline reads it.
     const finished = event.type !== "item/started" && event.type !== "item/delegation/progress";
-    const existing = this.spans.get(id);
+    const existing = this.spans.get(key);
     if (existing) {
-      if (type === "commandExecution" && existing.kind === "command") this.renameCommand(existing, item);
+      if (type === "commandExecution" && existing.kind === "command") this.renameCommand(key, existing, item);
       if (!finished) return;
-      this.noteCallEnd(existing, event);
-      // Its call returned while its agent works on: the agent runs in the background.
-      if (this.runningAgents.has(id)) existing.background = true;
-      else this.finish(existing, item, event);
+      this.finish(key, existing, item, event);
       return;
     }
     const description = describe(item, this.content, this.programs);
-    if (description.kind === "command") this.noteCommandLine(id, item);
-    if (parentToolCallId) this.via.set(id, parentToolCallId);
-    const span: Span = {
+    if (description.kind === "command") this.noteCommandLine(key, item);
+    if (parent) this.via.set(key, parent);
+    const span: SpanState = {
       ...this.blankSpan(id, event.seq),
-      parentId: this.subagentLane(parentToolCallId),
       ...description,
       start: event.createdAt,
-      tokens: this.pendingTokens.get(id) ?? null,
+      tokens: this.pendingTokens.get(key) ?? null,
     };
-    this.pendingTokens.delete(id);
+    this.pendingTokens.delete(key);
     if (type === "toolCall") {
       const hint = agentKindIn(record(item['arguments']));
-      if (hint) this.kindHints.set(id, hint);
+      if (hint) this.kindHints.set(key, hint);
     }
-    this.addSpan(turn, span);
-    if (this.delegators.has(id)) this.promote(span);
-    if (finished) {
-      this.noteCallEnd(span, event);
-      this.finish(span, item, event);
-    }
+    this.rememberItem(turn, id);
+    this.addSpan(turn, key, span);
+    if (this.delegators.has(key)) this.promote(key, span);
+    if (finished) this.finish(key, span, item, event);
   }
 
   /**
@@ -717,25 +750,24 @@ export class TraceBuilder {
    * OpenCode over ACP, start a command with a placeholder and send its command
    * line once it is known.
    */
-  private renameCommand(span: Span, item: Json): void {
+  private renameCommand(key: string, span: SpanState, item: Json): void {
     const command = item['command'];
     if (Array.isArray(command) ? command.length === 0 : !text(command).trim()) return;
-    const { program, subcommand, chain, name, detail, args } = describe(item, this.content, this.programs);
-    this.noteCommandLine(span.id, item);
+    const { program, subcommand, chain, detail, args } = describe(item, this.content, this.programs);
+    this.noteCommandLine(key, item);
     span.program = program;
     span.subcommand = subcommand;
     span.chain = chain;
     if (!this.content) return;
-    span.name = name;
     span.detail = detail;
     span.args = args;
   }
 
-  /** Something ran under the call `id`, so that call handed work to another agent. */
-  private noteDelegator(id: string): void {
-    this.delegators.add(id);
-    const span = this.spans.get(id);
-    if (span) this.promote(span);
+  /** Something ran under this call, so the call handed work to another agent. */
+  private noteDelegator(key: string): void {
+    this.delegators.add(key);
+    const span = this.spans.get(key);
+    if (span) this.promote(key, span);
   }
 
   /**
@@ -744,20 +776,12 @@ export class TraceBuilder {
    * `task`, a tool this plugin has never heard of. Its kind comes from its
    * arguments, else it is a plain `subagent`.
    */
-  private promote(span: Span): void {
+  private promote(key: string, span: SpanState): void {
     if (!DELEGATING_KINDS.has(span.kind)) return;
-    const agent = this.kindHints.get(span.id) ?? SUBAGENT;
     span.kind = "subagent";
-    span.agent = agent;
-    span.name = agent;
+    span.agent = this.kindHints.get(key) ?? SUBAGENT;
     // Its call already returned: that is when the handoff ended.
     if (span.end !== null) span.callEnd = span.end;
-  }
-
-  /** A subagent's tool call returned; its agent may still be working. */
-  private noteCallEnd(span: Span, event: TraceEvent): void {
-    if (span.kind !== "subagent" || span.callEnd !== null) return;
-    span.callEnd = Math.max(event.createdAt, span.start);
   }
 
   /** Keeps what a command's line says about its exit code, for an event of its row without the line. */
@@ -774,18 +798,23 @@ export class TraceBuilder {
    * as completed, whatever it exited with; others mark it failed themselves.
    * Exit code 1 from a program that answers with it is no failure.
    */
-  private exitedWithFailure(span: Span, item: Json): boolean {
+  private exitedWithFailure(key: string, span: SpanState, item: Json): boolean {
     if (span.kind !== "command" || span.exitCode === null || span.exitCode <= 0) return false;
-    this.noteCommandLine(span.id, item);
-    return !(span.exitCode === 1 && this.answersWithOne.has(span.id));
+    this.noteCommandLine(key, item);
+    return !(span.exitCode === 1 && this.answersWithOne.has(key));
   }
 
-  private finish(span: Span, item: Json, event: TraceEvent): void {
-    span.end = Math.max(event.createdAt, span.start);
-    span.endSeq = event.seq;
-    span.status = itemStatus(item['status']);
+  private finish(key: string, span: SpanState, item: Json, event: TraceEvent): void {
+    const end = Math.max(event.createdAt, span.start);
+    if (span.kind === "subagent") span.callEnd ??= end;
+    if (span.taskStatus === "running") span.background = true;
+    if (span.taskStatus !== "running") {
+      span.end = Math.max(span.end ?? end, end);
+      span.endSeq = event.seq;
+    }
+    span.status = completedStatus(item);
     if (typeof item['exitCode'] === "number") span.exitCode = item['exitCode'];
-    if (span.status === "completed" && this.exitedWithFailure(span, item)) span.status = "failed";
+    if (span.status === "completed" && this.exitedWithFailure(key, span, item)) span.status = "failed";
     span.errorType = errorTypeFor(span.status, span.errorType);
     if (!this.content) return;
     // A tool's error text and output are tool output.
@@ -796,26 +825,25 @@ export class TraceBuilder {
 
   private foldActivity(
     turn: TurnState,
+    key: string,
     id: string,
     kind: ActivityKind,
-    parentToolCallId: string,
+    parent: string | undefined,
     event: TraceEvent,
   ): void {
-    const lane = this.subagentLane(parentToolCallId);
-    const existing = this.activities.get(id);
+    const existing = this.activities.get(key);
     const finished = event.type === "item/completed";
-    if (parentToolCallId) this.via.set(id, parentToolCallId);
+    if (parent) this.via.set(key, parent);
     if (existing) {
       if (finished) existing.end = Math.max(event.createdAt, existing.start);
     } else {
-      this.activities.set(id, {
+      this.activities.set(key, {
         id,
-        lane,
         kind,
         start: event.createdAt,
         end: finished ? event.createdAt : null,
       });
-      turn.activityIds.push(id);
+      turn.activityKeys.push(key);
     }
   }
 
@@ -823,7 +851,8 @@ export class TraceBuilder {
   private subagentLane(parentToolCallId: string): string | null {
     let cursor = parentToolCallId;
     for (let depth = 0; cursor && depth < 32; depth++) {
-      if (this.spans.get(cursor)?.kind === "subagent") return cursor;
+      const span = this.spans.get(cursor);
+      if (span?.kind === "subagent") return span.id;
       cursor = this.via.get(cursor) ?? "";
     }
     return null;
@@ -833,25 +862,22 @@ export class TraceBuilder {
    * A subagent's agent task: its tool call can return at once while the agent
    * keeps working in the background, so the task says when it really ends.
    */
-  private foldSubagentTask(spanId: string, item: Json, event: TraceEvent): void {
-    this.recordSubagentUsage(spanId, record(item['usage']));
-    const span = this.spans.get(spanId);
+  private foldSubagentTask(key: string, item: Json, event: TraceEvent): void {
+    const span = this.spans.get(key);
+    const completed = event.type === "item/backgroundTask/completed";
+    if (span?.taskStatus && span.taskStatus !== "running" && !completed) return;
+    this.recordSubagentUsage(key, record(item['usage']));
     if (!span) return;
-    const status = itemStatus(item['status']);
-    const finished = event.type === "item/backgroundTask/completed" || status !== "running";
-    if (!finished) {
+    if (item['status'] === "pending" && !completed) {
       // Its call already returned, so the agent runs in the background.
-      if (span.endSeq !== null && !this.runningAgents.has(spanId)) span.background = true;
-      this.runningAgents.add(spanId);
+      if (span.callEnd !== null) span.background = true;
       span.end = null;
-      span.status = "running";
+      span.taskStatus = "running";
       return;
     }
-    this.runningAgents.delete(spanId);
     span.end = Math.max(event.createdAt, span.end ?? span.start);
     span.endSeq = event.seq;
-    span.status = status;
-    span.errorType = errorTypeFor(status, span.errorType);
+    span.taskStatus = completedStatus(item);
   }
 
   private recordSubagentUsage(spanId: string, usage: Json): void {

@@ -11,6 +11,39 @@ export function kv(ctx: ExportContext) {
   return ctx.bb.storage.kv;
 }
 
+/** Checkpoints Sentry accepted that storage could not save yet, local to an exporter. */
+const pendingProgress = new WeakMap<ExportContext, Map<string, ThreadState>>();
+
+export async function saveThreadProgress(ctx: ExportContext, key: string, state: ThreadState): Promise<void> {
+  try {
+    await kv(ctx).set(key, state);
+  } catch (cause) {
+    const pending = pendingProgress.get(ctx) ?? new Map<string, ThreadState>();
+    pending.set(key, state);
+    pendingProgress.set(ctx, pending);
+    throw cause;
+  }
+  pendingProgress.get(ctx)?.delete(key);
+}
+
+/** A retry must save the newer checkpoint before it can send again. */
+export async function readThreadState(ctx: ExportContext, key: string): Promise<ThreadState | undefined> {
+  const pending = pendingProgress.get(ctx)?.get(key);
+  if (!pending) return kv(ctx).get<ThreadState>(key);
+  await saveThreadProgress(ctx, key, pending);
+  return pending;
+}
+
+export async function flushThreadProgress(ctx: ExportContext): Promise<void> {
+  const pending = pendingProgress.get(ctx);
+  if (!pending) return;
+  await Promise.allSettled([...pending].map(([key, state]) => saveThreadProgress(ctx, key, state)));
+}
+
+export function forgetThreadProgress(ctx: ExportContext, key: string): void {
+  pendingProgress.get(ctx)?.delete(key);
+}
+
 /** When sending last became possible after it was not, or null if it never did while loaded. */
 export async function sendingSince(ctx: ExportContext): Promise<number | null> {
   return (await kv(ctx).get<number>(SENDING_SINCE_KEY)) ?? null;

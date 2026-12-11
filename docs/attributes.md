@@ -32,7 +32,7 @@ calls by any of these without joining spans.
 | `gen_ai.conversation.id`, `bb.thread.id` | The thread. Sentry groups a thread's turns into one conversation. |
 | `bb.thread.parent_id` | The thread that is this one's parent, when it has one, such as the thread that spawned it. Also sent when the parent's project is not sent. |
 | `bb.project.id`, `bb.provider.id` | The bb project, and the agent provider, such as `claude-code`. |
-| `bb.turn.id`, `bb.turn.index` | The turn, and its place in the thread. |
+| `bb.turn.id`, `bb.turn.index` | The turn and its position among the thread's top-level turns. Subagent turns share their parent turn's index. |
 | `bb.turn.status` | How the turn ended: `completed`, `failed`, `interrupted`, or `running` for a turn sent before it ended. |
 | `bb.turn.initiator`, `bb.turn.source` | Who started the turn (`user`, `agent`, `system`) and how the prompt arrived (such as `spawn`). |
 | `bb.turn.cause` | What started the turn, which decides where it is in its trace: `user` (a person; the root of its own trace), `spawn` or `message` (another thread's call sent its prompt, and the turn is in that turn's trace), or `system` (bb started it, and it is in the trace of the thread's earlier turn). Left out for a turn in a workflow run or a trace provider's trace. See [threads that start or message other threads](#threads-that-start-or-message-other-threads). |
@@ -134,7 +134,7 @@ identifier is sent as `tool`.
 | Attribute | Meaning |
 | --- | --- |
 | `gen_ai.tool.name`, `gen_ai.tool.call.id` | The tool, and bb's id for the call. |
-| `bb.span.kind`, `bb.span.status` | What the call was (`command`, `tool`, `read`, `edit`, `search`, …) and how it ended. |
+| `bb.span.kind`, `bb.span.status` | What the call was (`command`, `tool`, `read`, `edit`, `search`, …) and how it ended. A failed subagent handoff keeps its failure even if its background task completes. |
 | `process.exit.code` | A command's exit code. |
 | `bb.command.program`, `bb.command.category` | For a command, the program it ran. See [Command programs](#command-programs). |
 | `bb.command.subcommand` | For a command, what it asked its program to do, such as `git commit`. See [Command subcommands](#command-subcommands). |

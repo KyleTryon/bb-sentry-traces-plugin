@@ -63,14 +63,11 @@ export interface Span {
   parentId: string | null;
   kind: SpanKind;
   /**
-   * A name with no user or model content in it: the tool's own name
-   * (`shell`, `Read`, `mcp__docs__search`), `subagent`, `Question`, and so on.
-   * A tool name that is not a plain identifier is `tool` unless content
-   * capture is on, and then it is scrubbed and cut.
+   * The tool's own name, or a fixed label such as `shell` or `Question`.
+   * Free-text names are scrubbed and cut with content capture, and fall
+   * back to a fixed label without it.
    */
   toolName: string;
-  /** A display name. Equal to `toolName` unless content capture is on. */
-  name: string;
   /** A short description. Empty unless content capture is on. */
   detail: string;
   start: number;
@@ -167,7 +164,7 @@ export interface Turn {
   rateLimit: RateLimit | null;
   /** The latest context window reading during the turn. */
   context: ContextWindow | null;
-  /** The prompt. Null unless content capture is on. */
+  /** Accepted prompts in order. Null unless content capture is on. */
   input: string | null;
   /** The turn's own agent's replies, oldest first. Empty unless content capture is on. */
   replies: Reply[];
@@ -181,9 +178,9 @@ export interface Turn {
   error: string | null;
   spans: Span[];
   activity: Activity[];
-  /** The prompt's event. A queued prompt comes before `firstSeq`. */
+  /** The first accepted prompt's request event, which may precede `firstSeq`. */
   requestSeq: number | null;
-  /** When the prompt was sent: what another thread's command that sent it ran around. */
+  /** When the first prompt was sent, for locating a call that sent it from another thread. */
   requestedAt: number | null;
   /** The stretch of history the turn ran over, from its `turn/started` to its `turn/completed`. */
   firstSeq: number;

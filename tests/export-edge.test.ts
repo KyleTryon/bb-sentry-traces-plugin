@@ -376,6 +376,42 @@ describe("settings changed during an export", () => {
 });
 
 describe("unloading during an export", () => {
+  it("waits for an in-flight request to save even when it takes more than five seconds", async () => {
+    let markStarted = () => {};
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let answer = () => {};
+    const response = new Promise<number>((resolve) => { answer = () => resolve(200); });
+    const { history: h, harness } = await setup({
+      respond: () => {
+        markStarted();
+        return response;
+      },
+    });
+    h.turn();
+    await harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: THREAD, providerId: "claude-code", projectId: "proj_1" }),
+      lastAssistantText: null,
+    });
+    await started;
+    vi.useFakeTimers();
+    try {
+      let unloaded = false;
+      const done = harness.lifecycle.reload(() => {}).then((replacement) => {
+        unloaded = true;
+        return replacement;
+      });
+      await vi.advanceTimersByTimeAsync(6_000);
+      const unloadedBeforeAnswer = unloaded;
+      answer();
+      const replacement = await done;
+      disposers.push(() => replacement.harness.lifecycle.dispose());
+      expect(unloadedBeforeAnswer).toBe(false);
+      expect(await replacement.bb.storage.kv.get<ThreadState>(`thread:${THREAD}`)).toMatchObject({ sentTurn: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops between turns, and waits for the export to save what it sent", async () => {
     let posts = 0;
     const unload: { done: Promise<void> | null } = { done: null };
@@ -415,6 +451,33 @@ describe("unloading during an export", () => {
 });
 
 describe("retries", () => {
+  it("does not resend accepted turns while their checkpoint cannot be saved", async () => {
+    const { bb, history: h, clock, emit, tick, spans } = await setup();
+    h.turn();
+    await emit("thread.idle");
+
+    let writable = false;
+    const set = bb.storage.kv.set.bind(bb.storage.kv);
+    vi.spyOn(bb.storage.kv, "set").mockImplementation(async (key, value) => {
+      if (key === `thread:${THREAD}` && !writable) throw new Error("storage unavailable");
+      await set(key, value);
+    });
+    h.turn();
+    h.turn();
+    h.usage(TOTAL);
+    await emit("thread.idle");
+    expect(turnIndexes(spans())).toContain(2);
+    clock.now += 2 * 60_000;
+    await tick();
+
+    writable = true;
+    await emit("thread.idle");
+    expect(turnIndexes(spans())).toEqual([1, 2, 3]);
+    const withUsage = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") === 100);
+    expect(withUsage).toHaveLength(1);
+    expect(attr(withUsage[0]!, "bb.usage.turns")).toBe(3);
+  });
+
   it("keeps checking a waiting turn after Sentry refuses the key", async () => {
     let status = 200;
     const { bb, history: h, emit, clock } = await setup({ respond: () => status });
@@ -453,6 +516,61 @@ describe("retries", () => {
     await bb.storage.kv.set(`retry:${THREAD}`, { attempts: MAX_RETRY_ATTEMPTS, nextAt: 0 } satisfies RetryEntry);
     await tick();
     expect(await bb.storage.kv.get(`retry:${THREAD}`)).toBeDefined();
+  });
+});
+
+describe("resuming a thread fold", () => {
+  it("retains an early accepted prompt until its turn starts and advances past accepted steering", async () => {
+    const { bb, history: h, emit, spans } = await setup();
+    turnOf(h, "t1", 0);
+    await emit("thread.idle");
+
+    const beforeRequest = h.events.at(-1)!.seq;
+    h.request("r2", "PROMPT", "claude-sonnet-5");
+    h.push("turn/input/accepted", { clientRequestId: "r2" });
+    await emit("thread.idle");
+    expect(await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`)).toMatchObject({ resumeSeq: beforeRequest });
+
+    h.start("t2");
+    h.request("steer", "STEER", "claude-opus-5");
+    h.push("turn/input/accepted", { clientRequestId: "steer" });
+    h.complete("t2");
+    await emit("thread.idle");
+    expect(attr(agentSpans(spans()).at(-1)!, "gen_ai.request.model")).toBe("claude-sonnet-5");
+    expect(await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`)).toMatchObject({
+      sentTurn: 2,
+      resumeSeq: h.events.at(-1)!.seq,
+    });
+  });
+
+  it("does not resend a subagent whose handoff preceded a queued prompt", async () => {
+    const { bb, history: h, emit, spans } = await setup();
+    h.request("r1").start("t1", "r1");
+    const agent = { type: "toolCall", id: "agent", tool: "Agent" };
+    h.push("item/started", { item: { ...agent, status: "pending" } }, "t1");
+    const queuedAfter = h.events.at(-1)!.seq;
+    h.request("r2");
+    h.push("turn/started", { parentToolCallId: "agent" }, "sub");
+    h.item("sub", { type: "commandExecution", id: "sub-call", command: "ls" });
+    h.complete("sub");
+    h.push("item/completed", { item: { ...agent, status: "completed" } }, "t1");
+    h.complete("t1");
+    await emit("thread.idle");
+    expect(await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`)).toMatchObject({
+      sentTurn: 1,
+      resumeSeq: queuedAfter,
+      turnsBefore: 1,
+    });
+    expect(agentSpans(spans()).map((span) => attr(span, "bb.agent.role"))).toEqual(["turn", "subagent"]);
+
+    h.start("t2", "r2").complete("t2");
+    await emit("thread.idle");
+    turnOf(h, "t3", 0);
+    await emit("thread.idle");
+    const agents = agentSpans(spans());
+    expect(agents.map((span) => attr(span, "bb.agent.role"))).toEqual(["turn", "subagent", "turn", "turn"]);
+    expect(agents.filter((span) => attr(span, "bb.agent.role") === "turn")
+      .map((span) => attr(span, "bb.turn.index"))).toEqual([1, 2, 3]);
   });
 });
 
@@ -676,6 +794,33 @@ describe("a long gap", () => {
 });
 
 describe("usage accounting across exports", () => {
+  it("checkpoints each accepted turn before sending the next and advances usage with its carrier", async () => {
+    const checkpoints: Array<ThreadState | undefined> = [];
+    const ctx = await setup({ respond: async () => {
+      checkpoints.push(await ctx.bb.storage.kv.get<ThreadState>(`thread:${THREAD}`));
+      return 200;
+    } });
+    const { bb, history: h, emit, spans } = ctx;
+    await emit("thread.active");
+    h.turn();
+    await emit("thread.idle");
+    h.turn();
+    h.turn();
+    h.usage(TOTAL);
+    await emit("thread.idle");
+
+    expect(turnIndexes(spans())).toEqual([1, 2, 3]);
+    expect(checkpoints[2]).toMatchObject({ sentTurn: 2, usage: null, usageTurns: 2 });
+    expect(await bb.storage.kv.get<ThreadState>(`thread:${THREAD}`)).toMatchObject({
+      sentTurn: 3,
+      usage: { inputTokens: 100 },
+      usageTurns: 0,
+    });
+    const withUsage = spans().filter((span) => attr(span, "gen_ai.usage.input_tokens") === 100);
+    expect(withUsage).toHaveLength(1);
+    expect(attr(withUsage[0]!, "bb.usage.turns")).toBe(3);
+  });
+
   it("counts turns exported before any usage event arrives", async () => {
     const { history: h, emit, spans } = await setup();
     await emit("thread.active");

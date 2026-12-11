@@ -13,10 +13,12 @@ not follow redirects, so the key never goes anywhere but the DSN's host.
 - A turn that never ended, because bb or the agent stopped mid-turn, is sent
   as interrupted when the thread's next turn starts, or after six hours with
   no event.
-- What was sent is kept in plugin storage, and trace and span ids are hashes
-  of stable keys, so a restart never sends a turn twice or forks a trace.
-  Nothing is cached between exports. What is kept about a thread unused for
-  90 days is dropped; if it is used again, it starts at its newest turn.
+- Each accepted turn is checkpointed in plugin storage before the next send.
+  If a save fails, the exporter keeps the checkpoint in memory and retries
+  the save before sending again. Reload waits up to 15 seconds for in-flight
+  work to finish and save. Trace and span ids are hashes of stable keys.
+  After 90 days of inactivity, the thread's record is dropped. Its next
+  export starts at its newest turn.
 - A failed send is logged and retried with backoff (1 minute up to 1 hour,
   8 attempts). Failures never affect a thread or a run. Turning export off or
   changing the DSN takes effect before the next turn of an export in

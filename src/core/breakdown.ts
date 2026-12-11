@@ -49,15 +49,12 @@ interface Segment {
 export type TimedTurn = Pick<Turn, "start" | "end" | "spans" | "activity">;
 
 /**
- * One agent's time, split into phases. `lane` is a subagent span id, or null
- * for the turn's own agent. Background work runs alongside the agent, so it
- * never takes a moment away from what the agent itself was doing.
+ * The turn's own time, split into phases. Background work runs alongside
+ * the agent and takes none of its time.
  */
-function laneBreakdown(turn: TimedTurn, lane: string | null, now: number): Segment[] {
-  const owner = lane === null ? turn : turn.spans.find((span) => span.id === lane);
-  if (!owner) return [];
-  const from = owner.start;
-  const to = owner.end ?? Math.max(now, owner.start);
+function turnBreakdown(turn: TimedTurn, now: number): Segment[] {
+  const from = turn.start;
+  const to = turn.end ?? Math.max(now, from);
   if (to <= from) return [];
 
   const intervals: Array<{ rank: number; start: number; end: number }> = [];
@@ -70,10 +67,10 @@ function laneBreakdown(turn: TimedTurn, lane: string | null, now: number): Segme
   };
   for (const span of turn.spans) {
     const phase = SPAN_PHASES[span.kind];
-    if (span.parentId === lane && !span.background && phase) add(phase, span.start, span.end);
+    if (span.parentId === null && !span.background && phase) add(phase, span.start, span.end);
   }
   for (const activity of turn.activity) {
-    if (activity.lane === lane) add(activity.kind, activity.start, activity.end);
+    if (activity.lane === null) add(activity.kind, activity.start, activity.end);
   }
 
   // Sweep the edges, keeping a count of each phase in play.
@@ -117,7 +114,7 @@ function laneBreakdown(turn: TimedTurn, lane: string | null, now: number): Segme
  */
 export function phaseTime(turn: TimedTurn, phase: Phase, now: number): number {
   let total = 0;
-  for (const segment of laneBreakdown(turn, null, now)) {
+  for (const segment of turnBreakdown(turn, now)) {
     if (segment.phase === phase) total += segment.end - segment.start;
   }
   return total;
@@ -149,7 +146,7 @@ const MIN_UNEXPLAINED_MS = 250;
 
 function joinModelSegments(turn: TimedTurn, now: number): ModelStretch[] {
   const stretches: ModelStretch[] = [];
-  for (const segment of laneBreakdown(turn, null, now)) {
+  for (const segment of turnBreakdown(turn, now)) {
     if (!MODEL_PHASES.has(segment.phase)) continue;
     const last = stretches.at(-1);
     if (last && last.end === segment.start) {

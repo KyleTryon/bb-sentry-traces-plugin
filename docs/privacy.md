@@ -63,7 +63,7 @@ use fixed labels for these fields. See the
 
 ## With content capture on
 
-With `captureContent` on, spans also carry the prompt and replies
+With `captureContent` on, spans also carry accepted prompts and replies
 (`gen_ai.input.messages`, `gen_ai.output.messages`), each call's arguments
 and result, error text, and the thread title.
 
@@ -72,9 +72,11 @@ checked again on export. With content capture on, those strings may carry
 text, and provider `content` fields are scrubbed and capped before storage.
 With capture off, `content` fields are dropped at ingestion and on export.
 
-- **The transcript reads in order.** The prompt goes on the turn's first
-  `chat` span and each reply on the `chat` span of the model time that wrote
-  it. The turn's `invoke_agent` span carries the prompt and the final answer.
+- **The transcript reads in order.** The turn's input includes its first
+  prompt and any accepted steering, in acceptance order and within the
+  shared input cap. It goes on the first `chat` span and the turn's
+  `invoke_agent` span. Each reply goes on the `chat` span that wrote it,
+  and the final answer also goes on `invoke_agent`.
 - **Thinking is included where the agent shows it.** Claude Code, Codex and
   some ACP agents record their model's thinking or its summary; each stretch
   goes on its `chat` span as a `reasoning` part, which Sentry shows as a

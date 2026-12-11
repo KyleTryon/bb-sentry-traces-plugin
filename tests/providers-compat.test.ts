@@ -94,6 +94,50 @@ const opening = (model: string): Array<[number, string, unknown, string?]> => [
   [10, "turn/started", { providerThreadId: "p" }, "t1"],
   [20, "turn/input/accepted", { clientRequestId: "creq_1" }, "t1"],
 ];
+
+describe("input acceptance by scope and event order", () => {
+  it.each([
+    ["turn", "after"],
+    ["thread", "after"],
+    ["turn", "before"],
+    ["thread", "before"],
+  ])("matches %s-scoped prompts accepted %s their turn starts", (kind, order) => {
+    const turnId = kind === "turn" ? "t1" : undefined;
+    const scope = turnId ? { kind, turnId } : { kind };
+    const early = order === "before";
+    const accepted: Parameters<typeof events>[0][number] = [
+      early ? 10 : 20, "turn/input/accepted", { clientRequestId: "creq_1", scope, providerThreadId: "p" },
+    ];
+    if (turnId) accepted[3] = turnId;
+    const rows: Parameters<typeof events>[0] = [
+      [0, "client/turn/requested", request("claude-sonnet-5")],
+      [early ? 20 : 10, "turn/started", { providerThreadId: "p" }, "t1"],
+      accepted,
+      [30, "client/turn/requested", {
+        requestId: "creq_2",
+        initiator: "agent",
+        source: "message",
+        input: [{ type: "text", text: "STEER" }],
+        execution: { model: "claude-opus-5", reasoningLevel: "low" },
+      }],
+      [40, "turn/input/accepted", { clientRequestId: "creq_2", scope: { kind: "turn", turnId: "t1" } }, "t1"],
+      [50, "turn/completed", { status: "completed" }, "t1"],
+    ];
+    const builder = new TraceBuilder({ content: true });
+    builder.apply(events(rows.sort((a, b) => a[0] - b[0])));
+
+    expect(builder.earliestRequestToResume(0)).toBeNull();
+    expect(only(builder.snapshot(), "turn")).toMatchObject({
+      input: "PROMPT\n\nSTEER",
+      model: "claude-sonnet-5",
+      reasoningLevel: "high",
+      initiator: "user",
+      source: "spawn",
+      requestSeq: 1,
+    });
+  });
+});
+
 const presentation = (detail?: string) => ({
   label: { pending: "Launching subagent", completed: "Launched subagent" },
   icon: { glyph: "UserRound" },
@@ -218,6 +262,47 @@ describe("Claude Code delegation rows", () => {
 });
 
 describe("subagents by shape", () => {
+  it("keeps a background agent's failed handoff after the agent finishes", () => {
+    const call = { type: "toolCall", id: "i1", tool: "Agent" };
+    const task = { type: "backgroundTask", id: "i2", taskType: "local_agent", parentToolCallId: "i1" };
+    const rows = events([
+      ...opening("claude-opus-5-5"),
+      [100, "item/started", { item: { ...call, status: "pending" } }, "t1"],
+      [200, "item/started", { item: { ...task, status: "pending" } }, "t1"],
+      [300, "item/completed", { item: { ...call, status: "failed", error: "HANDOFF ERROR" } }, "t1"],
+      [400, "turn/completed", { status: "completed" }, "t1"],
+      [500, "item/backgroundTask/completed", { item: { ...task, status: "completed" } }],
+    ]);
+    expect(spanById(only(fold(rows, true), "turn"), "i1")).toMatchObject({
+      status: "failed",
+      errorType: "tool_error",
+      error: "HANDOFF ERROR",
+      callEnd: T0 + 300,
+      end: T0 + 500,
+    });
+    expect(spanById(only(fold(rows), "turn"), "i1").error).toBeNull();
+  });
+
+  it("does not reopen a finished background agent on late pending progress", () => {
+    const call = { type: "toolCall", id: "i1", tool: "Agent" };
+    const task = { type: "backgroundTask", id: "i2", taskType: "local_agent", parentToolCallId: "i1" };
+    const rows = events([
+      ...opening("claude-opus-5-5"),
+      [100, "item/started", { item: { ...call, status: "pending" } }, "t1"],
+      [200, "item/started", { item: { ...task, status: "pending" } }, "t1"],
+      [300, "item/completed", { item: { ...call, status: "completed" } }, "t1"],
+      [400, "turn/completed", { status: "completed" }, "t1"],
+      [500, "item/backgroundTask/completed", { item: { ...task, status: "completed", usage: { totalTokens: 123 } } }],
+      [600, "item/backgroundTask/progress", { item: { ...task, status: "pending", usage: { totalTokens: 100 } } }],
+    ]);
+    expect(spanById(only(fold(rows), "turn"), "i1")).toMatchObject({
+      status: "completed",
+      callEnd: T0 + 300,
+      end: T0 + 500,
+      tokens: 123,
+    });
+  });
+
   it("nests a forked Skill's agent under the Skill call", () => {
     const skill = { type: "toolCall", id: "i1", tool: "Skill", arguments: { skill: "code-review", args: "ARGS" } };
     const task = { type: "backgroundTask", id: "i2", familyId: "f1", taskType: "local_agent", description: "/code-review", skipTranscript: true, foreground: true, parentToolCallId: "i1" };
@@ -430,8 +515,10 @@ describe("unwrapCommand", () => {
       [1_100, "item/completed", { item: { ...command, status: "completed", exitCode: 0 } }, "t1"],
       [2_000, "turn/completed", { status: "completed" }, "t1"],
     ]);
-    expect(spanById(only(fold(rows, false), "turn"), "i1")).toMatchObject({ toolName: "shell", name: "shell", args: null });
-    expect(spanById(only(fold(rows, true), "turn"), "i1")).toMatchObject({ toolName: "shell", name: "npm", args: "npm test" });
+    expect(spanById(only(fold(rows, false), "turn"), "i1")).toMatchObject({ toolName: "shell", args: null });
+    const span = spanById(only(fold(rows, true), "turn"), "i1");
+    expect(span).toMatchObject({ toolName: "shell", args: "npm test" });
+    expect(span).not.toHaveProperty("name");
   });
 });
 
@@ -553,12 +640,10 @@ describe("command programs by shape", () => {
       [2_000, "turn/completed", { status: "completed" }, "t1"],
     ]);
     expect(spanById(only(fold(rows, false), "turn"), "i1")).toMatchObject({
-      name: "shell",
       args: null,
       program: { name: "git", category: "vcs" },
     });
     expect(spanById(only(fold(rows, true), "turn"), "i1")).toMatchObject({
-      name: "git",
       args: "git log --oneline -5",
       program: { name: "git", category: "vcs" },
     });
