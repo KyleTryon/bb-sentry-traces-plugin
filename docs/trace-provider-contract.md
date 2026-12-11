@@ -138,7 +138,7 @@ batches across calls.
 | `trace.pipeline` | optional | The workflow or pipeline the trace belongs to. Sent as `gen_ai.pipeline.name` only when it is a plain name, as for `trace.key`. |
 | `trace.attributes` | optional | Attributes for every span of the trace, including spans the plugin builds itself. |
 | `parent` | optional | The `key` of the span this thread's turns hang under. A missing key, `null`, or a key absent from the latest snapshot at export time means the root. |
-| `agent.id`, `agent.name` | optional | The agent the thread runs as. Both labels are scrubbed for secrets and kept to one line of at most 80 characters. `name` becomes `gen_ai.agent.name`, the name Sentry lists agents by, and `id` is sent as `bb.agent.id`. Without either, the thread is named by its bb provider, such as `claude-code`. |
+| `agent.id`, `agent.name` | optional | The agent the thread runs as. Sentry groups runs by `gen_ai.agent.name`, which uses the first usable value from `name`, `id`, the bb provider id and `bb-agent`. `id` also becomes `bb.agent.id`, and `name` becomes `bb.agent.name` on the thread's workflow call. With capture off, `name` follows the same identifier rules as `trace.key`. `id` starts with a letter or digit and allows only letters, digits, `_` and `-`, up to 80 characters. Values shaped like secrets are dropped. With capture on, both are scrubbed and cut to one line of at most 80 characters. |
 | `model` | optional | The model to report when bb recorded none for a turn. Sent only when it reads as a model id. |
 | `attributes` | optional | Attributes for this thread's spans only. |
 

@@ -96,6 +96,9 @@ All notable changes to this plugin are listed here. Versions follow
 - Clarify that `test` sends a synthetic request trace and a small linked trace.
 - Show how to install from stable release tags without editing the version range.
 - Declare supported Node versions for development and typecheck against Node 22.
+- Keep free-text agent names and ids from provider claims out of exported
+  turns and workflow calls when content capture is off. Sentry may group
+  affected turns under the agent id or bb provider instead.
 
 ## 0.4.0
 

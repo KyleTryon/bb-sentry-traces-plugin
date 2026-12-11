@@ -64,7 +64,7 @@ The turn's `invoke_agent` span also says where and how it ran.
 | Attribute | Meaning |
 | --- | --- |
 | `bb.agent.role` | `turn` on the turn's own span, `subagent` on a subagent's run. Every `invoke_agent` span has one, so a widget can count turns with `bb.agent.role:turn`. |
-| `gen_ai.agent.name` | The agent on an agent run, chat or tool call. Uses a claimed agent's name or id when supplied, otherwise the bb provider or `bb-agent`. Subagents use their kind or `subagent`. |
+| `gen_ai.agent.name` | The agent on an agent run, chat or tool call. Uses the claimed agent's name, then its id, then the bb provider or `bb-agent`. Claim fields must be identifiers with content capture off. Subagents use their kind or `subagent`. |
 | `gen_ai.request.model`, `gen_ai.response.model` | The model the turn was requested with, and the one that answered, when each reads as a model identifier. |
 | `gen_ai.provider.name` | The model provider on the turn and its `chat` spans, inferred from the model name or bb provider when known. |
 | `gen_ai.request.reasoning.level` | The requested reasoning level, on the turn's `invoke_agent` and `chat` spans and on workflow calls that report it. |
@@ -437,8 +437,8 @@ Providers can also supply their own keys under the
 | `bb.workflow.phase` | The scrubbed phase name recorded on a workflow call. Only with content capture. |
 | `bb.workflow.phase.index` | The zero-based phase index, on the phase span and its calls. |
 | `bb.workflow.phase.calls` | The number of calls in a phase, on its phase span. |
-| `bb.agent.id` | The agent id supplied by a trace provider for a thread, also on its workflow call when available. |
-| `bb.agent.name` | The agent name supplied by a trace provider, on the workflow call for that agent's thread. Kept to one short line. |
+| `bb.agent.id` | The agent id supplied by a trace provider for a thread, also on its workflow call when available. Sent with capture off only when it is a plain id that does not look like a secret. With capture on, scrubbed and kept to one short line. |
+| `bb.agent.name` | The agent name supplied by a trace provider, on the workflow call for that agent's thread. Sent with capture off only when it is an identifier that does not look like a secret. With capture on, scrubbed and kept to one short line. |
 | `bb.trace.provider`, `bb.trace.key` | The provider and the trace key it reported. |
 | `bb.trace.state` | `open` when a provider trace aged out while still open, or `deleted` when its provider no longer has it. On the root span. |
 

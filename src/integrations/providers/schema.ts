@@ -275,8 +275,20 @@ export function storedTrace(trace: ProviderTrace, captureContent: boolean): Prov
 }
 
 /** Provider-defined agent labels may contain spaces, so scrub them before cutting. */
-export function agentLabel(value: string | null | undefined): string | null {
+function agentLabel(value: string | null | undefined): string | null {
   return value ? scrubLine(value, MAX_AGENT_NAME) || null : null;
+}
+
+/** Apply the current capture setting to stored claims when building spans. */
+export function providerAgent(
+  claim: Pick<TraceContext, "agentId" | "agentName"> | null | undefined,
+  captureContent: boolean,
+) {
+  if (captureContent) {
+    return { id: agentLabel(claim?.agentId), name: agentLabel(claim?.agentName) };
+  }
+  // Agent ids use the stricter syntax and still need the identifier's secret check.
+  return { id: identifier(plainId(claim?.agentId)), name: identifier(claim?.agentName) };
 }
 
 /** A provider's claim of a thread, as the export reads it. */

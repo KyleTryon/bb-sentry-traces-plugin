@@ -14,6 +14,9 @@ With `captureContent` off (the default), a span carries only:
   `tool` or `subagent`.
 - for a delegation without a structured kind, only a built-in kind from
   its display text or the fixed name `subagent`.
+- agent names and ids from a trace provider's thread claim, when they read
+  as identifiers and do not look like secrets. Without a usable name or id,
+  the turn uses its bb provider name or `bb-agent`.
 - for a command, the program it ran when that program is on the list of
   [command programs](attributes.md#command-programs), and `other` when
   it is not
@@ -61,17 +64,15 @@ error types are checked, and reserved keys keep a provider from setting the
 plugin's own fields on bb spans. Provider span content and free-text errors
 stay on the machine.
 
-Provider-supplied agent names and ids are an exception for labels such as
-`Senior Dev`. Both can be sent with content capture off after scrubbing for
-secrets and cutting to one line of at most 80 characters. Providers should
-use fixed labels for these fields. See the
-[trace provider contract](trace-provider-contract.md#attributes).
+See the [trace provider contract](trace-provider-contract.md#attributes)
+for the attribute rules.
 
 ## With content capture on
 
 With `captureContent` on, spans also carry accepted prompts and replies
 (`gen_ai.input.messages`, `gen_ai.output.messages`), each call's arguments
-and result, error text, and the thread title.
+and result, error text, the thread title, and display names and ids from
+agent claims, scrubbed and kept to one short line.
 
 Provider strings in `attributes` are scrubbed and capped when stored and
 checked again on export. With content capture on, those strings may carry

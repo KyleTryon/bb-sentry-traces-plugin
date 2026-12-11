@@ -367,7 +367,7 @@ describe("workflow runs", () => {
       await claim({
         [THREAD]: origin(),
         // The provider can claim the worker itself, to name its agent.
-        thr_w1: { trace: { key: KEY, pipeline: "feature" }, agent: { id: "developer", name: "Senior Dev" } },
+        thr_w1: { trace: { key: KEY, pipeline: "feature" }, agent: { id: "developer", name: "senior-dev" } },
       });
       await report(trace([span("step-1", { workflowRunId: WF })]));
       histories['thr_w1'] = new History();
@@ -375,10 +375,10 @@ describe("workflow runs", () => {
       await emit("thread.idle", "thr_w1");
       const agent = must(spans()[0], "agent span");
       const tools = spans().filter((span) => span.name.startsWith("execute_tool"));
-      expect(agent.name).toBe("invoke_agent Senior Dev");
-      expect(attr(agent, "gen_ai.agent.name")).toBe("Senior Dev");
+      expect(agent.name).toBe("invoke_agent senior-dev");
+      expect(attr(agent, "gen_ai.agent.name")).toBe("senior-dev");
       expect(attr(agent, "bb.agent.id")).toBe("developer");
-      expect(new Set(tools.map((span) => attr(span, "gen_ai.agent.name")))).toEqual(new Set(["Senior Dev"]));
+      expect(new Set(tools.map((span) => attr(span, "gen_ai.agent.name")))).toEqual(new Set(["senior-dev"]));
       // Named, and still placed under its workflow call.
       expect(agent.parentSpanId).toBe(workflowCallSpanId(WF, "call_0"));
 
@@ -386,7 +386,7 @@ describe("workflow runs", () => {
       await tick();
       const calls = sent.at(-1)!.spans.filter((span) => span.name.startsWith("workflow.call"));
       expect(calls.map((span) => attr(span, "bb.agent.id"))).toEqual(["developer", undefined, undefined]);
-      expect(attr(must(calls[0], "first call span"), "bb.agent.name")).toBe("Senior Dev");
+      expect(attr(must(calls[0], "first call span"), "bb.agent.name")).toBe("senior-dev");
     });
   });
 

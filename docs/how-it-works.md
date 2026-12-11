@@ -153,8 +153,9 @@ app, the CLI and agents cannot. The
 full.
 
 - **Agents get the provider's names.** A provider can name the agent a thread
-  runs as (`Senior Dev`); that becomes `gen_ai.agent.name`. A thread no
-  provider names is named by its bb provider (`claude-code`).
+  runs as (`senior-dev`), which becomes `gen_ai.agent.name`. Display names
+  such as `Senior Dev` need content capture. When the name cannot be sent,
+  the turn uses the agent's id or falls back to its bb provider name.
 - **A thread belongs to one provider**, the first to claim it, until it lets
   go or has not reported for 30 days, as when it was removed. Each thread
   keeps its own conversation. Claims are kept while export is off too, so a
