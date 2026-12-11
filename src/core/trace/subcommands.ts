@@ -34,13 +34,48 @@ export const SCRIPT_NAMES: readonly string[] = words(`
   deploy release publish ci verify validate all help
 `);
 
+const COMPOSE_OPTIONS = words("-f --file -p --project-name --profile --env-file --project-directory --ansi --progress --parallel");
+const MAVEN_OPTIONS = words("-f --file -s --settings -gs --global-settings -pl --projects -P --activate-profiles -T --threads -rf --resume-from -t --toolchains");
+const GRADLE_OPTIONS = words("-p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -x --exclude-task -I --init-script");
+const FLY_OPTIONS = words("-a --app -c --config -t --access-token");
+const BAZEL_OPTIONS = words("--bazelrc --output_base --output_user_root");
+const TIMEOUT_OPTIONS = words("-s --signal -k --kill-after");
+const PYTHON_OPTIONS = words("-W -X");
+const PACKAGE_OPTIONS = words("-p --package");
+
 /**
- * Options before a program's subcommand that take their value as the next
- * word, so the value is not read as the subcommand: `git -C dir commit`,
+ * Options whose value comes next and is skipped when reading a wrapper
+ * or subcommand: `git -C dir commit`,
  * `kubectl -n prod get`. A key with a space is a subcommand's own options
  * before its verb: `docker compose -f dev.yml up`.
  */
 export const GLOBAL_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  sudo: words("-u --user -g --group -h --host -p --prompt -C -D --chdir -R -T -U -r -t"),
+  doas: words("-u -C"),
+  env: words("-u --unset -C --chdir"),
+  time: words("-o --output -f --format"),
+  timeout: TIMEOUT_OPTIONS,
+  gtimeout: TIMEOUT_OPTIONS,
+  nice: words("-n --adjustment"),
+  exec: words("-a"),
+  xargs: words("-I -n -P -L -d -E -s -a -J -R --max-args --max-procs --delimiter --arg-file"),
+  npx: words("-p --package -w --workspace"),
+  bunx: PACKAGE_OPTIONS,
+  pnpx: PACKAGE_OPTIONS,
+  uvx: words("--from --with -w --with-editable -p --python --index --default-index --with-requirements"),
+  caffeinate: words("-t -w"),
+  stdbuf: words("-i -o -e"),
+  watch: words("-n --interval"),
+  parallel: words("-j --jobs"),
+  dotenv: words("-e -f --file -c --cascade"),
+  npm: words("-p --package -w --workspace --prefix"),
+  pnpm: words("-C --dir --filter -F --package --workspace-concurrency"),
+  yarn: words("--cwd -p --package"),
+  uv: words("--with -w --with-editable --index --default-index --from -p --python --group --extra --project --directory --env-file --with-requirements --package"),
+  poetry: words("-C --directory -P --project"),
+  op: words("--env-file --account"),
+  python: PYTHON_OPTIONS,
+  py: PYTHON_OPTIONS,
   git: words("-C -c --git-dir --work-tree --namespace --config-env --exec-path --super-prefix --list-cmds"),
   gh: words("-R --repo --hostname"),
   glab: words("-R --repo"),
@@ -50,8 +85,8 @@ export const GLOBAL_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   cargo: words("-C -Z --config --color --manifest-path"),
   go: words("-C"),
   docker: words("-c --context -H --host --config -l --log-level --tlscacert --tlscert --tlskey"),
-  "docker compose": words("-f --file -p --project-name --profile --env-file --project-directory --ansi --progress --parallel"),
-  "docker-compose": words("-f --file -p --project-name --profile --env-file --project-directory --ansi --progress --parallel"),
+  "docker compose": COMPOSE_OPTIONS,
+  "docker-compose": COMPOSE_OPTIONS,
   podman: words("-c --connection --url --root --runroot --log-level"),
   nerdctl: words("-n --namespace -H --host --address --snapshotter"),
   kubectl: words(
@@ -63,10 +98,10 @@ export const GLOBAL_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   make: words("-C --directory -f --file --makefile -I --include-dir -o -W"),
   just: words("-f --justfile -d --working-directory --set --dotenv-path --dotenv-filename --shell"),
   task: words("-d --dir -t --taskfile"),
-  mvn: words("-f --file -s --settings -gs --global-settings -pl --projects -P --activate-profiles -T --threads -rf --resume-from -t --toolchains"),
-  mvnw: words("-f --file -s --settings -gs --global-settings -pl --projects -P --activate-profiles -T --threads -rf --resume-from -t --toolchains"),
-  gradle: words("-p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -x --exclude-task -I --init-script"),
-  gradlew: words("-p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -x --exclude-task -I --init-script"),
+  mvn: MAVEN_OPTIONS,
+  mvnw: MAVEN_OPTIONS,
+  gradle: GRADLE_OPTIONS,
+  gradlew: GRADLE_OPTIONS,
   dotnet: words("-d --diagnostics"),
   aws: words("--profile --region --output --endpoint-url --query --cli-read-timeout --cli-connect-timeout --ca-bundle --color"),
   gcloud: words("--project --account --configuration --billing-project --impersonate-service-account --verbosity --format"),
@@ -75,8 +110,8 @@ export const GLOBAL_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   pulumi: words("-C --cwd -s --stack --color"),
   vault: words("-address -namespace"),
   nomad: words("-address -region -namespace"),
-  flyctl: words("-a --app -c --config -t --access-token"),
-  fly: words("-a --app -c --config -t --access-token"),
+  flyctl: FLY_OPTIONS,
+  fly: FLY_OPTIONS,
   wrangler: words("-c --config -e --env --cwd"),
   vercel: words("--cwd -A --local-config -S --scope -t --token"),
   netlify: words("--auth --filter"),
@@ -86,12 +121,12 @@ export const GLOBAL_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   doctl: words("-c --config -t --access-token --context -o --output"),
   nx: words("-c --configuration -p --projects"),
   turbo: words("--cwd -F --filter --concurrency"),
-  bazel: words("--bazelrc --output_base --output_user_root"),
-  bazelisk: words("--bazelrc --output_base --output_user_root"),
+  bazel: BAZEL_OPTIONS,
+  bazelisk: BAZEL_OPTIONS,
   swift: words("--package-path --scratch-path -c --configuration"),
   tmux: words("-L -S -f -T"),
   systemctl: words("-H --host -M --machine -t --type --state -p --property -n --lines -o --output"),
-  conda: words("-n --name -p --prefix"),
+  conda: words("-n --name -p --prefix --cwd"),
   mamba: words("-n --name -p --prefix"),
   micromamba: words("-n --name -p --prefix -r --root-prefix"),
   nix: words("--extra-experimental-features --log-format --store"),

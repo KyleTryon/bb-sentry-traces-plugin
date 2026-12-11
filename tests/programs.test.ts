@@ -632,6 +632,58 @@ describe("the chain of a command line", () => {
     expect(chain(command)).toBe(expected);
   });
 
+  it.each([
+    ['jq . <<< "foo"\nnpm test', "jq,npm test"],
+    ["x=$((a << b))\nmake build", "make build"],
+    ["((a << b))\nmake build", "make build"],
+    ["cat <<MISSING\nnpm test", "npm test"],
+    ["cat <<MISSING\ncat <<EOF\ngit push\nEOF\nnpm test", "npm test"],
+    ["cat <<A <<B\ngit push\nA\ngit pull\nB\nnpm test", "npm test"],
+    ['printf "<<EOF"\nnpm test\nEOF', "npm test,other"],
+    ['bash -c "git status" && git push', "git status,git push"],
+    ["sh -c 'git status # script comment' shell arg; git push", "git status,git push"],
+  ])("keeps the commands that run in %j", (command, expected) => {
+    const reading = readCommand(unwrapCommand(command), false, DEFAULTS);
+    expect(reading.chain).toBe(expected);
+    expect(reading.program.name).toBe(expected.split(/[ ,]/)[0]);
+  });
+
+  it.each(["constructor", "valueOf", "toString", "__proto__"])("looks up %s without consulting prototypes", (word) => {
+    const table = programTable(word);
+    const name = word.toLowerCase();
+    const expected = name === "__proto__" ? "other" : name;
+    expect(readCommand(`${word} arg && git status`, false, table).chain).toBe(`${expected},git status`);
+    expect(readCommand(`sudo ${word} arg`, false, table)).toMatchObject({
+      program: { name: expected === "other" ? "sudo" : expected },
+      subcommand: null,
+    });
+    expect(subcommand(`npm ${word}`, true)).toBe(`npm ${expected === "other" ? "other" : word}`);
+    expect(subcommand(`gh pr ${word}`)).toBe("gh pr");
+  });
+
+  it("reads valued flags for both wrappers and subcommands", () => {
+    expect(chain("conda --cwd repo run --prefix env pytest")).toBe("pytest");
+    expect(chain("docker compose --file test.yml up && docker-compose --file test.yml down")).toBe("docker compose up,docker-compose down");
+  });
+
+  it("does not use an earlier program to explain an arithmetic command's exit code", () => {
+    expect(exitOneIsAnswer("rg foo; ((a << b))", DEFAULTS)).toBe(false);
+  });
+
+  it("handles megabyte-sized near misses for heredocs and shell wrappers", () => {
+    const started = performance.now();
+    const long = "A".repeat(1_000_000);
+    const nearMiss = "cat <<'" + long + "\nnpm test";
+    const missing = "cat <<MISSING\n".repeat(74_000) + "npm test";
+    const nearDelimiter = `cat <<EOF\n${long}!\nEOF\nnpm test`;
+    const nearWrapper = `bash${" ".repeat(1_000_000)}-cx git status`;
+    expect(simpleCommands(nearMiss)).toHaveLength(1);
+    expect(simpleCommands(missing).at(-1)).toEqual(["npm", "test"]);
+    expect(simpleCommands(nearDelimiter).map(([program]) => program)).toEqual(["cat", "npm"]);
+    expect(unwrapCommand(nearWrapper)).toBe(nearWrapper);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("cuts a long chain after ten entries, with a last …", () => {
     const programs = ["git status", "npm ci", "npm test", "cargo build", "go test", "make lint", "ls", "pwd", "rg x", "jq .", "curl x", "wc -l"];
     const entries = chain(programs.join(" && "))?.split(",");
