@@ -31,6 +31,15 @@ function rankThreadCall(span: Span): number {
 }
 
 /**
+ * bb's tool that starts a workflow. bb records Claude Code's MCP calls with
+ * the prefix split off into `server`; an agent that keeps it reports
+ * `mcp__<server>__bb_workflow_run`.
+ */
+function isWorkflowTool(name: string): boolean {
+  return name === "bb_workflow_run" || (name.startsWith("mcp__") && name.endsWith("__bb_workflow_run"));
+}
+
+/**
  * The top-level turn running at `at`. For workflows, only a single
  * recognizable launch identifies a call. For threads, use the best ranked
  * call, breaking ties by which one started latest.
@@ -48,7 +57,7 @@ export function callAt(turns: readonly Turn[], at: number, launch: "thread" | "w
   );
   if (launch === "workflow") {
     const [first, second] = running.filter(
-      (span) => span.toolName === "bb_workflow_run" || commandsOf(span).includes("bb workflows run"),
+      (span) => isWorkflowTool(span.toolName) || commandsOf(span).includes("bb workflows run"),
     );
     return { turn, span: second ? null : first ?? null };
   }

@@ -3,13 +3,12 @@
  * stats, the outcome of an export, and the context the export functions share.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { type CatalogEntry } from "../core/model.js";
 import { type AttributeValue } from "../core/otlp.js";
 import { TraceBuilder } from "../core/trace/builder.js";
 import { type Turn } from "../core/trace/types.js";
 import { type RawUsage } from "../core/usage.js";
 import { type HostInfoReader } from "./host-info.js";
-import { type ModelCatalog } from "./models.js";
+import { type CatalogSaid, type ModelCatalog } from "./models.js";
 import { type ProviderStore } from "../integrations/providers/store.js";
 import { WorkflowsClient } from "../integrations/workflows/client.js";
 import { type Fetch } from "../sentry.js";
@@ -53,8 +52,8 @@ export interface ThreadState {
   /**
    * A turn whose spans went out in several requests and stopped part way:
    * the ids of the spans Sentry already has, so they are not sent twice, and
-   * the models bb's catalog vouched for then, so a retry that cannot read the
-   * catalog names them as the spans already sent did.
+   * what bb's catalog said of its models then, so a retry names them as the
+   * spans already sent did, whatever the catalog says now.
    */
   partial?: PartialTurn | null;
   /**
@@ -143,11 +142,21 @@ export interface WorkflowEntry extends RunEntry {
   providerParent?: string;
   /** Span IDs accepted before a later batch failed. */
   sentSpanIds?: string[] | null;
+  /** What bb's catalog said of each provider's models then, so the retry names them alike. */
+  catalogs?: Record<string, CatalogSaid> | null;
   /**
    * The provider trace the workflow belongs to, when it belongs to one, and
    * the span it hangs under when no span of that trace names it.
    */
   trace: (TraceRef & { fallbackParentKey: string }) | null;
+}
+
+/** What is kept of a finished workflow run once its entry is dropped: where its workers go. */
+export interface WorkflowReceipt {
+  request: WorkflowRequest | null;
+  trace: WorkflowEntry["trace"];
+  /** When the run was sent, or given up on. */
+  sentAt: number;
 }
 
 export type ExportOutcome =
@@ -191,8 +200,7 @@ export interface ExportContext {
 }
 
 /** What is kept of a turn that was sent part way. */
-export interface PartialTurn {
+export interface PartialTurn extends CatalogSaid {
   turnId: string;
   spanIds: string[];
-  catalog?: Record<string, CatalogEntry>;
 }

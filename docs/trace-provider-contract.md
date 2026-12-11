@@ -343,7 +343,8 @@ finished traces so later turns and reports cannot resend their structure.
 A span that starts more than 60 days before its trace was first seen, or
 more than a day after it would be sent, is not sent. A report whose spans
 all started that long ago, of a trace nothing was sent of, is not sent at
-all. A receipt is kept for 68 days, until no span the trace was sent with
+all: only a root marked `bb.trace.state: "too_old"` goes, for the turns
+already sent into the trace. A receipt is kept for 68 days, until no span the trace was sent with
 could pass that check.
 Use a new trace key for each new trace.
 

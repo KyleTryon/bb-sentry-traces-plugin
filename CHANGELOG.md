@@ -30,8 +30,9 @@ All notable changes to this plugin are listed here. Versions follow
 - Added the `modelIds` setting: exact ids, `prefix/*`, or `id=model-name`
   to price a custom, orchestrator or reseller model as a model Sentry knows.
 - `bb sentry-traces status` shows how many turns had their model withheld
-  and whether bb's model catalog could be read; `export --summary` names
-  the withheld models, locally.
+  and whether bb's model catalog could be read; `--json` shows them as
+  `stats.modelsWithheld` and `modelCatalog` (`state` and `unavailable`).
+  `export --summary` names the withheld models, locally.
 - **Breaking for filters on `bb.turn.cause`:** a worker thread's turn that
   started while its bb Workflows call ran now carries `bb.turn.cause:
   workflow`; it had no cause before. A turn typed into the worker thread
@@ -64,7 +65,8 @@ All notable changes to this plugin are listed here. Versions follow
   days before its trace was first seen, or more than a day after it would
   be sent, is not sent, and is counted as dropped once; the rest of the
   trace and its root still go. A report whose spans all started that long
-  ago, of a trace nothing was sent of, is retired unsent.
+  ago, of a trace nothing was sent of, is retired unsent but for a stand-in
+  root.
 - `bb sentry-traces status` shows `text withheld (unsafe to cut)`, and
   `--json` shows `stats.textWithheld`: how many values were sent with the
   withheld marker in place of their text. Marker text that a prompt or
@@ -78,9 +80,33 @@ All notable changes to this plugin are listed here. Versions follow
   carries a fixed withholding marker.
 - Honored backoff, including a longer `Retry-After`, for later turns when
   a retryable response fills the current turn's span checkpoint.
-- Workflow runs and their workers now join the request trace under the
-  launching tool call when it can be identified, or under the originating
-  turn when the call is unclear. Existing runs keep their original placement.
+- **Breaking for queries by trace:** workflow runs and their workers now
+  join the request trace under the launching tool call when it can be
+  identified, or under the originating turn when the call is unclear,
+  instead of a trace of their own. Existing runs keep their original
+  placement.
+- A workflow launched with bb's `bb_workflow_run` tool hangs under that call
+  also when an agent reports the tool's MCP-prefixed name
+  (`mcp__<server>__bb_workflow_run`).
+- A sent workflow run keeps its placement after its entry is dropped: a
+  receipt of where it went is kept for 30 days, so a worker turn that comes
+  days later joins the same trace and the run is not sent again. A run
+  pushed out by the 200-run cap keeps its receipt too. A worker of a run
+  started more than 30 days ago, or before a receipt the 1,000-receipt cap
+  dropped early, is exported as a thread of its own.
+- A turn or workflow run sent part way names or withholds each model in its
+  retry as its sent part did, whatever bb's catalog says by then.
+- bb's model-catalog cache keeps at most 50 lists and drops those past their
+  ten minutes.
+- Spans out of time are counted as dropped also when the final send of an
+  ended provider trace fails.
+- A provider report whose spans all started too long ago now sends a root
+  marked `bb.trace.state: "too_old"` for the turns already sent into its
+  trace, instead of leaving them without one. A turn claimed under a span
+  too old to send hangs under the root.
+- With content capture on, a header or flag credential longer than 4,096
+  characters (`Authorization`, key and token headers, `Cookie`, `curl -u`,
+  `mysql -p`) is redacted whole; only its first 4,096 characters were.
 
 ## 0.5.0
 

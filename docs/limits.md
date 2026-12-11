@@ -67,6 +67,14 @@ from what an agent ran up.
   call. A standalone run identifies its origin through
   `bb.workflow.origin_thread_id`. Trace providers can name a parent span
   for runs in their traces.
+- **Workflow runs are kept in bounded stores.** At most 200 runs are kept
+  until they are sent; past that, sent runs make way first, keeping a
+  receipt of where they went. A run still open when 200 newer runs push it
+  out is never sent, and its later workers start afresh. At most 1,000
+  receipts are kept, for 30 days each. When the cap drops one early, every
+  run created before the receipt it dropped was sent has its later worker
+  turns exported as threads of their own, so a sent run is never sent
+  again, though such a worker leaves its run's trace.
 - **Threads are joined by time.** bb records no link from the call that
   spawned or messaged a thread to that thread, so the call a turn hangs
   under is the one running when the thread was created or the message sent.
@@ -169,9 +177,11 @@ from what an agent ran up.
   after it would be sent, is never sent and is counted as dropped. The
   rest of the trace and its root still go. A report whose spans all
   started that long ago, of a trace nothing was sent of, is retired
-  unsent. A trace whose provider reuses its key after the receipt is gone
+  unsent but for a root marked `bb.trace.state: "too_old"`, for the turns
+  already sent into it. A trace whose provider reuses its key after the receipt is gone
   can have its root sent again with new times: when it was reported
-  deleted or with no spans, or when the reused key brings spans of its own.
+  deleted, with no spans or only spans too old to send, or when the reused
+  key brings spans of its own.
   A system clock that runs a day or more behind drops a provider's spans
   as too far ahead.
 - **Some model names cannot be told from other text.** <a id="model-names"></a>
@@ -196,9 +206,9 @@ from what an agent ran up.
   has not been reviewed as a vendor. Add it to `customModels` or the
   `modelIds` setting. `bb sentry-traces status` shows whether the
   catalog could be read. A workflow call's model is looked up in the
-  catalog of the thread that launched it. A turn sent part way keeps the
-  models the catalog vouched for, so its retry names them the same way
-  even when bb cannot be read.
+  catalog of the thread that launched it. A turn or workflow run sent part
+  way keeps what the catalog said of its models, vouched for or not, so its
+  retry names or withholds them the same way whatever bb says by then.
 - **Sentry may price an unknown model by the end of its name.** Sentry
   prices `gen_ai.response.model` by an exact match in its table (from
   OpenRouter and models.dev), then by the first entry the name ends with.

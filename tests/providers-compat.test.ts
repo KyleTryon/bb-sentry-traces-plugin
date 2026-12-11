@@ -8,6 +8,7 @@ import type { OtlpSpan } from "../src/core/otlp.js";
 import { checkModel, modelName, providerName } from "../src/core/model.js";
 import { TraceBuilder } from "../src/core/trace/builder.js";
 import { promptOrigin, sentBy, startedByBb } from "../src/core/trace/cause.js";
+import { callAt } from "../src/core/trace/links.js";
 import { unwrapCommand } from "../src/core/trace/shell.js";
 import { TRACE_EVENT_TYPES, type Span, type TraceEvent, type Turn } from "../src/core/trace/types.js";
 import {
@@ -1068,5 +1069,38 @@ describe("what started a turn, by the shape of its prompt", () => {
       ["user", "spawn", null],
       ["system", "tell", null],
     ]);
+  });
+});
+
+describe("a workflow launched through bb's MCP tool, by shape", () => {
+  // Claude Code as bb records it: the MCP prefix split into `server` and `tool`.
+  const split = { type: "toolCall", id: "i1", tool: "bb_workflow_run", server: "bb", arguments: { script: "SCRIPT" } };
+  // The same call with the tool's name as the agent sees it.
+  const prefixed = { type: "toolCall", id: "i1", tool: "mcp__bb-bridge__bb_workflow_run", arguments: { script: "SCRIPT" } };
+
+  it.each([["split", split], ["prefixed", prefixed]])("finds the %s call as the launching one", (_, call) => {
+    const turns = fold(
+      events([
+        ...opening("claude-opus-5-5"),
+        [1_000, "item/started", { item: { ...call, status: "pending" } }, "t1"],
+        [1_100, "item/started", { item: { type: "commandExecution", id: "i2", command: "COMMAND", status: "pending" } }, "t1"],
+        [2_000, "item/completed", { item: { type: "commandExecution", id: "i2", command: "COMMAND", status: "completed" } }, "t1"],
+        [3_000, "item/completed", { item: { ...call, status: "completed", result: "RESULT" } }, "t1"],
+        [4_000, "turn/completed", { status: "completed" }, "t1"],
+      ]),
+    );
+    expect(callAt(turns, T0 + 1_500, "workflow")?.span?.id).toBe("i1");
+  });
+
+  it("does not take another server's tool of a similar name for it", () => {
+    const turns = fold(
+      events([
+        ...opening("claude-opus-5-5"),
+        [1_000, "item/started", { item: { ...prefixed, tool: "mcp__other__not_bb_workflow_run", status: "pending" } }, "t1"],
+        [3_000, "item/completed", { item: { ...prefixed, tool: "mcp__other__not_bb_workflow_run", status: "completed" } }, "t1"],
+        [4_000, "turn/completed", { status: "completed" }, "t1"],
+      ]),
+    );
+    expect(callAt(turns, T0 + 1_500, "workflow")?.span).toBeNull();
   });
 });

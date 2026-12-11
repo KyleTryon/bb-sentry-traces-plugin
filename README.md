@@ -62,7 +62,7 @@ unencrypted.
 | `excludedProjects` | none | bb project ids (from `bb project list`), comma or space separated, whose turns are never sent. Related threads may be read with content capture off to place other turns. |
 | `organization` | none | Your Sentry organization's slug (`acme`), hostname (`acme.sentry.io`), or the address of one of its pages. A self-hosted Sentry needs its `/organizations/<slug>/` address. Used for the **View in Sentry** thread menu action, `link`, and `status`. It is never sent. |
 | `commandPrograms` | none | More program names to report on command spans, such as `deploy-tool, ship:deploy`. `:category` sets a category; otherwise it is `custom`. See [Command programs](docs/attributes.md#command-programs). |
-| `modelIds` | none | Model names to send that bb's model catalog does not list and that do not read as a model id, such as `my-azure-deployment` or `myproxy/*`. `id=model-name` prices a custom, orchestrator or reseller model as a model Sentry knows (`my-orchestrator=gpt-5`). See [Model names](docs/privacy.md#model-names). |
+| `modelIds` | none | Model names to send that bb's model catalog does not list and that do not read as a model id, such as `myproxy/coder-2` or `myproxy/*`. `id=model-name` prices a custom, orchestrator or reseller model as a model Sentry knows (`my-orchestrator=gpt-5`). See [Model names](docs/privacy.md#model-names). |
 
 Sending starts with the turns that finish after it is turned on. A thread's
 earlier history is not sent, and neither is what happened while sending was

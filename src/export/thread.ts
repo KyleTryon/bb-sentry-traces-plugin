@@ -4,7 +4,7 @@
  */
 
 import type { OtlpSpan, ResourceInfo } from "../core/otlp.js";
-import { type CatalogEntry, checkModel, type ModelPolicy } from "../core/model.js";
+import { checkModel, type ModelPolicy } from "../core/model.js";
 import { withheldIn } from "../core/scrub/cut.js";
 import { errorMessage } from "../core/text.js";
 import type { Turn } from "../core/trace/types.js";
@@ -22,7 +22,7 @@ import {
 } from "./constants.js";
 import { turnLinks, workflowRequest } from "./links.js";
 import { placeNow, placeThread, type PlacedWorkflow } from "./location.js";
-import { modelPolicy, savedCatalog, vouchedBy } from "./models.js";
+import { modelPolicy, sayingAgain } from "./models.js";
 import { awaitLateContext, fold, readCostTotal, readUsage, readsOn, resumePoint } from "./read.js";
 import { clearRetry, scheduleCheck, scheduleRetry, throttled } from "./retries.js";
 import { noteTrace, prepareWorkflow } from "./runs.js";
@@ -414,19 +414,10 @@ async function sendTurns(
       stopped = true;
       break;
     }
-    // The models bb's catalog vouches for in this turn. A retry of a turn
-    // sent part way falls back on those it vouched for then.
-    const earlier = vouchedBy(partial?.turnId === turn.id ? partial.catalog : undefined);
-    const vouched = new Map<string, CatalogEntry>();
-    const lookup = plan.models.catalog;
-    const models: ModelPolicy = {
-      ...plan.models,
-      catalog: (id) => {
-        const entry = lookup?.(id) ?? earlier(id);
-        if (entry) vouched.set(id, entry);
-        return entry;
-      },
-    };
+    // What bb's catalog says of this turn's models. A retry of a turn sent
+    // part way says what it said then, vouched for or not.
+    const catalog = sayingAgain(plan.models.catalog, partial?.turnId === turn.id ? partial : undefined);
+    const models: ModelPolicy = { ...plan.models, catalog: catalog.lookup };
     let all: OtlpSpan[];
     try {
       all = turnSpans(turn, {
@@ -495,7 +486,7 @@ async function sendTurns(
     cut = {
       turnId: turn.id,
       spanIds: [...(already ?? []), ...accepted.map((span) => span.spanId)],
-      ...(vouched.size > 0 ? { catalog: savedCatalog(vouched) } : {}),
+      ...catalog.said(),
     };
     break;
   }

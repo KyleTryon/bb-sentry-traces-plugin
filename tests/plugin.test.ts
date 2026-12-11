@@ -2591,6 +2591,36 @@ describe("bb's model catalog", () => {
     expect(sent.filter((span) => attr(span, "bb.model.withheld") !== undefined)).toEqual([]);
   });
 
+  it("keeps a model withheld in the retry of a turn whose sent part withheld it, though bb now lists it", async () => {
+    let requests = 0;
+    let listed = false;
+    const { history, emit, tick, spans, clock } = await setup({
+      respond: () => (++requests === 2 ? 503 : 200),
+      models: () => {
+        if (!listed) throw new Error("bb is busy");
+        return catalog(["myproxy/coder-2"]);
+      },
+    });
+    await emit("thread.active");
+    history.request("req-1", SECRETS.prompt, "myproxy/coder-2").start("t1", "req-1");
+    for (let index = 0; index < 450; index++) {
+      history.item("t1", { type: "reasoning", id: `r${index}` }, 10);
+      history.item("t1", { type: "commandExecution", id: `c${index}`, command: "ls" }, 10);
+    }
+    history.complete("t1");
+    await emit("thread.idle");
+    const before = chats(spans()).length;
+    expect(before).toBeGreaterThan(0);
+    listed = true;
+    clock.now += 2 * 60_000;
+    await tick();
+    const sent = chats(spans());
+    expect(sent.length).toBeGreaterThan(before);
+    expect(new Set(sent.map((span) => span.spanId)).size).toBe(sent.length);
+    expect(sent.filter((span) => attr(span, "gen_ai.request.model") !== undefined)).toEqual([]);
+    expect(sent.filter((span) => attr(span, "bb.model.withheld") !== true)).toEqual([]);
+  });
+
   it("asks bb once for a fresh list when it lacks a model, then waits ten minutes to ask again", async () => {
     // bb's stored list is older than its fresh one.
     const models = vi.fn((args: { preferCached?: boolean }) =>

@@ -495,7 +495,7 @@ describe("trace providers", () => {
     }
   });
 
-  it("expires a sent trace's receipt only once its spans are too old to send, and never resends them", async () => {
+  it("expires a sent trace's receipt only once its spans are too old to send, and never resends its spans", async () => {
     const DAY = 24 * 60 * 60_000;
     const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
     await claim({ [THREAD]: context() });
@@ -525,15 +525,16 @@ describe("trace providers", () => {
     await report(trace(true, [span("step-1")]));
     await tick();
     expect(turnIndexes(spans())).toEqual([1, 2]);
-    for (const key of ["root", "step-1"]) {
-      expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, key))).toHaveLength(1);
-    }
+    expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, "step-1"))).toHaveLength(1);
+    // The late turn sent into the reused key gets a stand-in root, marked as such.
+    const roots = spans().filter((one) => one.spanId === providerSpanId(P, KEY, "root"));
+    expect(roots.map((one) => attr(one, "bb.trace.state"))).toEqual([undefined, "too_old"]);
     expect(await bb.storage.kv.get(receipt)).toBeDefined();
     expect(await bb.storage.kv.list("snapshot")).toEqual([]);
   });
 
   const stats = async (bb: Awaited<ReturnType<typeof setup>>["bb"]) =>
-    (await bb.storage.kv.get<{ spansSent: number; spansDropped: number }>("stats"))!;
+    (await bb.storage.kv.get<{ spansSent: number; spansDropped: number; tracesSent: number }>("stats"))!;
 
   it.each([
     { label: "started more than 60 days ago", start: -61 * 24 * 60 * 60_000 },
@@ -551,6 +552,21 @@ describe("trace providers", () => {
     expect(sent("odd")).toEqual([]);
     expect((await stats(bb)).spansDropped).toBe(1);
     expect(turnIndexes(spans())).toEqual([1]);
+  });
+
+  it("counts the spans out of time when Sentry refuses an ended trace's final send", async () => {
+    let status = 200;
+    const { bb, history, emit, tick, clock, claim, report } = await setup({ respond: () => status });
+    await claim({ [THREAD]: context() });
+    history.turn();
+    await emit("thread.idle");
+    const old = clock.now - 61 * 24 * 60 * 60_000;
+    status = 413;
+    await report(trace(true, [span("step-1"), span("odd", { start: old, end: old + 1_000 })]));
+    await tick();
+    // The root and step-1 were refused, and the old span was never sendable.
+    expect((await stats(bb)).spansDropped).toBe(3);
+    expect(await bb.storage.kv.get(`trace:${P}/${KEY}`)).toMatchObject({ abandonedAt: clock.now });
   });
 
   it("keeps sending a partly sent trace when a later report adds a span out of time, counting only that one", async () => {
@@ -574,23 +590,51 @@ describe("trace providers", () => {
     expect((await stats(bb)).spansDropped).toBe(1);
   });
 
-  it("sends nothing of a report whose spans all started too long ago, and retires it", async () => {
+  it.each(["claimed first", "reported first"])("sends only a stand-in root for a report whose spans all started too long ago, and retires it (%s)", async (order) => {
     const DAY = 24 * 60 * 60_000;
     const { bb, history, emit, tick, clock, claim, report, spans } = await setup();
+    const old = clock.now - 61 * DAY;
+    const sendReport = () => report({ ...trace(true, [span("step-1", { start: old + 1, end: old + 2 })]), spans: [
+      span("root", { parentKey: null, start: old, end: old + 3 }), span("step-1", { start: old + 1, end: old + 2 }),
+    ] });
+    // Reported first, the claim names a span of it as the turn's parent, which is too old to send.
+    if (order === "reported first") await sendReport();
+    await claim({ [THREAD]: context({ parent: "step-1" }) });
+    history.turn();
+    await emit("thread.idle");
+    if (order === "claimed first") await sendReport();
+    await tick();
+    const turn = must(spans().find((one) => attr(one, "bb.agent.role") === "turn"), "turn");
+    expect(turn.parentSpanId).toBe(providerSpanId(P, KEY, "root"));
+    expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, "step-1"))).toEqual([]);
+    // The turn already sent into the trace keeps a root, made from when it was seen here.
+    const [root, ...more] = spans().filter((one) => one.spanId === providerSpanId(P, KEY, "root"));
+    expect(more).toEqual([]);
+    expect(root!.traceId).toBe(providerTraceId(P, KEY));
+    expect(root!.startTimeUnixNano).not.toBe(String(BigInt(old) * 1_000_000n));
+    expect(attr(root!, "bb.trace.state")).toBe("too_old");
+    expect(attr(root!, "bb.inferred")).toBe(true);
+    await tick();
+    expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, "root"))).toHaveLength(1);
+    expect(await bb.storage.kv.list("trace:")).toEqual([]);
+    expect(await bb.storage.kv.get(`trace-sent:${providerTraceId(P, KEY)}`)).toMatchObject({ sentAt: clock.now });
+    expect(await stats(bb)).toMatchObject({ spansDropped: 2, tracesSent: 1 });
+  });
+
+  it("counts only the trace's own spans as dropped when Sentry refuses its stand-in root", async () => {
+    let status = 200;
+    const { bb, history, emit, tick, clock, claim, report } = await setup({ respond: () => status });
     await claim({ [THREAD]: context() });
     history.turn();
     await emit("thread.idle");
-    const old = clock.now - 61 * DAY;
-    await report({ ...trace(true, [span("step-1", { start: old + 1, end: old + 2 })]), spans: [
+    status = 413;
+    const old = clock.now - 61 * 24 * 60 * 60_000;
+    await report({ ...trace(true), spans: [
       span("root", { parentKey: null, start: old, end: old + 3 }), span("step-1", { start: old + 1, end: old + 2 }),
     ] });
+    const before = (await stats(bb)).spansDropped;
     await tick();
-    for (const key of ["root", "step-1"]) {
-      expect(spans().filter((one) => one.spanId === providerSpanId(P, KEY, key))).toEqual([]);
-    }
-    expect(await bb.storage.kv.list("trace:")).toEqual([]);
-    expect(await bb.storage.kv.get(`trace-sent:${providerTraceId(P, KEY)}`)).toMatchObject({ sentAt: clock.now });
-    expect((await stats(bb)).spansDropped).toBe(2);
+    expect((await stats(bb)).spansDropped - before).toBe(2);
   });
 
   it("dates a receipt kept from before receipts expired, so it expires in its turn", async () => {

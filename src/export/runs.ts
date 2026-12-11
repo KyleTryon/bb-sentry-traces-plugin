@@ -13,6 +13,7 @@ import {
   MAX_RETRY_ATTEMPTS,
   MAX_RUN_ENTRIES,
   MAX_SENT_KEYS_BYTES,
+  MAX_WORKFLOW_RECEIPTS,
   OPEN_RUN_KEEP_MS,
   PLACE_WAIT_MS,
   PROVIDER_SPAN_MAX_AGE_MS,
@@ -20,13 +21,17 @@ import {
   SENT_RUN_KEEP_MS,
   TRACE_PREFIX,
   WORKFLOW_PREFIX,
+  WORKFLOW_RECEIPT_KEEP_MS,
+  WORKFLOW_SENT_FLOOR_KEY,
+  WORKFLOW_SENT_PREFIX,
 } from "./constants.js";
 import { workflowRequest } from "./links.js";
-import { placeWorkflow, savedWorkflow, type ThreadPlacement } from "./location.js";
+import { placeWorkflow, savedWorkflow, spanOutOfTime, type ThreadPlacement, workflowReceipt } from "./location.js";
+import { type CatalogSaid, sayingAgain } from "./models.js";
 import { retryDelay } from "./retries.js";
 import { resourceOf, stillSending } from "./settings.js";
 import { acceptedSpans, entries, kv, recordFailure, recordSuccess, trim } from "./store.js";
-import { type ExportContext, type ExportSettings, type RunEntry, type TraceEntry, type TraceRef, type WorkflowEntry, type WorkflowRequest } from "./types.js";
+import { type ExportContext, type ExportSettings, type RunEntry, type TraceEntry, type TraceRef, type WorkflowEntry, type WorkflowReceipt, type WorkflowRequest } from "./types.js";
 import { contextForTurn } from "../integrations/providers/placement.js";
 import { deletedTraceSpans, keysToSend, providerSpanId, providerSpans } from "../integrations/providers/spans.js";
 import { type ProviderSpan, type ProviderTrace } from "../integrations/providers/schema.js";
@@ -96,7 +101,8 @@ async function settle(ctx: ExportContext, key: string, value: TraceEntry | Workf
 /**
  * Keeps accepted spans out of retries. A failed open trace can wait for a new
  * snapshot after exhausting its retries. A run that cannot retry is retired
- * with its unsent spans counted separately.
+ * with its unsent spans counted separately, and with them `outOfTime`, the
+ * spans that were never sendable.
  */
 async function failedRun<T extends TraceEntry | WorkflowEntry>(
   ctx: ExportContext,
@@ -107,6 +113,7 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
   spans: OtlpSpan[],
   checkpoint: (accepted: Set<string>) => T | null,
   open?: { skipRejected: T; pause: (saved: T) => T },
+  outOfTime = 0,
 ): Promise<Swept> {
   const attempts = (entry.failures?.attempts ?? 0) + 1;
   const exhausted = result.retryable && attempts >= MAX_RETRY_ATTEMPTS;
@@ -125,9 +132,9 @@ async function failedRun<T extends TraceEntry | WorkflowEntry>(
       message = `${reason}. ${unsent} spans still unsent. Waiting for a new snapshot. ${message}`;
       await settle(ctx, key, open.pause(saved));
     } else {
-      dropped = unsent;
-      message = `${reason}. ${dropped} spans dropped. ${message}`;
       const skipped = result.payloadRejected ? open?.skipRejected : undefined;
+      dropped = unsent + (skipped ? 0 : outOfTime);
+      message = `${reason}. ${dropped} spans dropped. ${message}`;
       await settle(ctx, key, skipped ?? { ...entry, abandonedAt: ctx.now(), failures: null });
     }
   } else if (saved && result.retryable) {
@@ -193,8 +200,8 @@ const DAY_MS = 24 * 60 * 60_000;
  * live trace's spans look old.
  */
 function inTime(trace: ProviderTrace, firstSeenAt: number, now: number): { kept: ProviderTrace; tooOld: number; out: ProviderSpan[] } {
-  const old = (span: ProviderSpan) => span.start < firstSeenAt - PROVIDER_SPAN_MAX_AGE_MS;
-  const out = trace.spans.filter((span) => old(span) || span.start > now + PROVIDER_SPAN_MAX_AHEAD_MS);
+  const old = (span: ProviderSpan) => spanOutOfTime(span.start, firstSeenAt, now) === "old";
+  const out = trace.spans.filter((span) => spanOutOfTime(span.start, firstSeenAt, now) !== null);
   return { kept: { ...trace, spans: trace.spans.filter((span) => !out.includes(span)) }, tooOld: trace.spans.filter(old).length, out };
 }
 
@@ -265,8 +272,15 @@ async function sweepTrace(
   if (trace !== null) {
     const { kept, tooOld, out } = inTime(trace, entry.firstSeenAt, now);
     if (sent.size === 0 && trace.spans.length > 0 && tooOld === trace.spans.length) {
-      // A report of a trace long over, nothing of it sent here: retired with a receipt, unsent.
+      // A report of a trace long over, nothing of it sent here: retired with a
+      // receipt, unsent but for a root for the turns already sent into it.
+      const root = deletedTraceSpans(entry, { from: entry.firstSeenAt, to: now }, settings.captureContent, "too_old");
+      const result = await sendSpans(target, root, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
+      // The stand-in root is not one of the trace's spans, so it is not counted among those dropped.
+      const dropped = trace.spans.length - root.length;
+      if (!result.ok) return failedRun(ctx, `trace ${id}`, key, result, entry, root, () => null, undefined, dropped);
       await dropTrace(ctx, key, { ...entry, abandonedAt: now });
+      await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: 1 });
       const message = outOfTimeMessage(id, trace.spans.length);
       ctx.bb.log.warn(message);
       await recordFailure(ctx, message, trace.spans.length);
@@ -317,7 +331,7 @@ async function sweepTrace(
     }, ended ? undefined : {
       skipRejected: done,
       pause: (saved) => ({ ...saved, seenVersion, failures: null }),
-    });
+    }, outOfTime);
   }
   await settle(ctx, key, done);
   await recordSuccess(ctx, { turns: 0, spans: result.spans, traces: ended ? 1 : 0, textWithheld: withheldIn(spans) });
@@ -349,6 +363,9 @@ export async function prepareWorkflow(
   return queue(ctx.locks, key, async () => {
     const stored = await kv(ctx).get<WorkflowEntry>(key);
     if (stored && stored.request !== "pending") return savedWorkflow(placed, stored);
+    // A run already sent keeps its placement and is not sent again.
+    const receipt = stored ? undefined : await workflowReceipt(ctx, workflow.runId);
+    if (receipt) return savedWorkflow(placed, receipt);
 
     const trace = workflowTrace(placed.trace, workflow.createdAt);
     const entry: WorkflowEntry = {
@@ -362,7 +379,13 @@ export async function prepareWorkflow(
       entry.request = await decideRequest(ctx, entry, workflow.createdAt);
     }
     if (!stored || entry.request !== "pending") await kv(ctx).set(key, entry);
-    if (!stored) await trim<WorkflowEntry>(ctx, WORKFLOW_PREFIX, MAX_RUN_ENTRIES, dropFirst);
+    if (!stored) {
+      // A finished run pushed out keeps its receipt, as when its entry is dropped in time.
+      await trim<WorkflowEntry>(ctx, WORKFLOW_PREFIX, MAX_RUN_ENTRIES, dropFirst, async (dropped, runId) => {
+        const finishedAt = runFinishedAt(dropped);
+        if (finishedAt !== null) await keepReceipt(ctx, runId, dropped, finishedAt);
+      });
+    }
     return entry.request === "pending" ? NOT_NOW : savedWorkflow(placed, entry);
   });
 }
@@ -395,6 +418,7 @@ async function sweepWorkflow(
   const now = ctx.now();
   const finishedAt = runFinishedAt(entry);
   if (finishedAt !== null || now - entry.firstSeenAt > OPEN_RUN_KEEP_MS) {
+    if (finishedAt !== null && now - finishedAt > SENT_RUN_KEEP_MS) await keepReceipt(ctx, runId, entry, finishedAt);
     if (finishedAt === null || now - finishedAt > SENT_RUN_KEEP_MS) await kv(ctx).delete(key);
     return "next";
   }
@@ -421,6 +445,7 @@ async function sweepWorkflow(
     await kv(ctx).set(key, entry);
   }
   const sentIds = new Set(entry.sentSpanIds ?? []);
+  const models = await callModels(ctx, view, entry, settings.modelIds);
   const spans = (
     view === null
       ? deletedWorkflowSpans({ runId, originThreadId: entry.originThreadId }, placement, {
@@ -433,15 +458,15 @@ async function sweepWorkflow(
           placement,
           settings.captureContent,
           now,
-          await callModels(ctx, view, entry.originThreadId, settings.modelIds),
+          models.policy,
         )
   ).filter((span) => !sentIds.has(span.spanId));
-  const done: WorkflowEntry = { ...entry, sentAt: now, sentSpanIds: null, failures: null };
+  const done: WorkflowEntry = { ...entry, sentAt: now, sentSpanIds: null, catalogs: null, failures: null };
   const result = await sendSpans(target, spans, resourceOf(settings, await ctx.host.get()), ctx.fetch, undefined, ctx.now);
   if (!result.ok) {
     return failedRun(ctx, `workflow run ${runId}`, key, result, entry, spans, (accepted) => {
       const sentSpanIds = [...sentIds, ...accepted];
-      return sentSpanIds.length <= MAX_PARTIAL_IDS ? { ...entry, sentSpanIds } : null;
+      return sentSpanIds.length <= MAX_PARTIAL_IDS ? { ...entry, sentSpanIds, catalogs: models.said() } : null;
     });
   }
   await settle(ctx, key, done);
@@ -450,29 +475,56 @@ async function sweepWorkflow(
 }
 
 /**
+ * Keeps where a finished run went once its entry is dropped, so a worker turn
+ * that comes later joins the same trace and does not start the run anew.
+ */
+async function keepReceipt(ctx: ExportContext, runId: string, entry: WorkflowEntry, sentAt: number): Promise<void> {
+  const request = entry.request === "pending" ? null : entry.request ?? null;
+  await kv(ctx).set(WORKFLOW_SENT_PREFIX + runId, { request, trace: entry.trace, sentAt } satisfies WorkflowReceipt);
+  await trim<WorkflowReceipt>(ctx, WORKFLOW_SENT_PREFIX, MAX_WORKFLOW_RECEIPTS, (a, b) => a.sentAt - b.sentAt, async (dropped) => {
+    const floor = (await kv(ctx).get<number>(WORKFLOW_SENT_FLOOR_KEY)) ?? 0;
+    if (dropped.sentAt > floor) await kv(ctx).set(WORKFLOW_SENT_FLOOR_KEY, dropped.sentAt);
+  });
+}
+
+/** Drops receipts of runs that finished longer ago than any worker is still placed in them. */
+export async function pruneWorkflowReceipts(ctx: ExportContext, now: number): Promise<void> {
+  for (const [runId, receipt] of Object.entries(await entries<WorkflowReceipt>(ctx, WORKFLOW_SENT_PREFIX))) {
+    if (now - receipt.sentAt > WORKFLOW_RECEIPT_KEEP_MS) await kv(ctx).delete(WORKFLOW_SENT_PREFIX + runId);
+  }
+}
+
+/**
  * What vouches for each workflow call's model: bb's catalog for the call's
  * provider, where the launching thread runs (so the list it already read is
- * reused), and the setting.
+ * reused), and the setting. A run sent part way says again what the catalog
+ * said then; `said` is what it says now, for the next retry.
  */
 async function callModels(
   ctx: ExportContext,
-  view: WorkflowRunView,
-  originThreadId: string,
+  view: WorkflowRunView | null,
+  entry: WorkflowEntry,
   modelIds: string | undefined,
-): Promise<(provider: string | null) => ModelPolicy> {
+): Promise<{ policy: (provider: string | null) => ModelPolicy; said: () => Record<string, CatalogSaid> }> {
   const allowed = modelPatterns(modelIds);
-  const byProvider = new Map<string, ModelPolicy>();
-  const calls = allCalls(view);
-  if (calls.length === 0) return () => ({ allowed });
+  const byProvider = new Map<string, { policy: ModelPolicy; said: () => CatalogSaid }>();
+  const said = () => Object.fromEntries([...byProvider].map(([provider, one]) => [provider, one.said()]));
+  const calls = view ? allCalls(view) : [];
+  if (calls.length === 0) return { policy: () => ({ allowed }), said };
   const origin = await ctx.bb.sdk.threads
-    .get({ threadId: originThreadId })
+    .get({ threadId: entry.originThreadId })
     .then(toThreadInfo)
     .catch(() => null);
   const where = { environmentId: origin?.environmentId ?? null, hostId: origin?.hostId ?? null };
+  const earlier = entry.catalogs ?? {};
   for (const providerId of new Set(calls.map((call) => plainId(call.provider)))) {
     if (!providerId) continue;
     const models = calls.filter((call) => call.provider === providerId).map((call) => call.model);
-    byProvider.set(providerId, { catalog: await ctx.models.lookup({ providerId, ...where }, models), allowed });
+    const catalog = sayingAgain(
+      await ctx.models.lookup({ providerId, ...where }, models),
+      Object.hasOwn(earlier, providerId) ? earlier[providerId] : undefined,
+    );
+    byProvider.set(providerId, { policy: { catalog: catalog.lookup, allowed }, said: catalog.said });
   }
-  return (provider) => byProvider.get(provider ?? "") ?? { allowed };
+  return { policy: (provider) => byProvider.get(provider ?? "")?.policy ?? { allowed }, said };
 }

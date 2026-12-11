@@ -6,7 +6,7 @@
  * Only the export reads it, never an event handler. Each read asks for bb's
  * stored list and waits at most a couple of seconds; lists are kept for ten
  * minutes, by host for providers whose catalog is the machine's and by
- * environment for those whose catalog is the workspace's. A model the list
+ * environment for those whose catalog is the workspace's, at most 50 at once. A model the list
  * lacks gets one fresh read per list in that time, for a model added since.
  * Any failure leaves the name check to decide.
  */
@@ -16,6 +16,8 @@ import { errorMessage, plainId } from "../core/text.js";
 
 /** How long bb's list is kept, and how often a miss may ask bb for a fresh one. */
 const LIST_KEEP_MS = 10 * 60_000;
+/** Lists kept at most: one per environment can otherwise grow without end. */
+const MAX_LISTINGS = 50;
 /** How long after a failed read the next one is tried. */
 const RETRY_AFTER_MS = 60_000;
 /** How long the export waits for bb to answer. */
@@ -125,8 +127,21 @@ export class ModelCatalog {
           refreshedAt: fresh ? now : (previous?.refreshedAt ?? null),
           failedAt: now,
         };
-    this.listings.set(key, listing);
+    this.keep(key, listing, now);
     return listing;
+  }
+
+  /** Saves a list, dropping those past their keep time and, past the cap, the least recently saved. */
+  private keep(key: string, listing: Listing, now: number): void {
+    for (const [other, kept] of this.listings) {
+      if (now - Math.max(kept.readAt, kept.failedAt ?? 0) >= LIST_KEEP_MS) this.listings.delete(other);
+    }
+    this.listings.delete(key);
+    this.listings.set(key, listing);
+    for (const other of this.listings.keys()) {
+      if (this.listings.size <= MAX_LISTINGS) break;
+      this.listings.delete(other);
+    }
   }
 
   private async read(providerId: string, scope: CatalogScope, fresh: boolean): Promise<Map<string, CatalogEntry> | null> {
@@ -200,6 +215,43 @@ export async function modelPolicy(
   modelIds: string | undefined,
 ): Promise<ModelPolicy> {
   return { catalog: await catalog.lookup(scope, models), allowed: modelPatterns(modelIds) };
+}
+
+/** What bb's catalog said of the models a send named, kept when it stopped part way. */
+export interface CatalogSaid {
+  /** The entries that vouched for a model. */
+  catalog?: Record<string, CatalogEntry>;
+  /** Models it was asked about and did not vouch for, or could not be read for. */
+  unvouched?: string[];
+}
+
+/** At most this many unvouched models are kept: a send names only a few. */
+const MAX_UNVOUCHED = 100;
+
+/**
+ * A catalog lookup that says again what `said` records, so a retry names
+ * each model as the spans already sent did, falling back on `live` for one
+ * not asked about before. `said()` is what it has said, for the next retry.
+ */
+export function sayingAgain(
+  live: ((id: string) => CatalogEntry | null) | undefined,
+  earlier: CatalogSaid | undefined,
+): { lookup: (id: string) => CatalogEntry | null; said: () => CatalogSaid } {
+  const vouchedThen = vouchedBy(earlier?.catalog);
+  const refusedThen = new Set(earlier?.unvouched ?? []);
+  const vouched = new Map<string, CatalogEntry>();
+  const unvouched = new Set<string>();
+  const lookup = (id: string) => {
+    const entry = vouchedThen(id) ?? (refusedThen.has(id) ? null : (live?.(id) ?? null));
+    if (entry) vouched.set(id, entry);
+    else unvouched.add(id);
+    return entry;
+  };
+  const said = (): CatalogSaid => ({
+    ...(vouched.size > 0 ? { catalog: savedCatalog(vouched) } : {}),
+    ...(unvouched.size > 0 ? { unvouched: [...unvouched].slice(0, MAX_UNVOUCHED) } : {}),
+  });
+  return { lookup, said };
 }
 
 /** The catalog entries that vouched for a turn, as saved with it: own keys only, `__proto__` included. */

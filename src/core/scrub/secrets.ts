@@ -453,16 +453,19 @@ function isBasicCredential(encoded: string): boolean {
 /**
  * Credentials in HTTP headers anywhere in a line, as in `curl -H "…"`: the
  * value of an `Authorization` header (its scheme stays), of a header named
- * like a key or token, and of a cookie header.
+ * like a key or token, and of a cookie header. A value is taken whole, however
+ * long: nothing follows it in the pattern, so that stays linear.
  */
-const AUTH_HEADER = /(\b(?:Proxy-)?Authorization\s{0,8}:\s{0,8})((?:[A-Za-z][\w-]{0,20}\s+)?)[^\s"'\\]{1,4096}/gi;
+const AUTH_HEADER = /(\b(?:Proxy-)?Authorization\s{0,8}:\s{0,8})((?:[A-Za-z][\w-]{0,20}\s+)?)[^\s"'\\]+/gi;
 const NAMED_KEY_HEADER =
-  /(\b(?:X-[A-Za-z0-9-]{0,32}(?:Key|Token|Secret|Auth|Signature)|Api-?Key|Private-Token)\s{0,8}:\s{0,8})[^\s"'\\]{1,4096}/gi;
-const COOKIE_HEADER = /(\b(?:Set-)?Cookie\s{0,8}:\s{0,8})[^\s"'\\][^"'\r\n\\]{0,4095}/gi;
+  /(\b(?:X-[A-Za-z0-9-]{0,32}(?:Key|Token|Secret|Auth|Signature)|Api-?Key|Private-Token)\s{0,8}:\s{0,8})[^\s"'\\]+/gi;
+// A cookie header holds several values with spaces between them: up to 4,096
+// characters are taken, then the rest of the word that runs past them.
+const COOKIE_HEADER = /(\b(?:Set-)?Cookie\s{0,8}:\s{0,8})[^\s"'\\][^"'\r\n\\]{0,4095}[^\s"'\\]*/gi;
 
 /** Passwords given as command flags: `curl -u user:pass` and `mysql -ppass`. */
-const CURL_USER = /(\bcurl\b[^\n|;&]{0,256}?\s(?:-u|--user)(?:\s{1,8}|=)?["']?)[^\s"':]{0,256}:[^\s"']{1,4096}/g;
-const MYSQL_PASSWORD = /(\bmysql(?:dump|admin|sh|import)?\b[^\n|;&]{0,256}?\s-p)(["']?)[^\s"']{1,4096}/g;
+const CURL_USER = /(\bcurl\b[^\n|;&]{0,256}?\s(?:-u|--user)(?:\s{1,8}|=)?["']?)[^\s"':]{0,256}:[^\s"']+/g;
+const MYSQL_PASSWORD = /(\bmysql(?:dump|admin|sh|import)?\b[^\n|;&]{0,256}?\s-p)(["']?)[^\s"']+/g;
 
 /** Short password flags only match on commands that use them for credentials. */
 const LONG_PASSWORD_FLAG = "--(?:password|token|auth-token|api-key|secret)";

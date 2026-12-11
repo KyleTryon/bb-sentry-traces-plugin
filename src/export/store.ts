@@ -99,13 +99,13 @@ export async function trim<T>(
   prefix: string,
   max: number,
   dropFirst: (a: T, b: T) => number,
-  dropped: (entry: T) => Promise<void> = async () => undefined,
+  dropped: (entry: T, id: string) => Promise<void> = async () => undefined,
 ): Promise<void> {
   const keys = await kv(ctx).list(prefix);
   if (keys.length <= max) return;
   const all = Object.entries(await entries<T>(ctx, prefix)).sort(([, a], [, b]) => dropFirst(a, b));
   for (const [id, entry] of all.slice(0, Math.max(0, all.length - max))) {
-    await dropped(entry);
+    await dropped(entry, id);
     await kv(ctx).delete(prefix + id);
   }
 }
