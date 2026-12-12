@@ -4,7 +4,7 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
-## Unreleased
+## 0.6.0
 
 - **Breaking:** with content capture on or off, a model name is sent only
   when bb's model catalog lists it, the new `modelIds` setting names it, or

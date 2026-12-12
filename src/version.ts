@@ -1,2 +1,2 @@
 /** The plugin's version, sent as the OTLP scope version. Kept equal to package.json by a test. */
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
