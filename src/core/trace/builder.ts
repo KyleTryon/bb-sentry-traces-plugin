@@ -119,6 +119,8 @@ interface Request {
 interface AcceptedInput {
   request: Request;
   seq: number;
+  /** When the turn accepted it. */
+  at: number;
 }
 type TurnState = Omit<Turn, "spans" | "activity" | "replies" | "thoughts"> & {
   replies: Map<string, Reply>;
@@ -287,6 +289,7 @@ export class TraceBuilder {
           : { ...item, end: Math.max(item.start, end) };
       return {
         ...turn,
+        prompts: turn.prompts.map((prompt) => ({ ...prompt })),
         replies: [...turn.replies.values()].map((reply) => ({ ...reply })),
         thoughts: [...turn.thoughts.values()].map((thought) => ({ ...thought })),
         end,
@@ -357,7 +360,7 @@ export class TraceBuilder {
         if (this.isSubagentTurn(turnId)) return;
         const target = turnId ?? this.activeTurn;
         const turn = target ? this.turns.get(target) : undefined;
-        const input = { request, seq: event.seq };
+        const input = { request, seq: event.seq, at: event.createdAt };
         if (turn) this.acceptRequest(turn, input);
         else {
           const pending = this.pendingInput.get(target);
@@ -503,6 +506,7 @@ export class TraceBuilder {
       rateLimit: null,
       context: null,
       input: null,
+      prompts: [],
       replies: new Map(),
       thoughts: new Map(),
       start: event.createdAt,
@@ -545,9 +549,12 @@ export class TraceBuilder {
    * Links the prompt to its turn, and counts the wait between sending it and
    * the agent starting as part of the turn, unless an earlier turn held it up.
    */
-  private acceptRequest(turn: TurnState, { request, seq }: AcceptedInput): void {
+  private acceptRequest(turn: TurnState, { request, seq, at }: AcceptedInput): void {
     turn.inputStart = Math.min(turn.inputStart ?? request.seq, request.seq);
-    if (request.input) turn.input = recap([turn.input, request.input].filter(Boolean).join("\n\n"), MAX_INPUT);
+    if (request.input) {
+      turn.input = recap([turn.input, request.input].filter(Boolean).join("\n\n"), MAX_INPUT);
+      turn.prompts.push({ at, text: request.input });
+    }
     if (turn.requestSeq !== null) return;
     turn.sender = request.sender;
     if (request.model) {

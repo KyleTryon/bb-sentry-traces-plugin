@@ -597,6 +597,19 @@ describe("error text without content capture", () => {
   });
 });
 
+describe("untimed calls", () => {
+  it("sends only a fixed true, with content off, and nothing of the call", () => {
+    const history = new History();
+    history.request("req-1").start("turn-1", "req-1");
+    history.push("item/completed", { item: { type: "webSearch", id: "w1", query: SECRETS.command, status: "completed" } }, "turn-1");
+    history.complete("turn-1");
+    const spans = spansFor(oneTurn(history, false), false);
+    const web = spans.find((span) => attr(span, "bb.span.untimed") !== undefined)!;
+    expect(attr(web, "bb.span.untimed")).toBe(true);
+    expect(wire(spans)).not.toContain(SECRETS.command);
+  });
+});
+
 describe("the model's thinking", () => {
   const thinking = (item: Record<string, unknown>) => {
     const history = new History();

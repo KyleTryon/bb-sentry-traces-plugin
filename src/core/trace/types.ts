@@ -172,6 +172,12 @@ export interface Turn {
   context: ContextWindow | null;
   /** Accepted prompts in order. Null unless content capture is on. */
   input: string | null;
+  /**
+   * The same prompts one by one, each with when the turn accepted it, so a
+   * prompt steered in mid-turn goes on the model request that read it.
+   * Empty unless content capture is on.
+   */
+  prompts: Reply[];
   /** The turn's own agent's replies, oldest first. Empty unless content capture is on. */
   replies: Reply[];
   /** The turn's own agent's thinking, as far as its provider shows it, oldest first. Empty unless content capture is on. */

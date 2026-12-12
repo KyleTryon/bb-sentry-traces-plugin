@@ -215,6 +215,21 @@ function repliesByStretch(replies: readonly Reply[], stretches: readonly ModelSt
   return groups;
 }
 
+/**
+ * The prompts each model stretch read: a prompt goes with the stretch running
+ * when the turn accepted it, else the next one to begin, so one steered in
+ * mid-turn shows where the agent took it in rather than at the turn's start.
+ * One accepted after the last stretch ended goes with that one.
+ */
+function promptsByStretch(prompts: readonly Reply[], stretches: readonly ModelStretch[]): string[][] {
+  const groups = stretches.map((): string[] => []);
+  for (const prompt of prompts) {
+    const index = stretches.findIndex((stretch) => stretch.end > prompt.at);
+    groups[index === -1 ? stretches.length - 1 : index]?.push(prompt.text);
+  }
+  return groups;
+}
+
 function toolSpanName(span: Span): string {
   switch (span.kind) {
     case "waiting":
@@ -425,6 +440,7 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
   if (stretches.length === 0 && turnUsage) {
     stretches.push({ start: turn.start, end: turnEnd, phases: ["model"] });
   }
+  const prompts = captureContent ? promptsByStretch(turn.prompts, stretches) : [];
   const replies = captureContent ? repliesByStretch(turn.replies, stretches) : [];
   const thoughts = captureContent ? repliesByStretch(turn.thoughts, stretches) : [];
   // The run's output is its answer: the last thing its agent wrote. Each
@@ -532,9 +548,9 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
             : {}),
         "bb.usage.turns": usage && usage.turns > 1 ? usage.turns : undefined,
         ...(last ? context : {}),
-        // The prompt is what the turn's first model request was given; Sentry
-        // shows it where the span that carries it starts.
-        "gen_ai.input.messages": index === 0 ? input : undefined,
+        // Each prompt goes on the model request that read it; Sentry shows
+        // it where the span that carries it starts.
+        "gen_ai.input.messages": prompts[index]?.length ? inputMessages(prompts[index].join("\n\n")) : undefined,
         "gen_ai.output.messages": outputMessages(replies[index] ?? [], thoughts[index] ?? []),
       },
     });
@@ -589,6 +605,8 @@ export function turnSpans(turn: Turn, options: TurnSpanOptions): OtlpSpan[] {
           "gen_ai.tool.call.result":
             captureContent && isTool && span.result ? recap(span.result, MAX_RESULT) : undefined,
           "process.exit.code": span.exitCode ?? undefined,
+          // bb saw only the call's end, or its start and end at once: its length is unknown, not instant.
+          "bb.span.untimed": isTool && (span.endSeq === span.seq || span.end === span.start) ? true : undefined,
           // A name from the list of known programs, or `other`: never the command line.
           "bb.command.program": span.kind === "command" ? span.program?.name : undefined,
           "bb.command.category": span.kind === "command" ? span.program?.category : undefined,

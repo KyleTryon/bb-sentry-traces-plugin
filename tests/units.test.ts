@@ -1769,6 +1769,7 @@ describe("turn dimensions and rollups", () => {
     rateLimit: null,
     context: null,
     input: null,
+    prompts: [],
     replies: [],
     thoughts: [],
     start: T,
@@ -1781,9 +1782,9 @@ describe("turn dimensions and rollups", () => {
       span("c1", "command", 1_000, 3_000),
       span("t1", "tool", 2_000, 4_000, { status: "failed", errorType: "tool_error" }),
       span("e1", "edit", 4_000, 4_500),
-      // A call that runs on past a question: the question's second is waiting, not tools.
+      // A call held up by a question it raised: the question's second is waiting, not tools.
+      span("t2", "tool", 4_800, 6_500),
       span("w1", "waiting", 5_000, 6_000),
-      span("t2", "tool", 5_500, 6_500),
       // A subagent's own command counts as a call, but not as the turn's tool time.
       span("a1", "subagent", 7_000, 9_000),
       span("s1", "command", 7_500, 8_000, { parentId: "a1" }),
@@ -1883,8 +1884,8 @@ describe("turn dimensions and rollups", () => {
       "bb.turn.subagents": 1,
       "bb.turn.compactions": 1,
       // 0-1 s, 4.5-5 s, 6.5-7 s and 9.7-10 s; 9.5-9.6 s is too short to be a model request.
-      "bb.turn.model_ms": 2_300,
-      "bb.turn.tool_ms": 4_100,
+      "bb.turn.model_ms": 2_100,
+      "bb.turn.tool_ms": 4_300,
       "bb.turn.wait_ms": 1_000,
     });
     const chatMs = spans

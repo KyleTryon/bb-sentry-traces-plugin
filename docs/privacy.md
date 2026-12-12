@@ -136,8 +136,10 @@ With capture off, `content` fields are dropped at ingestion and on export.
 
 - **The transcript reads in order.** The turn's input includes its first
   prompt and any accepted steering, in acceptance order and within the
-  shared input cap. It goes on the first `chat` span and the turn's
-  `invoke_agent` span. Each reply goes on the `chat` span that wrote it,
+  shared input cap, on the turn's `invoke_agent` span. Each prompt also goes
+  on the `chat` span that took it in: the first prompt on the first, a
+  message accepted mid-turn on the `chat` span running when it was
+  accepted, or else the next one. Each reply goes on the `chat` span that wrote it,
   and the final answer also goes on `invoke_agent`.
 - **Thinking is included where the agent shows it.** Claude Code, Codex and
   some ACP agents record their model's thinking or its summary; each stretch

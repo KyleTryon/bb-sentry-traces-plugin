@@ -757,6 +757,114 @@ describe("content capture", () => {
     expect(attr(tool, "gen_ai.tool.call.result")).toBe(SECRETS.output);
   });
 
+  it("puts a prompt accepted mid-turn on the model request that took it in, and all of them on the run", async () => {
+    const { history: h, emit, spans } = await setup({ settings: { captureContent: true } });
+    h.request("r1", "FIRST PROMPT").start("t1", "r1");
+    h.wait(2_000);
+    h.item("t1", { type: "commandExecution", id: "c1", command: "ls" }, 500, { exitCode: 0 });
+    h.wait(2_000);
+    h.request("r2", "ANSWER");
+    h.push("turn/input/accepted", { clientRequestId: "r2" }, "t1");
+    h.wait(1_000);
+    h.item("t1", { type: "commandExecution", id: "c2", command: "ls" }, 500, { exitCode: 0 });
+    h.wait(2_000);
+    h.complete("t1");
+    await emit("thread.idle");
+
+    const texts = (span: OtlpSpan) =>
+      String(attr(span, "gen_ai.input.messages") ?? "");
+    const chats = spans().filter((span) => span.name.startsWith("chat "));
+    expect(chats.length).toBeGreaterThan(2);
+    const answeredOn = chats.findIndex((chat) => texts(chat).includes("ANSWER"));
+    expect(texts(chats[0]!)).toContain("FIRST PROMPT");
+    expect(texts(chats[0]!)).not.toContain("ANSWER");
+    expect(answeredOn).toBeGreaterThan(0);
+    expect(texts(chats[answeredOn]!)).not.toContain("FIRST PROMPT");
+    // It goes on the model request running when the agent took it in.
+    const accepted = h.events.filter((event) => event.type === "turn/input/accepted").at(-1)!.createdAt;
+    const ms = (nanos: string) => Number(BigInt(nanos) / 1_000_000n);
+    expect(ms(chats[answeredOn]!.startTimeUnixNano)).toBeLessThanOrEqual(accepted);
+    expect(ms(chats[answeredOn]!.endTimeUnixNano)).toBeGreaterThan(accepted);
+    const run = must(spans()[0], "agent span");
+    expect(JSON.parse(texts(run))).toEqual([
+      { role: "user", parts: [{ type: "text", content: "FIRST PROMPT\n\nANSWER" }] },
+    ]);
+  });
+
+  it("counts a question the agent works through as waiting only once it stops", async () => {
+    const { history: h, emit, spans } = await setup();
+    const question = (status: string) =>
+      h.push("system/interaction/lifecycle", { interaction: { id: "q1", status, payload: { kind: "user_question" } } }, "t1");
+    h.request("r1").start("t1", "r1");
+    h.item("t1", { type: "commandExecution", id: "c1", command: "ls" }, 500, { exitCode: 0 });
+    question("pending");
+    // Codex asks and carries on: two calls, with model time between them.
+    h.wait(1_000);
+    h.item("t1", { type: "commandExecution", id: "c2", command: "ls" }, 500, { exitCode: 0 });
+    h.wait(3_000);
+    h.item("t1", { type: "commandExecution", id: "c3", command: "ls" }, 500, { exitCode: 0 });
+    const stopped = h.events.at(-1)!.createdAt;
+    // Then it has nothing left to do but wait for the answer.
+    h.wait(2_000);
+    const answered = h.now;
+    question("resolved");
+    h.wait(1_000);
+    h.complete("t1");
+    await emit("thread.idle");
+
+    const run = must(spans()[0], "agent span");
+    expect(attr(run, "bb.turn.wait_ms")).toBe(answered - stopped);
+    const wait = spans().find((span) => span.name === "wait Question")!;
+    const ms = (nanos: string) => Number(BigInt(nanos) / 1_000_000n);
+    // The span still shows how long the question was open.
+    expect(ms(wait.endTimeUnixNano) - ms(wait.startTimeUnixNano)).toBeGreaterThan(6_000);
+    const tools = spans().filter((span) => span.name === "execute_tool shell");
+    const [c2, c3] = [tools[1]!, tools[2]!];
+    const between = spans().filter(
+      (span) =>
+        span.name.startsWith("chat ") &&
+        ms(span.startTimeUnixNano) >= ms(c2.endTimeUnixNano) &&
+        ms(span.endTimeUnixNano) <= ms(c3.startTimeUnixNano),
+    );
+    expect(between).toHaveLength(1);
+  });
+
+  it("still counts a call held up by its own permission prompt as waiting", async () => {
+    const { history: h, emit, spans } = await setup();
+    h.request("r1").start("t1", "r1");
+    h.push("item/started", { item: { type: "commandExecution", id: "c1", command: "rm x", status: "pending" } }, "t1");
+    const asked = h.now;
+    h.push("system/interaction/lifecycle", { interaction: { id: "p1", status: "pending", payload: { kind: "permission" } } }, "t1");
+    h.wait(4_000);
+    const answered = h.now;
+    h.push("system/interaction/lifecycle", { interaction: { id: "p1", status: "resolved", payload: { kind: "permission" } } }, "t1");
+    h.push("item/completed", { item: { type: "commandExecution", id: "c1", command: "rm x", status: "completed", exitCode: 0 } }, "t1");
+    h.complete("t1");
+    await emit("thread.idle");
+    expect(attr(must(spans()[0], "agent span"), "bb.turn.wait_ms")).toBe(answered - asked);
+  });
+
+  it("marks a call bb saw only finish as untimed, and no other", async () => {
+    const { history: h, emit, spans } = await setup();
+    h.request("r1").start("t1", "r1");
+    h.wait(1_000);
+    h.push("item/completed", { item: { type: "webSearch", id: "w1", query: "q", status: "completed" } }, "t1");
+    h.wait(1_000);
+    h.item("t1", { type: "commandExecution", id: "c1", command: "ls" }, 300, { exitCode: 0 });
+    // Started and finished at the same moment, as Codex reports some commands.
+    h.push("item/started", { item: { type: "commandExecution", id: "c2", command: "ls", status: "pending" } }, "t1");
+    h.wait(-10);
+    h.push("item/completed", { item: { type: "commandExecution", id: "c2", command: "ls", status: "completed", exitCode: 0 } }, "t1");
+    h.complete("t1");
+    await emit("thread.idle");
+    const web = spans().find((span) => span.name === "execute_tool WebSearch")!;
+    const [timed, instant] = spans().filter((span) => span.name === "execute_tool shell");
+    expect(attr(web, "bb.span.untimed")).toBe(true);
+    expect(web.startTimeUnixNano).toBe(web.endTimeUnixNano);
+    expect(attr(timed!, "bb.span.untimed")).toBeUndefined();
+    expect(attr(instant!, "bb.span.untimed")).toBe(true);
+  });
+
   it("puts each reply and thought on the model request that wrote it, and only the answer on the run", async () => {
     const { history, emit, spans } = await setup({ settings: { captureContent: true } });
     history.request("req-1").start("turn-1", "req-1");
