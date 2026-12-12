@@ -4,6 +4,20 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
+## Unreleased
+
+- Prompts accepted mid-turn, such as an answer to the agent's question or a
+  workflow's result, go on the `chat` span running when the turn accepted
+  them, or else the next one, instead of all on the first. The turn's `invoke_agent` span still carries them
+  all.
+- A question an agent asks and keeps working through counts as waiting only
+  once the agent stops. Its calls and text no longer vanish into the wait:
+  the model time between them gets `chat` spans, and `bb.turn.wait_ms` and
+  `bb.turn.model_ms` count it as the agent's own. Codex asks this way.
+- New `bb.span.untimed: true` on a call bb saw only finish, or saw start
+  and finish at the same moment, as Codex reports web searches and some
+  commands: its 0 ms length is unknown rather than instant.
+
 ## 0.6.0
 
 - **Breaking:** with content capture on or off, a model name is sent only

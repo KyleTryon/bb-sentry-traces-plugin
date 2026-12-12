@@ -65,9 +65,16 @@ function turnBreakdown(turn: TimedTurn, now: number): Segment[] {
       intervals.push({ rank: PHASES.indexOf(phase), start: clippedStart, end: clippedEnd });
     }
   };
-  for (const span of turn.spans) {
+  const own = turn.spans.filter((span) => span.parentId === null && !span.background);
+  // What the turn's own agent did, apart from waiting on the user.
+  const busy = [
+    ...own.filter((span) => span.kind !== "waiting" && SPAN_PHASES[span.kind]),
+    ...turn.activity.filter((activity) => activity.lane === null),
+  ];
+  for (const span of own) {
     const phase = SPAN_PHASES[span.kind];
-    if (span.parentId === null && !span.background && phase) add(phase, span.start, span.end);
+    if (!phase) continue;
+    add(phase, phase === "waiting" ? blockedFrom(span, busy, to) : span.start, span.end);
   }
   for (const activity of turn.activity) {
     if (activity.lane === null) add(activity.kind, activity.start, activity.end);
@@ -106,10 +113,31 @@ function turnBreakdown(turn: TimedTurn, now: number): Segment[] {
 }
 
 /**
+ * When a wait on the user started holding the agent up. Some agents ask and
+ * carry on: a call it starts or output it writes after asking shows it was
+ * not held up, so the wait counts only from when the last of those ended.
+ * A call that was already running, such as one waiting on its own permission
+ * prompt, does not count.
+ */
+function blockedFrom(
+  wait: Pick<Span, "start" | "end">,
+  busy: ReadonlyArray<{ start: number; end: number | null }>,
+  to: number,
+): number {
+  const waitEnd = Math.min(wait.end ?? to, to);
+  let from = wait.start;
+  for (const item of busy) {
+    if (item.start > wait.start && item.start < waitEnd) from = Math.max(from, Math.min(item.end ?? waitEnd, waitEnd));
+  }
+  return from;
+}
+
+/**
  * The turn's own agent's wall-clock time in one phase, in milliseconds. The
  * phases never overlap: where two are in play at once the more specific one
  * (see `PHASES`) has the moment, so parallel calls count once, a tool waiting
- * on a permission prompt counts as waiting, and background work and the calls
+ * on a permission prompt counts as waiting, a question the agent keeps working
+ * through counts only once it stops (see `blockedFrom`), and background work and the calls
  * a subagent makes inside its own run count for none of the turn's phases.
  */
 export function phaseTime(turn: TimedTurn, phase: Phase, now: number): number {

@@ -70,7 +70,7 @@ The turn's `invoke_agent` span also says where and how it ran.
 | `gen_ai.provider.name` | Who the request went to, in OpenTelemetry's names: the gateway or provider the model was routed through (bb's catalog says, or the id's first part: `openrouter`, `zai-coding-plan`), then the model's family (`claude` is `anthropic`), then the bb provider: `claude-code` is `anthropic`, `codex` is `openai`, and any other provider id is sent as written when it is a plain identifier. Slugs with an OpenTelemetry name use it (`mistralai` is `mistral`, `x-ai` is `x_ai`, `bedrock` is `aws.bedrock`); other gateways are sent as their own slug. Sent with a withheld model too, as it names no model. |
 | `bb.model.withheld` | `true` when a model was named but nothing vouched for it. When it was the requested model, neither model attribute is sent and the `chat` span is named `chat unknown`. When only the model a provider fell back to mid-turn was withheld, `gen_ai.request.model` is still sent, and the spans from the fallback on carry the flag and no `gen_ai.response.model`. Only `true`: never the name, a part of it or a hash. Also on workflow call spans and on a trace provider's spans whose model was withheld. |
 | `gen_ai.request.reasoning.level` | The requested reasoning level when it reads as a plain id, on the turn's `invoke_agent` and `chat` spans and on workflow calls that report it. |
-| `gen_ai.input.messages` | The scrubbed prompt and accepted steering, in order, on the turn's own span and first `chat` span. Only with content capture on exported turns. |
+| `gen_ai.input.messages` | The scrubbed prompt and accepted steering. The turn's own span carries all of them, in order. Each `chat` span carries the ones the agent took in during it: the prompt on the first, and a message accepted mid-turn on the `chat` span running when it was accepted, or else the next one. Only with content capture on exported turns. |
 | `gen_ai.output.messages` | The scrubbed answer on the turn's own span, and replies and thinking on the `chat` spans that produced them. Only with content capture on exported turns. |
 | `bb.model_fallback.reason` | Why the provider fell back to another model mid-turn. A short code, or nothing, without content capture. |
 | `bb.environment.id`, `bb.environment.worktree`, `bb.host.id` | The environment and machine. |
@@ -96,7 +96,7 @@ Sentry adds up across a trace.
 | `bb.turn.subagents`, `bb.turn.compactions` | Subagent runs started, and context compactions. |
 | `bb.turn.model_ms` | The model's own time: the sum of the turn's `chat` spans. A turn with no model time of its own still gets one `chat` span, spanning the turn, to carry its usage; it counts as none. |
 | `bb.turn.tool_ms` | Wall-clock time the turn's agent spent in tool calls. Calls that run in parallel count once. |
-| `bb.turn.wait_ms` | Wall-clock time the turn waited on the user, such as for a permission or a question. |
+| `bb.turn.wait_ms` | Wall-clock time the turn waited on the user, such as for a permission or a question. An agent that asks and keeps working (Codex can) waits only from when the last call it started or text it wrote after asking ended; the `wait` span still covers the whole time the question was open. |
 | `bb.usage.turns` | On the turn that carries token usage for more than one turn: how many it covers. |
 
 The three times never overlap and never add up to more than the turn: where
@@ -166,6 +166,7 @@ identifier is sent as `tool`.
 | `bb.command.subcommand` | For a command, what it asked its program to do, such as `git commit`. See [Command subcommands](#command-subcommands). |
 | `bb.command.chain` | For a command, every command its line runs, in order, such as `git add,git commit,git push`. See [Command chains](#command-chains). |
 | `bb.span.running` | `true` on background work still running when its turn ended, closed at the turn's end. |
+| `bb.span.untimed` | `true` on a call bb saw only finish, or saw start and finish at the same moment, as Codex reports web searches and some commands: its 0 ms length is unknown, not instant. |
 
 ### Command programs
 
