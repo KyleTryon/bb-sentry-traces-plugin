@@ -4,7 +4,7 @@ All notable changes to this plugin are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the Git tag for a release is
 `v<version>`.
 
-## Unreleased
+## 0.6.1
 
 - Prompts accepted mid-turn, such as an answer to the agent's question or a
   workflow's result, go on the `chat` span running when the turn accepted
