@@ -58,7 +58,7 @@
     "@types/node": "^22.20.8",
     "better-sqlite3": "^13.2.0",
     "cron-parser": "^5.10.7",
-    "hono": "^4.13.23",
+    "hono": "^5.0.1",
     "knip": "^6.51.1",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2007",
