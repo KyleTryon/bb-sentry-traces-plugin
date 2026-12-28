@@ -57,12 +57,12 @@
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.20.8",
     "better-sqlite3": "^13.2.0",
-    "cron-parser": "^5.10.7",
+    "cron-parser": "^5.12.0",
     "hono": "^4.13.23",
-    "knip": "^6.51.1",
-    "oxlint": "^1.96.0",
-    "oxlint-tsgolint": "^7.0.2007",
-    "typescript": "^7.0.2",
+    "knip": "^6.58.0",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "files": [
